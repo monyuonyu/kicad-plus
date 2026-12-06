@@ -1,5 +1,16 @@
 import ctypes, numpy as np
-lib=ctypes.CDLL("libngspice.so.0"); OUT=[]
+import os
+def _load():
+    # the one bundled in the package (build/syslib, from 10.0.6-plus.13) first, then the system's
+    b = os.environ.get("KICAD_LOCAL_BUILD")
+    for p in ([os.path.join(b, "syslib", "libngspice.so.0")] if b else []) + ["libngspice.so.0"]:
+        if p == "libngspice.so.0" or os.path.exists(p):
+            try:
+                return ctypes.CDLL(p)
+            except OSError:
+                if p == "libngspice.so.0":
+                    raise
+lib=_load(); OUT=[]
 SC=ctypes.CFUNCTYPE(ctypes.c_int,ctypes.c_char_p,ctypes.c_int,ctypes.c_void_p)
 EX=ctypes.CFUNCTYPE(ctypes.c_int,ctypes.c_int,ctypes.c_bool,ctypes.c_bool,ctypes.c_int,ctypes.c_void_p)
 def _sc(s,i,p): OUT.append(s.decode(errors='ignore')); return 0

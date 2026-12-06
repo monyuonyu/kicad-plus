@@ -96,14 +96,18 @@ Ubuntu 24.04（x86_64。WSL2 の Ubuntu も可）向けの tar.gz を、リリ�
 （`kicad-plus-<版>-linux-x86_64.tar.gz` と `.sha256`）。
 中身は改良した kicad-cli・画面（`kicad`・`pcbnew`・`eeschema` ほか）・kiface・pcbnew の Python モジュール・アイコン・翻訳（日本語ほか）・
 画面なしの道具、それに **AI チャット用の Python と Claude Agent SDK（`build/ai-runtime`）**、**Freerouting とそれ専用の Java（`build/freerouting`）** です。
-wxWidgets・OpenCASCADE・ngspice などの共通の部品と、部品ライブラリ・3D モデルは、システムに入れた本家の KiCad を使います。
+**wxWidgets・OpenCASCADE・ngspice・libgit2 などの共通の部品も同梱しています**（`build/syslib`。10.0.6-plus.13・8.0.9-plus.10 から）。
+本家の KiCad を入れていない Ubuntu 24.04 でも、展開するだけで kicad-cli・doctor・drc・stats・render・route が動きます（何も入れていないコンテナで確かめています）。
+入っていないのは、Python 本体（`python3`。Ubuntu には最初から入っています）と、部品ライブラリ・3D モデルです。
 
-1. 本家の KiCad を、**同じ系列の** PPA から入れる
+1. （部品ライブラリ・3D モデル・回帰試験を使うなら）本家の KiCad を、**同じ系列の** PPA から入れる
 
    ```
    sudo add-apt-repository ppa:kicad/kicad-10.0-releases     # 8.0.9 なら ppa:kicad/kicad-8.0-releases
    sudo apt install kicad python3-numpy python3-matplotlib python3-pil
    ```
+
+   入れなくても動きます。そのときは、ライブラリから部品を探す命令と、3D の画像の部品の胴体（`--placeholder-boxes` で外形の箱にできます）が使えません。
 
 2. 好きな場所に展開して、`bin/` を PATH に入れる
 
@@ -122,8 +126,8 @@ wxWidgets・OpenCASCADE・ngspice などの共通の部品と、部品ライブ�
 - KiCad を一度も起動していない環境では、先に `kicad-plus-gui` か本家の `kicad` を一度起動して初めの設定（ライブラリの表）を済ませます。
 - 入口（`bin/`）は、展開した中の `build/` を自動で使います。ほかの場所の `bin/`（git で取ったこのリポジトリなど）から使うときは
   `export KICAD_LOCAL_BUILD=<展開した場所>/build` を設定します。
-- 本家の KiCad を別の系列（例: 10.0.6 版に KiCad 8 の PPA）にしたときは、足りない共通の部品を `sudo apt install $(cat DEPENDS-apt.txt)` で入れます。
-  ただし `kicad-plus test` などはシステムの `kicad-cli` と比べるので、同じ系列でないと失敗します。
+- `DEPENDS-apt.txt` は、同梱したライブラリの出どころ（apt のパッケージ名）の一覧です。
+  `kicad-plus test` などはシステムの `kicad-cli` と比べるので、本家の KiCad が同じ系列でないと失敗します。
 
 全体の自動配線（`kicad-plus autoroute`）の [Freerouting](https://github.com/freerouting/freerouting) 2.4.1（GPL-3.0）と、
 それだけを動かす最小の Java（Temurin 25 から jlink）も同梱しています（`build/freerouting/`。出どころと使用許諾は中の README.txt）。

@@ -243,9 +243,29 @@ def show(rows, as_json):
         return bad
     print(f"注意: 3D モデルの無いフットプリントが {len(bad)} 個(見つかったもの {n_ok} 個)。STEP・3D 画像ではこれらの胴体が抜ける"
           "(--placeholder-boxes で外形の箱に置き換えられる)", file=sys.stderr)
+    # 多いときは、どこが無いのかでまとめて、例だけ出す（部品ライブラリの無い機械で 1 部品 1 行が何十行も並び、
+    # 本命のエラーが埋もれた。試用レポート 2026-12-05 の K2）。全部は kicad-plus models で
+    show_all = os.environ.get("KJP_3D_ALL") == "1"
+    if len(bad) <= 8 or show_all:
+        for r in bad:
+            what = "ファイルが無い: " + ", ".join(m["file"] for m in r["models"] if m["shown"]) if r["status"] == "missing" else "モデルの指定が無い"
+            print(f"  {r['ref']:8s} {r['footprint']}  {what}", file=sys.stderr)
+        return bad
+    groups = {}
     for r in bad:
-        what = "ファイルが無い: " + ", ".join(m["file"] for m in r["models"] if m["shown"]) if r["status"] == "missing" else "モデルの指定が無い"
-        print(f"  {r['ref']:8s} {r['footprint']}  {what}", file=sys.stderr)
+        if r["status"] == "missing":
+            files = [m["file"] for m in r["models"] if m["shown"]] or ["?"]
+            top = files[0].split("/")[0] if files[0].startswith("${") else os.path.dirname(files[0]) or "."
+            key = "ファイルが無い（%s）" % top
+        else:
+            key = "モデルの指定が無い"
+        groups.setdefault(key, []).append(r["ref"])
+    for key, refs in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+        more = f" ほか {len(refs) - 6} 個" if len(refs) > 6 else ""
+        print(f"  {key}: {len(refs)} 個（{', '.join(refs[:6])}{more}）", file=sys.stderr)
+    if any(k.startswith("ファイルが無い（${KICAD") for k in groups):
+        print("  （${KICAD...3DMODEL_DIR} の物は本家の 3D モデル集（kicad-packages3d。apt の kicad-packages3d）を入れると見つかる）", file=sys.stderr)
+    print("  1 個ずつの一覧: kicad-plus models <基板>", file=sys.stderr)
     return bad
 
 

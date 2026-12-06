@@ -72,7 +72,8 @@ def check():
         info["freerouting_error"] = str(e)
     info["freerouting"] = str(jar) if jar else None
     info["java"] = java
-    info["ngspice"] = ctypes.util.find_library("ngspice")
+    bundled = os.path.join(os.environ.get("KICAD_LOCAL_BUILD", ""), "syslib", "libngspice.so.0")
+    info["ngspice"] = bundled if os.environ.get("KICAD_LOCAL_BUILD") and os.path.exists(bundled) else ctypes.util.find_library("ngspice")
     info["pdftotext"] = shutil.which("pdftotext")
     try:
         import numpy  # noqa: F401

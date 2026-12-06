@@ -11,8 +11,11 @@
 #     AI チャットの仲介役（scripting/kicad_ai）と AI 用の Python（ai-runtime。版を固定した Python と Claude Agent SDK）、
 #     Freerouting と、それだけを動かす最小の Java（freerouting/。package/freerouting.sh）
 # 共通のライブラリの探し先は $ORIGIN からの相対にする（patchelf）ので、どこに展開しても動く。
-# wxWidgets・OpenCASCADE・ngspice などと部品ライブラリは、システムに入れた本家の KiCad（同じ系列の PPA）のものを使う。
-# システムから使うライブラリの出どころ（apt のパッケージ名）は DEPENDS-apt.txt に書き出す。
+# wxWidgets・OpenCASCADE・ngspice・libgit2 など、システムから借りていたライブラリも build/syslib に同梱する
+# （本家の KiCad を入れていない Ubuntu 24.04 でも展開するだけで動く。試用レポート 2026-12-05 の K1）。
+# 同梱しないのは glibc・libstdc++・libgcc_s と、画面の描画のドライバに結びつく GL・drm の類だけ（OS のものを使う）。
+# 同梱したライブラリの出どころ（apt のパッケージ名）は DEPENDS-apt.txt に書き出す。部品ライブラリは同梱しない
+# （本家の KiCad を入れればそれを使う）。KJP_BUNDLE_SYSLIBS=0 で前のとおり（システムのものを使う）
 #
 # 環境変数:
 #   KJP_AI_RUNTIME=skip   AI 用の Python を入れない（既定は、仲介役のある版なら入れる。ダウンロードが要る）
@@ -105,6 +108,43 @@ find "$dst/build" -type f | while read -r f; do
   "$patchelf" --set-rpath "${rp%:}" "$f"
 done
 
+# ---- システムから借りていたライブラリを build/syslib へ（ldd で辿る。dlopen で読む ngspice は名前で足す）
+# 同梱しないもの: glibc の一式、C++ の実行時（libstdc++・libgcc_s）、描画のドライバの部品（glapi・vulkan）。drm・gbm は窓口なので同梱する。
+# GL・EGL は glvnd の窓口（libGL・libGLX・libGLdispatch・libEGL）なので同梱してよい: ドライバは OS のものを探す
+# （画面の無い機械では kicad-cli が libGL を探して起動しなかった）
+SYS_EXCLUDE='^(ld-linux.*|libc|libm|libmvec|libdl|libpthread|librt|libresolv|libutil|libanl|libnsl|libnss_.*|libthread_db|libBrokenLocale|libcidn|libstdc\+\+|libgcc_s|libglapi|libvulkan)\.so'
+if [ "${KJP_BUNDLE_SYSLIBS:-1}" = 1 ]; then
+  sys=$dst/build/syslib
+  mkdir -p "$sys"
+  : > "$out/.libs-bundled"
+  add_deps() {  # $1 の依存を（再帰的に、ldd は推移的に出す）syslib に写す
+    env -u LD_LIBRARY_PATH ldd "$1" 2>/dev/null | awk '/=> \// {print $1, $3}' | while read -r so path; do
+      case "$path" in "$dst"/*) continue ;; esac
+      grep -Eq "$SYS_EXCLUDE" <<<"$so" && continue
+      [ -e "$sys/$so" ] && continue
+      cp -L "$path" "$sys/$so"
+      echo "$path" >> "$out/.libs-bundled"
+    done
+  }
+  while read -r f; do is_elf "$f" && add_deps "$f"; done < <(find "$dst/build" -path "$dst/build/syslib" -prune -o -type f -print)
+  # 名前で読み込むもの（ldd に出ない）: 回路のシミュレーション（ngspice）
+  for so in libngspice.so.0; do
+    p=$(/sbin/ldconfig -p | awk -v n="$so" '$1 == n {print $NF; exit}')
+    if [ -n "$p" ] && [ ! -e "$sys/$so" ]; then cp -L "$p" "$sys/$so"; echo "$p" >> "$out/.libs-bundled"; add_deps "$sys/$so"; fi
+  done
+  # 写したライブラリ自身の依存も（ldd は推移的なので、ここで足りないものは無いはず。念のため 2 回目）
+  for f in "$sys"/*; do add_deps "$f"; done
+  for f in "$sys"/*; do "$patchelf" --set-rpath '$ORIGIN' "$f"; done
+  # 自分のライブラリと実行ファイルの探し先の最後に syslib を足す
+  find "$dst/build" -path "$sys" -prune -o -type f -print | while read -r f; do
+    is_elf "$f" || continue
+    rp=$("$patchelf" --print-rpath "$f" 2>/dev/null) || continue
+    rel=$(realpath --relative-to="$(dirname "$f")" "$sys")
+    "$patchelf" --set-rpath "${rp:+$rp:}\$ORIGIN/$rel" "$f"
+  done
+  echo "同梱したシステムのライブラリ: $(ls "$sys" | wc -l) 個、$(du -sh "$sys" | cut -f1)"
+fi
+
 # 探し先にビルドした場所が残っていないこと、システムに無いライブラリが無いこと。
 # システムから使うものは、出どころのパッケージを書き出す（入れる人が足りない物を apt で入れられるように）
 : > "$out/.libs-system"
@@ -122,11 +162,11 @@ while read -r f; do
 done < <(find "$dst/build" -type f)
 [ "$bad" = 0 ] || exit 1
 if command -v dpkg >/dev/null; then
-  sort -u "$out/.libs-system" | while read -r l; do
+  sort -u "$out/.libs-system" "$out/.libs-bundled" 2>/dev/null | while read -r l; do
     dpkg -S "$(readlink -f "$l")" 2>/dev/null || dpkg -S "$l" 2>/dev/null || echo "?: $l"
   done | cut -d: -f1 | sort -u > "$dst/DEPENDS-apt.txt"
 fi
-rm -f "$out/.libs-system"
+rm -f "$out/.libs-system" "$out/.libs-bundled"
 
 # ---- AI 用の Python（仲介役のある版だけ）。置き場は <build>/ai-runtime（KiCad は 実行ファイルの 1 つ上/ai-runtime/bin/python3 を探す）
 req=$dst/build/scripting/kicad_ai/requirements.txt

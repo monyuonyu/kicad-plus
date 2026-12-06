@@ -64,7 +64,7 @@ jobs:
           [ -n "$title" ] || title="$TAG"
           ver=${TAG#v}; ver=${ver%%-*}
           win="Windows 版（署名なし）: インストーラーで入れるか、ZIP を展開して bin\\kicad.exe を起動する。SmartScreen が出たら「詳細情報」→「実行」。"
-          lin="Linux 版（Ubuntu 24.04 x86_64）: kicad-plus-$ver-linux-x86_64.tar.gz。本家の KiCad（PPA の同じ系列）を入れてから展開し、bin/ を PATH に入れる（README の「入れ方（Linux）」）。"
+          lin="Linux 版（Ubuntu 24.04 x86_64）: kicad-plus-$ver-linux-x86_64.tar.gz。展開して bin/ を PATH に入れるだけで動く（共通のライブラリを同梱。部品ライブラリ・3D モデルは本家の KiCad を入れると使える。README の「入れ方（Linux）」）。"
           gh release view "$TAG" > /dev/null 2>&1 || \
             gh release create "$TAG" --target "${{ github.sha }}" --prerelease --title "$title" \
               --notes "$([ -n "${{ inputs.run_id }}" ] && echo "$win")

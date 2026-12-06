@@ -101,14 +101,18 @@ tar.gz files for Ubuntu 24.04 (x86_64; Ubuntu on WSL2 works too) are on the Rele
 (`kicad-plus-<version>-linux-x86_64.tar.gz` and `.sha256`).
 They contain the improved kicad-cli, the GUI (`kicad`, `pcbnew`, `eeschema` and others), the kifaces, the pcbnew Python module, icons,
 translations (Japanese and others), the headless tools, **the Python and Claude Agent SDK for the AI chat (`build/ai-runtime`)**, and **Freerouting with its own Java runtime (`build/freerouting`)**.
-Shared components such as wxWidgets, OpenCASCADE and ngspice, and the part libraries and 3D models, come from the upstream KiCad installed on the system.
+**Shared components such as wxWidgets, OpenCASCADE, ngspice and libgit2 are bundled too** (`build/syslib`; from 10.0.6-plus.13 and 8.0.9-plus.10).
+On Ubuntu 24.04 without upstream KiCad, kicad-cli, doctor, drc, stats, render and route work right after extracting (checked in an empty container).
+Not included: Python itself (`python3`, present on Ubuntu from the start) and the part libraries and 3D models.
 
-1. Install upstream KiCad **of the same series** from the PPA
+1. (For the part libraries, 3D models and the regression tests) install upstream KiCad **of the same series** from the PPA
 
    ```
    sudo add-apt-repository ppa:kicad/kicad-10.0-releases     # for 8.0.9: ppa:kicad/kicad-8.0-releases
    sudo apt install kicad python3-numpy python3-matplotlib python3-pil
    ```
+
+   It works without it; then commands that look parts up in the libraries, and the parts' bodies in 3D pictures (`--placeholder-boxes` puts outline boxes instead), are not available.
 
 2. Extract it anywhere and add `bin/` to PATH
 
@@ -127,8 +131,8 @@ Shared components such as wxWidgets, OpenCASCADE and ngspice, and the part libra
 - If KiCad has never been started on the system, start `kicad-plus-gui` or upstream `kicad` once to finish the first-run setup (library tables).
 - The launchers in `bin/` use the `build/` inside the extracted folder automatically. To use them from another `bin/` (e.g. a git clone of this repository),
   set `export KICAD_LOCAL_BUILD=<extracted folder>/build`.
-- If the upstream KiCad is from another series (e.g. the KiCad 8 PPA with the 10.0.6 package), install the missing shared components with
-  `sudo apt install $(cat DEPENDS-apt.txt)`. `kicad-plus test` and some tools compare against the system `kicad-cli`, so they fail unless the series match.
+- `DEPENDS-apt.txt` lists where the bundled libraries came from (apt package names).
+  `kicad-plus test` and some tools compare against the system `kicad-cli`, so they fail unless upstream KiCad of the same series is installed.
 
 For whole-board autorouting (`kicad-plus autoroute`), [Freerouting](https://github.com/freerouting/freerouting) 2.4.1 (GPL-3.0)
 and a minimal Java runtime just for it (jlinked from Temurin 25) are bundled (`build/freerouting/`; origin and licenses in its README.txt).

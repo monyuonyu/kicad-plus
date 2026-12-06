@@ -98,9 +98,11 @@ Releases 中提供了面向 Ubuntu 24.04（x86_64，WSL2 中的 Ubuntu 也可）
 （`kicad-plus-<版本>-linux-x86_64.tar.gz` 和 `.sha256`）。
 其中包含改进后的 kicad-cli、图形界面（`kicad`、`pcbnew`、`eeschema` 等）、kiface、pcbnew 的 Python 模块、图标、翻译（日语等）、
 无界面工具，**AI 聊天所用的 Python 和 Claude Agent SDK（`build/ai-runtime`）**，以及 **Freerouting 及其专用 Java（`build/freerouting`）**。
-wxWidgets、OpenCASCADE、ngspice 等公共组件以及元件库、3D 模型，使用系统中安装的上游 KiCad。
+**wxWidgets、OpenCASCADE、ngspice、libgit2 等公共组件也已打包在内**（`build/syslib`，自 10.0.6-plus.13、8.0.9-plus.10 起）。
+在未安装上游 KiCad 的 Ubuntu 24.04 上，解压后即可运行 kicad-cli、doctor、drc、stats、render、route（已在空容器中确认）。
+未包含的是 Python 本身（`python3`，Ubuntu 自带）以及元件库、3D 模型。
 
-1. 从 PPA 安装**同一系列**的上游 KiCad
+1. （需要元件库、3D 模型和回归测试时）从 PPA 安装**同一系列**的上游 KiCad
 
    ```
    sudo add-apt-repository ppa:kicad/kicad-10.0-releases     # 8.0.9 则用 ppa:kicad/kicad-8.0-releases
@@ -124,8 +126,8 @@ wxWidgets、OpenCASCADE、ngspice 等公共组件以及元件库、3D 模型，�
 - 如果系统中从未启动过 KiCad，请先启动一次 `kicad-plus-gui` 或上游的 `kicad`，完成初始设置（库表）。
 - `bin/` 中的入口会自动使用解压目录中的 `build/`。若从其他位置的 `bin/`（例如 git 克隆的本仓库）使用，
   请设置 `export KICAD_LOCAL_BUILD=<解压目录>/build`。
-- 如果上游 KiCad 是其他系列（例如 10.0.6 版配 KiCad 8 的 PPA），请用 `sudo apt install $(cat DEPENDS-apt.txt)` 安装缺少的公共组件。
-  不过 `kicad-plus test` 等会与系统的 `kicad-cli` 比较，系列不同时会失败。
+- `DEPENDS-apt.txt` 列出了打包的库的来源（apt 软件包名）。
+  `kicad-plus test` 等会与系统的 `kicad-cli` 比较，未安装同一系列的上游 KiCad 时会失败。
 
 整板自动布线（`kicad-plus autoroute`）所用的 [Freerouting](https://github.com/freerouting/freerouting) 2.4.1（GPL-3.0）
 以及仅用于运行它的最小 Java（由 Temurin 25 经 jlink 生成）也已附带（`build/freerouting/`，来源与许可证见其中的 README.txt）。

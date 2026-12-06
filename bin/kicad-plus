@@ -168,7 +168,7 @@ case "$cmd" in
   render|step) exec python3 "$KICAD_LOCAL_HOME/tools/krender.py" "$cmd" "$@" ;;
   netlist) exec kicad-python "$KICAD_LOCAL_HOME/tools/knetlist.py" "$@" ;;
   bom) exec kicad-python "$KICAD_LOCAL_HOME/tools/kbom.py" "$@" ;;
-  models) exec kicad-python "$KICAD_LOCAL_HOME/tools/k3d.py" check "$@" ;;
+  models) KJP_3D_ALL=1 exec kicad-python "$KICAD_LOCAL_HOME/tools/k3d.py" check "$@" ;;
   ingest) exec kicad-python "$KICAD_LOCAL_HOME/tools/kingest.py" "$@" ;;
   stats) exec python3 "$KICAD_LOCAL_HOME/tools/kstats.py" "$@" ;;
   doctor) exec python3 "$KICAD_LOCAL_HOME/tools/kdoctor.py" "$@" ;;

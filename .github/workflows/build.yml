@@ -140,6 +140,24 @@ jobs:
           cat "$pkg/BUILD_INFO.txt"
           exit $rc
 
+      # 本家の KiCad を入れていない機械でも動くこと（共通のライブラリを同梱した。試用レポート 2026-12-05 の K1）:
+      # 何も入っていない Ubuntu 24.04 のコンテナに、Python だけ入れて、展開した物で kicad-cli・doctor・stats・drc を回す
+      - name: Test the package on a bare Ubuntu 24.04
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          pkg=/tmp/pkg/kicad-plus-${{ matrix.version }}-linux-x86_64
+          docker run --rm -v "$pkg":/kp:ro -v "$PWD/test":/t:ro ubuntu:24.04 bash -c '
+            set -e
+            apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 >/dev/null
+            export PATH=/kp/bin:$PATH; cd /tmp; cp /t/in.kicad_pcb /t/in.kicad_pro .
+            missing=$(for f in $(find /kp/build -type f \( -name "*.so*" -o -name "*.kiface" -o -perm -u+x \) -not -path "*/ai-runtime/*" -not -path "*/freerouting/*"); do ldd "$f" 2>/dev/null | grep "not found" | sed "s|^|$f: |"; done | sort -u)
+            if [ -n "$missing" ]; then echo "$missing"; echo "見つからないライブラリがある"; exit 1; fi
+            kicad-cli-plus version
+            kicad-plus doctor
+            kicad-plus stats in.kicad_pcb
+            kicad-plus drc in.kicad_pcb || [ $? = 1 ]   # 違反があれば 1（仕様）
+          '
+
       - name: Keep the screenshots
         if: always()
         uses: actions/upload-artifact@v4

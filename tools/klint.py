@@ -13,6 +13,10 @@ ERC(電気的な規則)では拾えない、設計の定石からの外れを拾
   つながり  : 端子が 1 つしか無いネット(つなぎ忘れ)
 """
 import argparse, re, sys
+try:
+    import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
+except ImportError:
+    pass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "ksim"))

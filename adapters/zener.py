@@ -26,6 +26,11 @@ from pathlib import Path
 
 HOME = Path(__file__).resolve().parent.parent
 KL = str(HOME / "bin" / "kicad-plus")
+sys.path.insert(0, str(HOME / "tools"))
+try:
+    import jaargs  # noqa: F401,E402  argparse の誤り・見出しを日本語に(tools/jaargs.py)
+except ImportError:
+    pass
 
 CALL = re.compile(r'\b(Power|Ground|Net)\(\s*"([^"]+)"([^)]*)\)')
 VOLT = re.compile(r'voltage\s*=\s*"([^"]+)"')

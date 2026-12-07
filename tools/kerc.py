@@ -10,6 +10,10 @@
 古い改良版のビルドは JSON の位置が 100 分の 1 だったので、回路図の中の位置と比べて直す。
 """
 import argparse
+try:
+    import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
+except ImportError:
+    pass
 import collections
 import json
 import os

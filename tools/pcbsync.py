@@ -19,6 +19,10 @@ pcbsync: 回路図の変更を基板に反映する(画面の「回路図から�
   あとは kicad-plus route で置いて配線する(findspace / place / autoroute)。
 """
 import argparse, json, re, subprocess, sys, tempfile
+try:
+    import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
+except ImportError:
+    pass
 from pathlib import Path
 import pcbnew
 

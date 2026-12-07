@@ -11,6 +11,10 @@ krender: kicad-plus render / step の中身(2026-10-20)
 --placeholder-boxes で、無いモデルを F.Fab / F.CrtYd の外形の箱に置き換えた基板の写しから作る(元の基板は変えない)。
 """
 import argparse, os, shutil, subprocess, sys, tempfile, time
+try:
+    import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
+except ImportError:
+    pass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent

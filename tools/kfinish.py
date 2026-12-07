@@ -18,6 +18,10 @@
       ベタを塗り直す
 """
 import argparse
+try:
+    import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
+except ImportError:
+    pass
 import fnmatch
 import json
 import math

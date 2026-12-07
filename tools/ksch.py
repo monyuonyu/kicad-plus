@@ -31,6 +31,10 @@ kicad-plus sch: 画面なしで回路図を直す(ローカル道具、2026-09-2
 基板への反映(部品の追加・形状の変更)は KiCad の画面の「回路図から基板を更新」で行う。
 """
 import argparse, copy, fnmatch, math, re, shlex, subprocess, sys, tempfile, uuid
+try:
+    import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
+except ImportError:
+    pass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent

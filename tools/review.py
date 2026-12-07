@@ -11,6 +11,10 @@ kicad-plus review: 新しい版を 1 回で確認して、報告を 1 枚にま�
   出力: <出力フォルダ>/報告.md と、その下に各結果
 """
 import argparse, collections, datetime, json, re, subprocess, sys, tempfile
+try:
+    import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
+except ImportError:
+    pass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "ksim"))

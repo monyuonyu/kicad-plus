@@ -11,6 +11,10 @@ knetlist: 回路図・基板のネットリストを JSON に(kicad-plus netlist
   --json が無ければ要約(部品・ネットの数と、ネットごとの端子)を表示
 """
 import argparse, json, os, subprocess, sys, tempfile
+try:
+    import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
+except ImportError:
+    pass
 import xml.etree.ElementTree as ET
 from pathlib import Path
 

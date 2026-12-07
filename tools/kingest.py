@@ -20,6 +20,10 @@ kicad-plus ingest: 別の道具（Zener・tscircuit・SKiDL など）が作っ�
 intent.json の書き方は tools/kintent.py の先頭。部品は生成元の名前（J_USB）でもよい。
 """
 import argparse
+try:
+    import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
+except ImportError:
+    pass
 import json
 import os
 import re

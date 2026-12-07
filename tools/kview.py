@@ -15,6 +15,10 @@
 AI や人が「見て」確かめるためのもの。色: 表の銅=赤、裏=青、内層=緑系、パッド=金、ビア=灰、ベタは薄く。
 """
 import argparse
+try:
+    import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
+except ImportError:
+    pass
 import fnmatch
 import json
 import subprocess

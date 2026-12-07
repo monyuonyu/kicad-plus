@@ -12,6 +12,10 @@ k3d: 基板の 3D モデルの点検と、無いモデルの代わりの箱(kica
 基板からの相対で探す。.wrl の指定は同じ名前の .step/.stp があれば見つかった扱い(STEP の書き出しと同じ)。
 """
 import argparse, json, math, os, re, sys
+try:
+    import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
+except ImportError:
+    pass
 from pathlib import Path
 import pcbnew
 

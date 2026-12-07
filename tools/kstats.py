@@ -9,6 +9,10 @@ kicad-cli の pcb export stats を英語の環境で呼んで（本家の kicad-
 出す）は「無い」に、外形が無いときの幅・高さ・面積は「外形（Edge.Cuts）が無い」にする。
 """
 import argparse
+try:
+    import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
+except ImportError:
+    pass
 import json
 import os
 import subprocess

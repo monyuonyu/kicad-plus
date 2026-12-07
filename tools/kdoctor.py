@@ -10,6 +10,10 @@ findspace・drag・silk・gerber・画面）は使えない。足りない物と
 終了コード: 0 = 本家か改良版の KiCad で動く、1 = KiCad が見つからない
 """
 import argparse
+try:
+    import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
+except ImportError:
+    pass
 import ctypes.util
 import json
 import os

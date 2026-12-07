@@ -42,7 +42,7 @@ mkdir -p "$dst/build"
 is_elf() { [ "$(head -c4 "$1" 2>/dev/null | tr -d '\0')" = $'\x7fELF' ]; }
 
 # ---- リポジトリの側（試験の出力と Python のキャッシュは除く）
-tar -C "$here" --exclude=__pycache__ --exclude=test/now -cf - \
+tar -C "$here" --exclude=__pycache__ --exclude=test/now --exclude='~*.lck' -cf - \
   bin tools adapters docs test patches package README.md README.ja.md README.zh-CN.md LICENSE | tar -C "$dst" -xf -
 
 # ---- ビルドの側
@@ -205,12 +205,21 @@ if [ "${KJP_FREEROUTING:-auto}" != skip ]; then
   FR_CACHE=$out/.cache "$here/package/freerouting.sh" "$dst/build/freerouting" "${KJP_JDK:-${JAVA_HOME:-}}"
 fi
 
+# kicad-plus の版（kicad-plus --version が読む）。既定はリポジトリの git describe（タグを打ってから作れば
+# v10.0.6-plus.13 のように、タグの後なら v10.0.6-plus.12-2-gc7398ec のように）。KJP_VERSION で指定もできる
+# タグの無い clone（浅い checkout）では「<版>-plus（git の短い名前）」
+kp_version=${KJP_VERSION:-$(git -C "$here" describe --tags --dirty 2>/dev/null \
+  || echo "$ver-plus (git $(git -C "$here" describe --always --dirty 2>/dev/null || echo '?'))")}
+echo "$kp_version" > "$dst/VERSION"
+
 {
-  echo "版: $ver"
+  echo "kicad-plus の版: $kp_version"
+  echo "改良の土台: KiCad $ver（このソースの版に改良を当ててビルドした。保存の形式もこの版）"
   echo "元: $(git -C "$here" describe --always --dirty 2>/dev/null || echo '?')"
   echo "作った日: $(date -u +%Y-%m-%dT%H:%MZ)"
   echo "作った環境: $(. /etc/os-release; echo "$PRETTY_NAME") $(uname -m)"
-  command -v dpkg-query >/dev/null && echo "使った本家の KiCad（PPA）: $(dpkg-query -W -f '${Version}' kicad 2>/dev/null || echo '?')"
+  # 本家の KiCad は、ビルドの機械に部品ライブラリと比べる相手として入れていたもの（改良の土台ではない。配布物には入らない）
+  command -v dpkg-query >/dev/null && echo "ビルドの機械にあった本家の KiCad（部品ライブラリと、試験で比べる相手。PPA。同梱しない）: $(dpkg-query -W -f '${Version}' kicad 2>/dev/null || echo '?')"
   echo "AI 用の Python: $([ -d "$dst/build/ai-runtime" ] && "$dst/build/ai-runtime/bin/python3" -V || echo なし)"
   echo "Freerouting: $([ -f "$dst/build/freerouting/freerouting.jar" ] && head -1 "$dst/build/freerouting/README.txt" || echo なし)"
   if [ ${#missing[@]} -gt 0 ]; then echo "入っていないもの: ${missing[*]}"; fi

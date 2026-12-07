@@ -27,6 +27,9 @@ jobs:
             extra_targets: ""
     steps:
       - uses: actions/checkout@v4
+        with:
+          # タグも取る（配布物の VERSION・kicad-plus --version を git describe で v10.0.6-plus.13 のように）
+          fetch-depth: 0
 
       - name: Install dependencies
         run: |

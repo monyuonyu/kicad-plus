@@ -4,7 +4,9 @@ kfab: 発注前の確認と、基板屋への入稿データ(kicad-plus fab。20
 
   kicad-plus fab <基板.kicad_pcb> [-o 入稿.zip] [--name brake] [--paste] [--check-only] [--force] [--json]
 
-  1. 発注前の確認(どれか引っかかれば zip は作らず終了コード 1。--force で作る)
+  出力は zip ファイル 1 つ(フォルダではない)。既定は基板の隣の <基板名>_入稿.zip。
+  -o に .zip で終わらない名前を渡すと .zip を足す。既にあるフォルダを渡すと、その中に <基板名>_入稿.zip
+  1. 発注前の確認(どれか引っかかれば zip は作らず終了コード 3。--force で作る)
      - 製造データの出力設定のドリルマーク(drillshape)が「なし」でない(穴の位置に印が入ったガーバーになる)
      - DRC の要確認(違反・未配線・回路図との不一致。kicad-plus drc と同じ数え方)
      - 基板の外形(Edge.Cuts)が無い
@@ -16,9 +18,18 @@ kfab: 発注前の確認と、基板屋への入稿データ(kicad-plus fab。20
   --paste: メタルマスク用にペースト層も入れる
   --check-only: 確認だけ(zip を作らない)
 
-終了コード: 0 = 書けた(確認に引っかかりなし)、1 = 確認に引っかかった・書けなかった、2 = 使い方の誤り
+終了コード(zip ができたかどうかで分ける。0 と 1 のときだけ zip がある):
+  0 = zip を作った(確認に引っかかりなし)。--check-only なら、確認に引っかかりなし(zip は作らない)
+  1 = zip を作った。ただし確認に引っかかりがある(--force で作ったとき)
+  2 = 使い方の誤り(基板が無い・--name の文字など)。zip は作らない
+  3 = 確認に引っかかったので zip を作らなかった(--check-only で引っかかりがあったときも 3)
+  4 = 書き出しに失敗した(kicad-cli の失敗・要る層が出ない)。zip は作らない
 """
 import argparse, json, os, re, shutil, subprocess, sys, tempfile, zipfile
+try:
+    import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
+except ImportError:
+    pass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -64,10 +75,17 @@ def checks(board, text):
     return found
 
 
+EXIT_CLEAN, EXIT_WARN, EXIT_USAGE, EXIT_NOT_MADE, EXIT_FAILED = 0, 1, 2, 3, 4
+
+
+class MakeError(Exception):
+    """書き出しの失敗(終了コード 4)"""
+
+
 def run(cmd):
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
-        raise SystemExit(f"失敗(終了コード {r.returncode}): {' '.join(cmd)}\n{(r.stderr or r.stdout).strip()[-800:]}")
+        raise MakeError(f"失敗(終了コード {r.returncode}): {' '.join(cmd)}\n{(r.stderr or r.stdout).strip()[-800:]}")
     return r
 
 
@@ -99,7 +117,7 @@ def make(board, out, paste=False, name=None):
                 "表のレジスト": r"(F_Mask|\.gts$)", "裏のレジスト": r"(B_Mask|\.gbs$)", "ドリル": r"\.drl$"}
         missing = [k for k, pat in need.items() if not any(re.search(pat, n, re.I) for n in names)]
         if missing:
-            raise SystemExit(f"入稿に要る層が出ていない: {'・'.join(missing)}(基板の出力設定の層の選び方を確かめる)。"
+            raise MakeError(f"入稿に要る層が出ていない: {'・'.join(missing)}(基板の出力設定の層の選び方を確かめる)。"
                              f"出たファイル: {', '.join(names) or 'なし'}")
         drills = [p for p in files if p.suffix.lower() == ".drl"]
         holes = sum(len(re.findall(r"^X[-0-9.]+Y", p.read_text(errors="replace"), re.M)) for p in drills)
@@ -111,29 +129,55 @@ def make(board, out, paste=False, name=None):
                 "drill_origin": "plot" if aux else "absolute"}
 
 
+def output_path(board, opt):
+    """-o の解釈: 省略 → 基板の隣の <基板名>_入稿.zip、既にあるフォルダ(か / で終わる)→ その中、
+    .zip で終わらない → .zip を足す。(path, 注記) を返す"""
+    default = f"{board.stem}_入稿.zip"
+    if not opt:
+        return board.with_name(default), None
+    p = Path(opt)
+    if p.is_dir() or opt.endswith(("/", os.sep)):
+        return p / default, f"-o はフォルダなので、その中に {default} を作る"
+    if p.suffix.lower() != ".zip":
+        return p.with_name(p.name + ".zip"), f"-o は zip ファイルの名前。.zip を足した: {p.name}.zip"
+    return p, None
+
+
 def main():
     ap = argparse.ArgumentParser(prog="kicad-plus fab", description=__doc__.split("\n")[1],
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__.split("\n", 2)[2])
-    ap.add_argument("board")
-    ap.add_argument("-o", "--output")
-    ap.add_argument("--paste", action="store_true")
+    ap.add_argument("board", metavar="基板.kicad_pcb")
+    ap.add_argument("-o", "--output", metavar="入稿.zip",
+                    help="書き出す zip ファイル(フォルダではない。既定は基板の隣の <基板名>_入稿.zip)")
+    ap.add_argument("--paste", action="store_true", help="ペースト層も入れる(メタルマスク用)")
     ap.add_argument("--name", help="zip の中のファイル名・ProjectId に使う英字の名前")
-    ap.add_argument("--check-only", action="store_true")
-    ap.add_argument("--force", action="store_true")
-    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--check-only", action="store_true", help="確認だけ(zip を作らない)")
+    ap.add_argument("--force", action="store_true", help="確認に引っかかっても作る(終了コード 1)")
+    ap.add_argument("--json", action="store_true", help="結果を JSON で(written が null なら zip は無い)")
     a = ap.parse_args()
     board = Path(a.board)
     if not board.is_file() or board.suffix != ".kicad_pcb":
         print(f"基板(.kicad_pcb)がない: {board}", file=sys.stderr)
-        return 2
+        return EXIT_USAGE
+    if a.name and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", a.name):
+        print(f"--name は英数字と _ . - だけ: {a.name}", file=sys.stderr)
+        return EXIT_USAGE
+    out, out_note = output_path(board, a.output)
     found = checks(board, board.read_text(encoding="utf-8"))
-    result = {"board": str(board), "checks": found, "written": None}
+    result = {"board": str(board), "checks": found, "written": None, "error": None}
+    error = None
     if not a.check_only and (not found or a.force):
-        out = Path(a.output or board.with_name(f"{board.stem}_入稿.zip"))
-        if a.name and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", a.name):
-            print(f"--name は英数字と _ . - だけ: {a.name}", file=sys.stderr)
-            return 2
-        result["written"] = make(board, out, a.paste, a.name)
+        try:
+            result["written"] = make(board, out, a.paste, a.name)
+        except MakeError as e:
+            error = result["error"] = str(e)
+    if error:
+        code = EXIT_FAILED
+    elif result["written"]:
+        code = EXIT_WARN if found else EXIT_CLEAN
+    else:
+        code = EXIT_NOT_MADE if found else EXIT_CLEAN
+    result["exit_code"] = code
     if a.json:
         print(json.dumps(result, ensure_ascii=False, indent=1))
     else:
@@ -142,15 +186,20 @@ def main():
             print(f"  ! {f['message']}")
         w = result["written"]
         if w:
-            print(f"入稿データ: {w['zip']}({len(w['files'])} ファイル、ドリル {', '.join(w['drill_files'])} に穴 {w['holes']} 個、mm、"
+            print(f"中身: {len(w['files'])} ファイル(ドリル {', '.join(w['drill_files'])} に穴 {w['holes']} 個、mm、"
                   f"めっき穴とめっき無しを 1 つに、ドリルマークなし)")
             for n in w["files"]:
                 print(f"    {n}")
             if not a.name and not board.stem.isascii():
                 print(f"  注意: ファイル名とガーバーの ProjectId が日本語の名前({board.stem})。日本語を嫌う基板屋には --name brake のように英字の名前を")
+            if out_note:
+                print(f"  注記: {out_note}")
+            print(f"→ 入稿の zip: {w['zip']}" + ("(確認の引っかかりを残したまま --force で作った。終了コード 1)" if found else ""))
+        elif error:
+            print(f"入稿データを書き出せなかった(終了コード 4): {error}", file=sys.stderr)
         elif found and not a.check_only:
-            print("入稿データは作らなかった(直してからもう一度。このまま作るなら --force)")
-    return 1 if found else 0
+            print("入稿データは作らなかった(終了コード 3。直してからもう一度。このまま作るなら --force)")
+    return code
 
 
 if __name__ == "__main__":

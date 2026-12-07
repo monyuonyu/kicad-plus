@@ -1,0 +1,46 @@
+# ksim の例題: RC のローパス(R1 1kΩ・C1 1µF、時定数 1ms)に 5V の段差を入れ、出力の立ち上がりを見る
+#   cd tools/ksim/examples/rc && kicad-plus sim run 手順.toml --out 結果
+# 回路図 rc.kicad_sch は記号を中に持つので、本家の KiCad(部品ライブラリ)が無くても回る。
+# ネット名は回路図のまま(ラベルは /VIN・/VOUT。一覧は kicad-plus sim nets rc.kicad_sch)。
+# 定格は R1 の Power 欄(0.1W)と C1 の Voltage 欄(16V)から。R1 の電圧の定格は書いていないので
+# 「未判定」に出る(分からないものを合格にしない例)。
+title = "RC ローパスの立ち上がり"
+schematic = "rc.kicad_sch"
+note = """J1 の 1 番(VIN)に 0→5V の段差。理論値: 1ms(時定数)で 5×(1−e⁻¹) ≈ 3.16V、5ms でほぼ 5V"""
+
+[analysis]
+tran = "10u 5m"
+
+[[sources]]
+name = "IN"
+plus = "/VIN"
+minus = "GND"
+value = "PULSE(0 {p:vin} 0 1u 1u 1 2)"
+
+[params]
+vin = { nominal = 5, tol = 0 }       # 入力は 5V ちょうど(R1 ±1%・C1 ±10% だけ振る)
+
+[[measure]]
+name = "1ms の出力"
+signal = "v(/VOUT)"
+kind = "at"
+at = 1e-3
+unit = "V"
+min = 2.9
+max = 3.45
+
+[[measure]]
+name = "最後の出力"
+signal = "v(/VOUT)"
+kind = "final"
+unit = "V"
+min = 4.7
+max = 5.3
+
+[[plot]]
+title = "入力と出力"
+signals = ["v(/VIN)", "v(/VOUT)"]
+ylabel = "電圧 [V]"
+
+[montecarlo]
+runs = 20

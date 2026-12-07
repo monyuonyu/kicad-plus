@@ -21,6 +21,11 @@ sys.path.insert(0, str(HERE))
 # 別の置き場(自分で足したモデルのある、入れた版の kicad-local-tools など)は KSIM_MODELS=フォルダ で
 MODELS = Path(os.path.expanduser(os.environ["KSIM_MODELS"])).resolve() if os.environ.get("KSIM_MODELS") else HERE / "models"
 import ngs  # noqa: E402
+sys.path.insert(1, str(HERE.parent))
+try:
+    import jaargs  # noqa: F401,E402  argparse の誤り・見出しを日本語に(tools/jaargs.py)
+except ImportError:
+    pass
 
 
 def _trapz(y, x):
@@ -33,7 +38,9 @@ def _trapz(y, x):
 
 def export_netlist(sch):
     out = Path(tempfile.mkdtemp()) / "n.net"
-    cli = "kicad-cli"
+    # 改良版の kicad-cli を先に(本家の KiCad を入れていない機械には kicad-cli が無い)
+    import shutil
+    cli = "kicad-cli-plus" if shutil.which("kicad-cli-plus") else "kicad-cli"
     r = subprocess.run([cli, "sch", "export", "netlist", "--format", "kicadsexpr", "-o", str(out), str(sch)],
                        capture_output=True, text=True)
     if not out.exists():
@@ -98,6 +105,8 @@ SI = {"f": 1e-15, "p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "m":
 def parse_value(s):
     """'4.7kΩ' '22µF/50V' '33µH SRC1317' '4k7' '0.1uF' → 数値"""
     s = s.strip().replace("Ω", "").replace("ohm", "")
+    # 小数点のコンマ(欧州の書き方。KiCad のデモ pic_programmer の R10 は「5,1K」): 前は 5Ω と読んでいた
+    s = re.sub(r'^(\d+),(\d{1,2})(?!\d)', r'\1.\2', s)
     m = re.match(r'^\s*([0-9]*\.?[0-9]+)\s*([fpnuµμmkKMGR]?)([0-9]*)', s)
     if not m:
         return None
@@ -816,7 +825,28 @@ def corner_label(combo):
 # ---------------------------------------------------------------- 実行
 
 def load_spec(path):
-    spec = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    """手順ファイルを読む。読めない・TOML の書き方の誤りは、ファイル:行 と理由を 1 行で出して終了コード 2
+    (前は Python の Traceback がそのまま出ていた。試用レポート 2026-12 の K12)"""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        print(f"手順ファイルが無い: {path}", file=sys.stderr)
+        sys.exit(2)
+    except (OSError, UnicodeDecodeError) as e:
+        print(f"手順ファイルを読めない: {path}: {e}", file=sys.stderr)
+        sys.exit(2)
+    try:
+        spec = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as e:
+        why = str(e)
+        m = re.search(r"\s*\(at line (\d+), column (\d+)\)$", why)
+        line = getattr(e, "lineno", None) or (int(m.group(1)) if m else None)
+        col = getattr(e, "colno", None) or (int(m.group(2)) if m else None)
+        if m:
+            why = why[:m.start()]
+        where = f"{path}:{line}:{col}" if line else str(path)
+        print(f"{where}: 手順ファイルの TOML の書き方の誤り: {why}", file=sys.stderr)
+        sys.exit(2)
     spec["_dir"] = Path(path).resolve().parent
     return spec
 
@@ -961,10 +991,17 @@ def plot(spec, x, sig, out, runs_traces=None):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from matplotlib import font_manager
-    for fp in ("/usr/share/fonts/opentype/ipaexfont-gothic/ipaexg.ttf",):
+    # 日本語の字体(IPAex が無ければ Noto Sans CJK。どちらも無いと見出しが豆腐になり、警告が大量に出る)
+    for fp in ("/usr/share/fonts/opentype/ipaexfont-gothic/ipaexg.ttf",
+               "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+               "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"):
         if Path(fp).exists():
-            font_manager.fontManager.addfont(fp)
-            plt.rcParams["font.family"] = font_manager.FontProperties(fname=fp).get_name()
+            try:
+                font_manager.fontManager.addfont(fp)
+                plt.rcParams["font.family"] = font_manager.FontProperties(fname=fp).get_name()
+                break
+            except Exception:  # noqa: BLE001  読めない字体は飛ばして次へ
+                continue
     files = []
     xk, xlabel = time_axis(spec, x)
     for i, p in enumerate(spec.get("plot", [])):

@@ -21,6 +21,10 @@ kbom: 部品表(BOM)と回路図・基板の照合(kicad-plus bom。2026-10-29)
 Part Number)、値(Value・値・定数)。1 行に「C1,C2,C5-C7」のように何個も書いてあってよい。
 """
 import argparse, csv, json, math, re, subprocess, sys, tomllib, zipfile
+try:
+    import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
+except ImportError:
+    pass
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -189,7 +193,11 @@ def load_records(folder):
     path = Path(folder) / RECORD
     if not path.exists():
         return {}
-    return tomllib.loads(path.read_text(encoding="utf-8")).get("pitch", {})
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8")).get("pitch", {})
+    except tomllib.TOMLDecodeError as e:   # 手で直して壊したとき、Traceback ではなく場所と理由を
+        print(f"{path}: 案件の記録の TOML の書き方の誤り: {e}", file=sys.stderr)
+        sys.exit(2)
 
 
 def record(folder, pn, pitch, src):

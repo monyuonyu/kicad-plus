@@ -9,7 +9,9 @@
                1. ネットの無いパッド（同じ部品のほかのパッドはネットにつながっている）
                2. ネットクラスより細い配線（KiCad は既定でネットクラスの幅を強制しない）
                3. 古いベタ（塗り直すと DRC の結果が変わる）
-  --json     結果を JSON で出す（機械が読む用）
+  --json     結果を JSON で出す（機械が読む用）。description は KiCad の出したまま（英語の環境なら英語）。
+             KiCad の日本語の翻訳（配布版に同梱の kicad.mo か本家の KiCad のもの）があれば、
+             英語の description の横に日本語の「説明」を足す（訳の無い部分は英語のまま）
 
 終了コード: 0 = 要確認の項目なし、1 = あり、2 = 使い方の誤り・DRC を実行できない
 回路図がある場合は、回路図との整合（--schematic-parity）も必ず調べる。
@@ -18,6 +20,10 @@
 ルールと照らして判断する（JSON は from_footprint_library）。
 """
 import argparse
+try:
+    import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
+except ImportError:
+    pass
 import collections
 import fnmatch
 import json
@@ -347,6 +353,11 @@ def main():
                "violations": d.get("violations", []), "unconnected_items": d.get("unconnected_items", []),
                "schematic_parity": d.get("schematic_parity", []), "noise_types": list(NOISE),
                "from_footprint_library": lib}
+        # 人が読む日本語の「説明」を description の横に(英語の description は機械のためにそのまま)。
+        # 訳は KiCad 自身の翻訳(kicad.mo)だけ。翻訳が無い環境・訳の無い文には付けない
+        import kitrans
+        for key in ("violations", "unconnected_items", "schematic_parity", "from_footprint_library"):
+            kitrans.add_japanese(out[key])
         if strict is not None:
             out["strict"] = strict
             if note:

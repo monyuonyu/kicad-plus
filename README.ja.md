@@ -53,6 +53,7 @@ EOF
 kicad-plus sch 入力.kicad_sch 出力.kicad_sch 手順   # 回路図を画面なしで直す（保存後に接続と部品表の差・ERC）
 kicad-plus pcbsync 回路図 基板 出力                # 回路図の変更を基板へ
 kicad-plus pcb update-from-schematic --dry-run --json 基板.kicad_pcb   # 同じことを kicad-cli 風に。--dry-run は変わる所だけ、書いたら DRC の照合まで
+kicad-plus fab 基板.kicad_pcb -o 入稿.zip       # 発注前の確認のあと、入稿の zip ファイル（終了コード 0/1 は zip あり、3 は確認で止めた、4 は失敗）
 kicad-plus fabdiff 前.kicad_pcb 後.kicad_pcb 比較/  # 製造データを層ごとに比べ、差分画像と場所の一覧
 kicad-plus sim run 手順.toml --out 結果/            # 回路図から自動で SPICE にして計算（ngspice）
 kicad-plus review 新しい版 前の版 --out 確認/        # ERC・DRC・3D・差分・計算を 1 回で → 報告.md
@@ -96,7 +97,11 @@ Ubuntu 24.04（x86_64。WSL2 の Ubuntu も可）向けの tar.gz を、リリ�
 （`kicad-plus-<版>-linux-x86_64.tar.gz` と `.sha256`）。
 中身は改良した kicad-cli・画面（`kicad`・`pcbnew`・`eeschema` ほか）・kiface・pcbnew の Python モジュール・アイコン・翻訳（日本語ほか）・
 画面なしの道具、それに **AI チャット用の Python と Claude Agent SDK（`build/ai-runtime`）**、**Freerouting とそれ専用の Java（`build/freerouting`）** です。
-**wxWidgets・OpenCASCADE・ngspice・libgit2 などの共通の部品も同梱しています**（`build/syslib`。10.0.6-plus.13・8.0.9-plus.10 から）。
+**共通のライブラリも同梱しています**（`build/syslib`。10.0.6-plus.13・8.0.9-plus.10 から）。実行ファイルが `ldd` でたどれる
+ライブラリは、GTK 3・wxWidgets・OpenCASCADE・libgit2 なども含めて全部入れ、名前で読み込む ngspice も足しています。
+OS のものを使うのは、glibc の一式・C++ の実行時（libstdc++・libgcc_s）と、描画のドライバの部品（libglapi・libvulkan。
+GL・EGL は glvnd の窓口だけ同梱し、ドライバの本体は OS のもの）だけです。`ldd` に出ないもの（GTK のテーマ・アイコン・
+フォント・gdk-pixbuf の画像の読み込み部・GSettings のスキーマなど）も OS のものを使います。
 本家の KiCad を入れていない Ubuntu 24.04 でも、展開するだけで kicad-cli・doctor・drc・stats・render・route が動きます（何も入れていないコンテナで確かめています）。
 入っていないのは、Python 本体（`python3`。Ubuntu には最初から入っています）と、部品ライブラリ・3D モデルです。
 
@@ -126,8 +131,10 @@ Ubuntu 24.04（x86_64。WSL2 の Ubuntu も可）向けの tar.gz を、リリ�
 - KiCad を一度も起動していない環境では、先に `kicad-plus-gui` か本家の `kicad` を一度起動して初めの設定（ライブラリの表）を済ませます。
 - 入口（`bin/`）は、展開した中の `build/` を自動で使います。ほかの場所の `bin/`（git で取ったこのリポジトリなど）から使うときは
   `export KICAD_LOCAL_BUILD=<展開した場所>/build` を設定します。
-- `DEPENDS-apt.txt` は、同梱したライブラリの出どころ（apt のパッケージ名）の一覧です。
-  `kicad-plus test` などはシステムの `kicad-cli` と比べるので、本家の KiCad が同じ系列でないと失敗します。
+- `DEPENDS-apt.txt` は、同梱したライブラリと OS から使うライブラリの出どころ（apt のパッケージ名）の一覧です。
+- `kicad-plus --version` で kicad-plus の版と、土台の KiCad・本家の KiCad の版を出します（`BUILD_INFO.txt` にも）。
+- `kicad-plus test`（回帰試験）は、本家の KiCad の部品ライブラリ（`/usr/share/kicad` の symbols・footprints・3dmodels）が
+  要る試験を、無ければ理由つきで飛ばします（`--` の行。NG にはしません）。全部を確かめるには、同じ系列の本家の KiCad を入れます。
 
 全体の自動配線（`kicad-plus autoroute`）の [Freerouting](https://github.com/freerouting/freerouting) 2.4.1（GPL-3.0）と、
 それだけを動かす最小の Java（Temurin 25 から jlink）も同梱しています（`build/freerouting/`。出どころと使用許諾は中の README.txt）。

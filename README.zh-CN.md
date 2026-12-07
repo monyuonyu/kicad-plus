@@ -55,6 +55,7 @@ EOF
 kicad-plus sch 入力.kicad_sch 出力.kicad_sch 手順   # 无图形界面修改原理图（保存后检查连接和 BOM 的差异、ERC）
 kicad-plus pcbsync 回路図 基板 出力                # 将原理图的修改同步到电路板
 kicad-plus pcb update-from-schematic --dry-run --json 基板.kicad_pcb   # 同上，kicad-cli 风格；--dry-run 只报告变化，实际写入后再做 DRC 一致性检查
+kicad-plus fab 基板.kicad_pcb -o 入稿.zip       # 下单前检查后生成投板用 zip 文件（退出码 0/1：已生成 zip，3：因检查未生成，4：失败）
 kicad-plus fabdiff 前.kicad_pcb 後.kicad_pcb 比較/  # 逐层比较生产数据，输出差异图像和位置列表
 kicad-plus sim run 手順.toml --out 結果/            # 从原理图自动生成 SPICE 并仿真（ngspice）
 kicad-plus review 新しい版 前の版 --out 確認/        # 一次完成 ERC、DRC、3D、差异和仿真 → 報告.md（报告）
@@ -98,7 +99,10 @@ Releases 中提供了面向 Ubuntu 24.04（x86_64，WSL2 中的 Ubuntu 也可）
 （`kicad-plus-<版本>-linux-x86_64.tar.gz` 和 `.sha256`）。
 其中包含改进后的 kicad-cli、图形界面（`kicad`、`pcbnew`、`eeschema` 等）、kiface、pcbnew 的 Python 模块、图标、翻译（日语等）、
 无界面工具，**AI 聊天所用的 Python 和 Claude Agent SDK（`build/ai-runtime`）**，以及 **Freerouting 及其专用 Java（`build/freerouting`）**。
-**wxWidgets、OpenCASCADE、ngspice、libgit2 等公共组件也已打包在内**（`build/syslib`，自 10.0.6-plus.13、8.0.9-plus.10 起）。
+**公共库也已打包在内**（`build/syslib`，自 10.0.6-plus.13、8.0.9-plus.10 起）：可执行文件通过 `ldd` 能追溯到的库全部打包，
+包括 GTK 3、wxWidgets、OpenCASCADE、libgit2，另加按名称加载的 ngspice。
+使用操作系统自带的只有 glibc 全套、C++ 运行时（libstdc++、libgcc_s）以及与显卡驱动相关的部分（libglapi、libvulkan；
+GL/EGL 只打包 glvnd 的分发库，驱动本体用系统的）。`ldd` 看不到的东西（GTK 主题、图标、字体、gdk-pixbuf 图像加载模块、GSettings 架构等）也用系统的。
 在未安装上游 KiCad 的 Ubuntu 24.04 上，解压后即可运行 kicad-cli、doctor、drc、stats、render、route（已在空容器中确认）。
 未包含的是 Python 本身（`python3`，Ubuntu 自带）以及元件库、3D 模型。
 
@@ -126,8 +130,10 @@ Releases 中提供了面向 Ubuntu 24.04（x86_64，WSL2 中的 Ubuntu 也可）
 - 如果系统中从未启动过 KiCad，请先启动一次 `kicad-plus-gui` 或上游的 `kicad`，完成初始设置（库表）。
 - `bin/` 中的入口会自动使用解压目录中的 `build/`。若从其他位置的 `bin/`（例如 git 克隆的本仓库）使用，
   请设置 `export KICAD_LOCAL_BUILD=<解压目录>/build`。
-- `DEPENDS-apt.txt` 列出了打包的库的来源（apt 软件包名）。
-  `kicad-plus test` 等会与系统的 `kicad-cli` 比较，未安装同一系列的上游 KiCad 时会失败。
+- `DEPENDS-apt.txt` 列出了打包的库和使用系统的库的来源（apt 软件包名）。
+- `kicad-plus --version` 显示 kicad-plus 的版本以及基础 KiCad、上游 KiCad 的版本（也写在 `BUILD_INFO.txt` 中）。
+- `kicad-plus test`（回归测试）在没有上游 KiCad 元件库（`/usr/share/kicad` 下的 symbols、footprints、3dmodels）时，
+  会跳过需要它们的测试并说明原因（以 `--` 开头的行，不算 NG）。要全部运行，请安装同一系列的上游 KiCad。
 
 整板自动布线（`kicad-plus autoroute`）所用的 [Freerouting](https://github.com/freerouting/freerouting) 2.4.1（GPL-3.0）
 以及仅用于运行它的最小 Java（由 Temurin 25 经 jlink 生成）也已附带（`build/freerouting/`，来源与许可证见其中的 README.txt）。

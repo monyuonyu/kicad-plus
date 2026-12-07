@@ -12,14 +12,15 @@ export KICAD_LOCAL_HOME KICAD_LOCAL_BUILD
 case "$(locale charmap 2>/dev/null)" in UTF-8) ;; *) export LC_ALL=C.UTF-8 ;; esac
 export PATH="$KICAD_LOCAL_HOME/bin:$PATH"   # ほかの入口(kicad-python など)を名前で呼ぶ
 cd "$(dirname "$0")"
-K=$KICAD_LOCAL_BUILD/qa/tools/pns/kicad_route
+K=kicad-route   # 入口を通す（ビルドの qa/tools/pns/kicad_route を、ロックの後片付けつきで呼ぶ）
 mkdir -p now
 run() { # 入力 出力 手順
   $K "$1" "now/$2" "$3" > "now/$2.log" 2>&1
   cp in.kicad_pro "now/${2%.kicad_pcb}.kicad_pro"
-  kicad-cli pcb drc --schematic-parity -o "now/$2.rpt" "now/$2" >/dev/null 2>&1
+  kicad-cli-plus pcb drc --schematic-parity -o "now/$2.rpt" "now/$2" >/dev/null 2>&1
 }
-kicad-cli pcb drc --schematic-parity -o now/in.rpt in.kicad_pcb >/dev/null 2>&1   # 元の基板にもともとある違反
+# DRC も改良版の kicad-cli-plus で（前はシステムの kicad-cli で、本家の KiCad が無い機械では報告が出ず落ちた）
+kicad-cli-plus pcb drc --schematic-parity -o now/in.rpt in.kicad_pcb >/dev/null 2>&1   # 元の基板にもともとある違反
 run in.kicad_pcb out_v2.kicad_pcb steps/steps_v2.txt
 run in.kicad_pcb out_guided.kicad_pcb steps/steps_guided.txt
 run now/out_v2.kicad_pcb out_v3.kicad_pcb steps/steps_v3.txt
@@ -55,11 +56,24 @@ route_rc=$?
 echo "--- 道具の動作確認"
 fails=0
 chk() { if eval "$2" >/dev/null 2>&1; then echo "  OK  $1"; else echo "  NG  $1"; fails=$((fails+1)); fi; }
+# 本家の KiCad の部品ライブラリ（記号・フットプリント・3D モデル）が要る試験は、無ければ理由を言って飛ばす（NG にしない）。
+# 改良版は部品ライブラリを同梱しない。入口（kicad-cli-plus ほか）は /usr/share/kicad の symbols・footprints・3dmodels を使う
+LIBS=/usr/share/kicad
+have_libs=""
+[ -f "$LIBS/symbols/Device.kicad_sym" ] && [ -f "$LIBS/symbols/power.kicad_sym" ] && [ -d "$LIBS/footprints/Resistor_SMD.pretty" ] \
+  && [ -d "$LIBS/3dmodels/Resistor_SMD.3dshapes" ] && have_libs=1
+skips=0
+skip() { echo "  --  $1: $2。飛ばした"; skips=$((skips+1)); }
+chk_lib() {  # $1 名前 $2 試験 $3 ライブラリの何を使うか
+  if [ -n "$have_libs" ]; then chk "$1" "$2"
+  else skip "$1" "本家の KiCad の部品ライブラリ（$LIBS の ${3:-symbols・footprints・3dmodels}）が要る。無い"; fi
+}
+[ -n "$have_libs" ] || echo "  （本家の KiCad の部品ライブラリが無い: それを使う試験は -- で飛ばす。全部を確かめるには同じ系列の本家の KiCad を入れる）"
 chk "SWIG 修正(部品・配線の Remove 後も一覧が使える)" "kicad-python tests/swigfix_test.py | grep -q 保存OK"
 chk "kicad-cli-plus pcb drc(JSON に位置)" "kicad-cli-plus pcb drc --format json -o now/t.json in.kicad_pcb && grep -q '\"pos\"' now/t.json"
 chk "kicad-cli-plus pcb export stats" "kicad-cli-plus pcb export stats -o now/s.txt in.kicad_pcb && grep -q 'Through hole: 238' now/s.txt"
 chk "kicad-cli-plus pcb render" "kicad-cli-plus pcb render --rotate -45,0,45 -w 400 -h 300 -o now/r.png in.kicad_pcb && test -s now/r.png"
-chk "kicad-gerber diff(同じファイルは差なし)" "mkdir -p now/g && kicad-cli pcb export gerbers --layers F.Cu -o now/g/ in.kicad_pcb && kicad-gerber diff now/g/in-top_layer.gtl now/g/in-top_layer.gtl"
+chk "kicad-gerber diff(同じファイルは差なし)" "mkdir -p now/g && kicad-cli-plus pcb export gerbers --layers F.Cu -o now/g/ in.kicad_pcb && kicad-gerber diff now/g/in-top_layer.gtl now/g/in-top_layer.gtl"
 chk "kicad-plus review(基板だけでも ERC/DRC/3D のまとめが出る)" "kicad-plus review in.kicad_pcb --out now/review >/dev/null; grep -q '| DRC |' now/review/報告.md"
 # ERC は元の回路図と同じ件数なら OK（KiCad 10 はデモの回路図にもともと指摘を出すため、0 件は求めない）
 # 部品ライブラリの一覧（グローバルの sym-lib-table・fp-lib-table）が要る。無いと差し込んだ部品の分だけ
@@ -70,7 +84,7 @@ sch_erc_before=$(python3 -c "import sys,pathlib,tempfile; sys.path.insert(0,'$KI
 # 書き出す先にも、元のプロジェクトの部品ライブラリ表（sym-lib-table など）と .kicad_pro を置く。
 # 無いと、プロジェクトのライブラリ（interf_u_schlib）が見つからないという指摘が増える（KiCad 8 で見つけた）
 mkdir -p now/schx && cp sch/sym-lib-table sch/fp-lib-table sch/*.kicad_sym now/schx/ && cp sch/interf_u.kicad_pro now/schx/sch_out.kicad_pro
-chk "kicad-plus sch(直列挿入で接続が 1 本増え、ERC は増えない)" "printf 'insert R99 1k Device:R at R4.1\n' | kicad-plus sch sch/interf_u.kicad_sch now/schx/sch_out.kicad_sch - > now/sch.log; grep -q '新しいネット \*\*Net-(D1-A)\*\*: D1.2 R99.2' now/sch.log && grep -qF -- \"--- ERC: $sch_erc_before\" now/sch.log"
+chk_lib "kicad-plus sch(直列挿入で接続が 1 本増え、ERC は増えない)" "printf 'insert R99 1k Device:R at R4.1\n' | kicad-plus sch sch/interf_u.kicad_sch now/schx/sch_out.kicad_sch - > now/sch.log; grep -q '新しいネット \*\*Net-(D1-A)\*\*: D1.2 R99.2' now/sch.log && grep -qF -- \"--- ERC: $sch_erc_before\" now/sch.log" "symbols の Device:R"
 chk "基板の寄生インダクタンス(R10.2→C5.1 が 3.32nH)" "kicad-python $KICAD_LOCAL_HOME/tools/ksim/pcbpar.py in.kicad_pcb 'Net-(C5-Pad1)' R10.2 | grep -q 'C5.1 *L   3.32'"
 # 厳しい DRC: R10.1 のネットを外した基板で、ネットの無いパッドと、デモにもともとある細い配線(VCC_PIC 0.35mm)を見つけ、終了コード 1
 python3 - <<'PY'
@@ -85,6 +99,12 @@ open("now/netless.kicad_pcb", "w").write(sx.dump(b) + "\n")
 PY
 cp in.kicad_pro now/netless.kicad_pro
 chk "kicad-plus drc --strict(ネットの無いパッドと、ネットクラスより細い配線を見つける)" "kicad-plus drc now/netless.kicad_pcb --strict --json > now/strict.json; test \$? -eq 1 && python3 -c \"import json; d=json.load(open('now/strict.json')); k={(s['kind'], s.get('ref',''), s.get('pad',''), s.get('net','')) for s in d['strict']}; assert ('netless_pad','R10','1','') in k; assert any(x[0]=='narrow_track' and x[3]=='/pic_sockets/VCC_PIC' for x in k)\""
+# DRC の JSON: KiCad の日本語の翻訳(kicad.mo)があれば、英語の description の横に日本語の「説明」(英語の環境でも)
+if [ -f "$KICAD_LOCAL_BUILD/translation/ja/kicad.mo" ] || [ -f /usr/share/kicad/internat/ja/kicad.mo ]; then
+chk "kicad-plus drc --json: description の横に日本語の「説明」(KiCad の翻訳から)" "LC_ALL=C.UTF-8 LANG=C.UTF-8 kicad-plus drc in.kicad_pcb --json > now/drc_ja.json; python3 -c \"import json; d=json.load(open('now/drc_ja.json')); v=d['violations'][0]; assert v['description'] and not v['説明'].isascii(), v\""
+else
+  skip "kicad-plus drc --json の日本語の「説明」" "KiCad の日本語の翻訳(<ビルド>/translation/ja/kicad.mo か本家の KiCad のもの)が無い"
+fi
 # 引けない理由: 配線禁止の区域で塞いだ組を「すべての層をキープアウトが塞いでいる」と見分ける
 kicad-python tests/make_keepout.py in.kicad_pcb now/keepout.kicad_pcb >/dev/null 2>&1; cp in.kicad_pro now/keepout.kicad_pro
 chk "kicad-plus why(キープアウトが塞いでいると見分ける)" "kicad-plus why now/keepout.kicad_pcb --json > now/why.json; test \$? -eq 1 && python3 -c \"import json; d=json.load(open('now/why.json')); r=d['diagnosed'][0]; assert r['net']=='Net-(C5-Pad1)' and r['main_cause']==['keepout'], r\""
@@ -115,8 +135,8 @@ chk "kicad-plus finish(外形 → ベタ → スティッチングビア。未�
 chk "kicad-plus lint(デモ回路図は要確認 0 件)" "kicad-plus lint sch/interf_u.kicad_sch | grep -q '要確認'"
 # 3D モデル: 標準のライブラリにモデルの無い JST VH 横型 2 つを見つけ、--placeholder-boxes で STEP に箱が 2 つ増える（J2 は欄 Height=9.5）
 kicad-python tests/make_vh.py now/vh.kicad_pcb >/dev/null 2>&1
-chk "kicad-plus models(モデルの無い J1・J2 を見つけ、終了コード 1)" "kicad-plus models now/vh.kicad_pcb --json > now/vh_models.json; test \$? -eq 1 && python3 -c \"import json; d=json.load(open('now/vh_models.json')); assert sorted(r['ref'] for r in d['missing'])==['J1','J2'], d\""
-chk "kicad-plus step --placeholder-boxes(箱の分だけ立体が 2 つ増え、J2 の高さは欄の 9.5mm)" "kicad-plus step now/vh.kicad_pcb now/vh.step > now/vh_step.log 2>&1 && kicad-plus step now/vh.kicad_pcb now/vhb.step --placeholder-boxes > now/vhb_step.log 2>&1 && test \$(grep -c MANIFOLD_SOLID_BREP now/vhb.step) -eq \$((\$(grep -c MANIFOLD_SOLID_BREP now/vh.step)+2)) && grep -q 'J2 .*×9.5 mm' now/vhb_step.log"
+chk_lib "kicad-plus models(モデルの無い J1・J2 を見つけ、終了コード 1)" "kicad-plus models now/vh.kicad_pcb --json > now/vh_models.json; test \$? -eq 1 && python3 -c \"import json; d=json.load(open('now/vh_models.json')); assert sorted(r['ref'] for r in d['missing'])==['J1','J2'], d\"" "3dmodels"
+chk_lib "kicad-plus step --placeholder-boxes(箱の分だけ立体が 2 つ増え、J2 の高さは欄の 9.5mm)" "kicad-plus step now/vh.kicad_pcb now/vh.step > now/vh_step.log 2>&1 && kicad-plus step now/vh.kicad_pcb now/vhb.step --placeholder-boxes > now/vhb_step.log 2>&1 && test \$(grep -c MANIFOLD_SOLID_BREP now/vhb.step) -eq \$((\$(grep -c MANIFOLD_SOLID_BREP now/vh.step)+2)) && grep -q 'J2 .*×9.5 mm' now/vhb_step.log" "3dmodels"
 chk "kicad-plus render(視点をカンマで並べて 3 枚、視点ごとの時間)" "kicad-plus render now/vh.kicad_pcb top,bottom,iso now/vhr.png --placeholder-boxes -w 320 -h 240 > now/vhr.log 2>&1 && test -s now/vhr_top.png && test -s now/vhr_bottom.png && test -s now/vhr_iso.png && grep -q '合計 .* 秒(3 枚)' now/vhr.log"
 chk "kicad-plus netlist --json(回路図: BUS1 の 1 番は GND・名前 GND、基板: C1 の 1 番は VCC)" "kicad-plus netlist sch/interf_u.kicad_sch --json > now/net_sch.json && kicad-plus netlist in.kicad_pcb --json > now/net_pcb.json && python3 -c \"import json; s=json.load(open('now/net_sch.json')); p=json.load(open('now/net_pcb.json')); b={c['ref']:c for c in s['components']}['BUS1']; pin=[x for x in b['pins'] if x['number']=='1'][0]; assert pin['net']=='GND' and pin['name']=='GND' and pin['type'], pin; assert any(d['ref']=='BUS1' and d['pin']=='1' for n in s['nets'] if n['name']=='GND' for d in n['nodes']); c1={c['ref']:c for c in p['components']}['C1']; assert [x['net'] for x in c1['pins'] if x['number']=='1']==['VCC']; assert p['source']=='board' and len(p['nets'])>50\""
 # 回路図から基板を更新（F8）: デモの回路図（pic/、基板 in.kicad_pcb と同じ pic_programmer）の C3 の値を変え、
@@ -132,7 +152,11 @@ mkdir -p now/bom/datasheets && python3 tests/make_datasheet.py now/bom/datasheet
 import pcbnew, sys
 b = pcbnew.LoadBoard(sys.argv[1]); b.FindFootprintByReference("L1").SetField("MPN", "FOO123A"); b.Save(sys.argv[1])
 PY
+if command -v pdftotext >/dev/null; then
 chk "kicad-plus bom check の未確認(L1 FOO123A、データシートの行が候補)と bom record" "kicad-plus bom check now/bom/bom.kicad_pcb --json 2>/dev/null > now/bom/unconf.json; python3 -c \"import json; d=json.load(open('now/bom/unconf.json')); u=[x for x in d['unconfirmed'] if x['ref']=='L1'][0]; assert any('FOO123A' in h[2] and '5.0 mm' in h[2] for h in u['hints']), u\" && kicad-plus bom record FOO123A 5.0 --src 'FOO.pdf p.1' --dir now/bom && kicad-plus bom check now/bom/bom.kicad_pcb --json 2>/dev/null > now/bom/rec.json; python3 -c \"import json; d=json.load(open('now/bom/rec.json')); assert not [x for x in d['unconfirmed'] if x['ref']=='L1'] and [p for p in d['pitch'] if p['ref']=='L1' and p['ok'] and p['rule']=='案件の記録'], d\""
+else
+  skip "kicad-plus bom check の未確認(L1 FOO123A、データシートの行が候補)と bom record" "データシートを読む pdftotext（poppler-utils）が無い"
+fi
 # 未確認に出さないもの: 品番の欄が説明文(C9)、アキシャルの抵抗(R1。間隔は曲げ方で決まる)
 cp now/bom/bom.kicad_pcb now/bom/noise.kicad_pcb && kicad-python - now/bom/noise.kicad_pcb <<'PY' > /dev/null 2>&1
 import pcbnew, sys
@@ -145,12 +169,20 @@ chk "kicad-plus bom check: 説明文の品番(C9)とアキシャル(R1)は未確
 chk "部品表の見出しのふりがな(<rPh>)を読まない(品番の列が見つかる)" "python3 -c \"import sys; sys.path.insert(0, '$KICAD_LOCAL_HOME/tools'); import kbom; b=kbom.read_bom('now/bom/bom.xlsx'); assert b['cols']['pn']==2 and b['cols']['ref']==0, b['cols']\""
 chk "kicad-plus bom update(R3 の 22K だけ 10K に、ほかの中身はそのまま)" "kicad-plus bom update sch/interf_u.kicad_sch now/bom/bom.xlsx -o now/bom/new.xlsx > now/bom/update.log 2>&1 && grep -q '行 4(R3): 22K → 10K' now/bom/update.log && kicad-plus bom check sch/interf_u.kicad_sch --bom now/bom/new.xlsx 2>/dev/null | grep -q '値の違い: 0 件' && python3 -c \"import zipfile; a=zipfile.ZipFile('now/bom/bom.xlsx'); b=zipfile.ZipFile('now/bom/new.xlsx'); assert [n for n in a.namelist() if a.read(n)!=b.read(n)]==['xl/worksheets/sheet1.xml']\""
 
-# 入稿データ: デモの基板はドリルマーク「小さい印」と DRC の要確認があるので、確認で止まり(終了コード 1・zip なし)、
+# 入稿データ: デモの基板はドリルマーク「小さい印」と DRC の要確認があるので、確認で止まり(終了コード 3・zip なし)、
 # --force で作ると外形・レジストを含む 9 ファイル、ドリルは 1 本(mm)
-chk "kicad-plus fab(確認で止まる。--force で外形とレジストのある zip、ドリル 1 本)" "rm -rf now/fab && mkdir -p now/fab && cp in.kicad_pcb in.kicad_pro now/fab/; kicad-plus fab now/fab/in.kicad_pcb --json > now/fab/check.json; test \$? -eq 1 && test ! -e now/fab/in_入稿.zip && python3 -c \"import json; d=json.load(open('now/fab/check.json')); assert {c['kind'] for c in d['checks']}=={'drill_marks','drc'}, d\" && kicad-plus fab now/fab/in.kicad_pcb --force > now/fab/force.log; test -s now/fab/in_入稿.zip && python3 -c \"import zipfile; n=zipfile.ZipFile('now/fab/in_入稿.zip').namelist(); assert any(x.endswith('.gm1') for x in n) and any(x.endswith('.gts') for x in n) and [x for x in n if x.endswith('.drl')]==['in.drl'], n\" && grep -q 'unit\\|METRIC' <(unzip -p now/fab/in_入稿.zip in.drl)"
+chk "kicad-plus fab(確認で止まる。--force で外形とレジストのある zip、ドリル 1 本)" "rm -rf now/fab && mkdir -p now/fab && cp in.kicad_pcb in.kicad_pro now/fab/; kicad-plus fab now/fab/in.kicad_pcb --json > now/fab/check.json; test \$? -eq 3 && test ! -e now/fab/in_入稿.zip && python3 -c \"import json; d=json.load(open('now/fab/check.json')); assert {c['kind'] for c in d['checks']}=={'drill_marks','drc'}, d\" && kicad-plus fab now/fab/in.kicad_pcb --force > now/fab/force.log; test \$? -eq 1 && test -s now/fab/in_入稿.zip && grep -q '^→ 入稿の zip: now/fab/in_入稿.zip' now/fab/force.log && python3 -c \"import zipfile; n=zipfile.ZipFile('now/fab/in_入稿.zip').namelist(); assert any(x.endswith('.gm1') for x in n) and any(x.endswith('.gts') for x in n) and [x for x in n if x.endswith('.drl')]==['in.drl'], n\" && grep -q 'unit\\|METRIC' <(unzip -p now/fab/in_入稿.zip in.drl)"
 chk "kicad-plus fab --name(zip の中のファイル名とガーバーの ProjectId が英字の名前)" "kicad-plus fab now/fab/in.kicad_pcb --force --name brake -o now/fab/named.zip > /dev/null 2>&1; python3 -c \"import zipfile; z=zipfile.ZipFile('now/fab/named.zip'); n=z.namelist(); assert 'brake.drl' in n and all(x.startswith('brake') for x in n), n; g=[x for x in n if x.endswith('.gtl')][0]; assert b'%TF.ProjectId,brake,' in z.read(g)\""
+chk "kicad-plus fab -o に .zip が無ければ足す(終了コード 1 = 作った・引っかかりあり、JSON の zip の場所)" "kicad-plus fab now/fab/in.kicad_pcb --force -o now/fab/order --json > now/fab/order.json; test \$? -eq 1 && test -s now/fab/order.zip && test ! -e now/fab/order && python3 -c \"import json; d=json.load(open('now/fab/order.json')); assert d['written']['zip']=='now/fab/order.zip' and d['exit_code']==1, d\""
 chk "kicad-cli の引数の誤りを最後にもう一度(標準エラー、終了コード 1)" "kicad-cli-plus pcb export drill --no-such-option -o now/ in.kicad_pcb 2>&1 >/dev/null | tail -1 | grep -q '^Error: Unknown argument: --no-such-option'"
 
+# ksim の例題(tools/ksim/examples/rc)が回り、1ms の出力が理論値(3.16V)の近くで判定 OK。TOML の誤りは Traceback でなく 1 行と終了コード 2
+chk "kicad-plus sim: 例題 examples/rc が回る(1ms の出力 3.16V、判定 OK)" "rm -rf now/ksim_rc; (cd $KICAD_LOCAL_HOME/tools/ksim/examples/rc && kicad-plus sim run 手順.toml --out $PWD/now/ksim_rc --runs 5) > now/ksim_rc.log 2>&1 && grep -q '1ms の出力: 3.16 V' now/ksim_rc.log && grep -q '| 1ms の出力 | 3.16 V .* OK' now/ksim_rc/結果.md"
+printf 'title = "x"\n[analysis\ntran = "1u 1m"\n' > now/bad.toml
+chk "kicad-plus sim: 手順の TOML の誤りは ファイル:行 の 1 行(Traceback なし)で終了コード 2" "kicad-plus sim run now/bad.toml > now/bad_toml.log 2>&1; test \$? -eq 2 && grep -q '^now/bad.toml:2:' now/bad_toml.log && ! grep -q Traceback now/bad_toml.log"
+chk "道具の引数の誤りは日本語(使い方の名前は kicad-plus の命令)、終了コード 2" "kicad-plus drc --no-such-option in.kicad_pcb > now/args.log 2>&1; test \$? -eq 2 && grep -q '^kicad-plus drc: 引数の誤り: 知らない引数: --no-such-option' now/args.log"
+chk "kicad-plus --version(kicad-plus の版と土台の KiCad の版)" "kicad-plus --version > now/version.log && grep -q '^kicad-plus .' now/version.log && grep -q '土台の版' now/version.log"
+chk "kicad-gerber は起動のたびに schema の Error を出さない" "kicad-gerber info now/g/in-top_layer.gtl > now/gerber_info.log 2>&1 && ! grep -q 'schema file' now/gerber_info.log"
 # ksim のモデルの出どころ: 値の対応で別の品物(P6KE39A を 6.8V 品)・値が記号の名前・状態を決めていないスイッチは未確認
 chk "ksim: モデルの出どころと未確認(黙って代用しない)" "python3 tests/ksim_provenance_test.py $KICAD_LOCAL_HOME/tools/ksim | grep -q ok"
 
@@ -159,7 +191,7 @@ kmajor=$(kicad-cli-plus version 2>/dev/null | tail -1 | cut -d. -f1)
 if [ "${kmajor:-0}" -ge 10 ] 2>/dev/null; then
 # 別の道具の基板の取り込み（Zener 風: 部品番号 J1 に欄 Path=J_USB、未使用の端子のネットが NC_J_USB_…、ネット名に / が無い、
 # PWR_FLAG が無い）。取り込んだ直後に power_pin_not_driven 0・net_conflict 0、VBUS の配線は残り、J_USB は縁の約束を守れていない
-chk "kicad-plus ingest(PWR_FLAG・ネット名・未接続の印。power_pin_not_driven 0・net_conflict 0、配線は残る)" "rm -rf now/ingest; kicad-plus ingest ingest/probe.kicad_sch ingest/probe.kicad_pcb --out now/ingest/probe.kicad_pcb --intent ingest/intent.json --json > now/ingest.json; python3 -c \"import json; d=json.load(open('now/ingest.json')); c=d['counts']; assert c['power_pin_not_driven']==0 and c['net_conflict']==0, c; assert len(d['pwr_flag']['added'])==2 and len(d['no_connect']['added'])==7, (d['pwr_flag'], d['no_connect']); assert {'old':'VBUS','new':'/VBUS'} in d['sync']['renamed_nets'] and d['sync']['tracks_removed']==0; assert not [v for v in d['erc']['violations'] if v['type'] in ('pin_not_connected','power_pin_not_driven')]; p=[x for x in d['placement'] if x['rule']['ref']=='J_USB'][0]; assert p['ref']=='J1' and not p['ok'], p\" && grep -q '(segment' now/ingest/probe.kicad_pcb"
+chk_lib "kicad-plus ingest(PWR_FLAG・ネット名・未接続の印。power_pin_not_driven 0・net_conflict 0、配線は残る)" "rm -rf now/ingest; kicad-plus ingest ingest/probe.kicad_sch ingest/probe.kicad_pcb --out now/ingest/probe.kicad_pcb --intent ingest/intent.json --json > now/ingest.json; python3 -c \"import json; d=json.load(open('now/ingest.json')); c=d['counts']; assert c['power_pin_not_driven']==0 and c['net_conflict']==0, c; assert len(d['pwr_flag']['added'])==2 and len(d['no_connect']['added'])==7, (d['pwr_flag'], d['no_connect']); assert {'old':'VBUS','new':'/VBUS'} in d['sync']['renamed_nets'] and d['sync']['tracks_removed']==0; assert not [v for v in d['erc']['violations'] if v['type'] in ('pin_not_connected','power_pin_not_driven')]; p=[x for x in d['placement'] if x['rule']['ref']=='J_USB'][0]; assert p['ref']=='J1' and not p['ok'], p\" && grep -q '(segment' now/ingest/probe.kicad_pcb" "symbols の power:PWR_FLAG と footprints"
 chk "kicad-plus ingest --place(J_USB を向きそのまま縁へ。ルーターで動かせない部品は線が無ければそのまま)" "kicad-plus ingest ingest/probe.kicad_sch ingest/probe.kicad_pcb --out now/ingest/placed.kicad_pcb --intent ingest/intent.json --place --json > now/ingest_place.json; python3 -c \"import json; d=json.load(open('now/ingest_place.json')); assert [x for x in d['placed'] if x['ref']=='J1' and x['ok']], d['placed']; p=[x for x in d['placement'] if x['rule']['ref']=='J_USB'][0]; assert p['ok'] and p['edge_gap_mm']<=1.5, p\""
 chk "kicad-plus lint: 標準のライブラリに無い記号(Zener 風)でも種類を推して点検(出力のコンデンサ抜け)" "kicad-plus lint ingest/zen_lint.kicad_sch | grep -q 'VOUT 端子(/V3V3)に GND へのコンデンサが無い'"
 chk "kicad-plus erc: 項目にネット名(電源記号は値、ラベルは名前)" "kicad-plus erc ingest/probe.kicad_sch --json > now/erc_nets.json; python3 -c \"import json; d=json.load(open('now/erc_nets.json')); n=sum([v['nets'] for v in d['violations'] if v['type']=='power_pin_not_driven'],[]); assert '/VBUS' in n and '/GND' in n, d['violations']\""
@@ -168,17 +200,22 @@ chk "kicad-plus drc: 日本語の環境でも(配布版は KiCad の説明が日
 
 # 本物の Zener（pcbc 0.4.100）の書き出しそのまま（zener/: probe_power.zen から pcb apply。外形が無いので --outline で作る）。
 # 記号はライブラリ名なし（R_Small）、欄 Path は C_IN.C 形、フットプリントは自前の表、3D モデルは埋め込み
-chk "Zener: ingest で power_pin_not_driven 0・net_conflict 0、誤報なし(フットプリント・埋め込みの 3D)、C_IN.C を C_IN と照合" "rm -rf now/zener; python3 $KICAD_LOCAL_HOME/adapters/zener.py zener/probe_power.zen --pcb zener/probe_power.kicad_pcb --sch zener/probe_power.kicad_sch --intent zener/intent.json --out now/zener/probe_power.kicad_pcb --outline 2 --json > now/zener.json; python3 -c \"import json; d=json.load(open('now/zener.json')); c=d['counts']; assert c['power_pin_not_driven']==0 and c['net_conflict']==0, c; k={x['kind'] for x in d['checks']}; assert not k & {'unresolved_footprint','missing_3d_model','erc','parity'}, d['checks']; p={x['rule']['ref']: x for x in d['placement']}; assert p['C_IN']['ref']=='C1' and p['J_USB']['ref']=='J2' and p['J_USB']['facing']=='bottom', p; assert d['outline']['made'], d['outline']\""
-chk "Zener: --place で USB-C の口(PCB Edge の印)を縁にぴったり・C_IN を U_LDO の近くへ(要確認なし)。left なら 270° 回す" "python3 $KICAD_LOCAL_HOME/adapters/zener.py zener/probe_power.zen --pcb zener/probe_power.kicad_pcb --sch zener/probe_power.kicad_sch --intent zener/intent.json --out now/zener/any.kicad_pcb --outline 2 --place --json > now/zener_any.json; sed 's/\"edge\": \"any\"/\"edge\": \"left\"/' zener/intent.json > now/zener_left.json; python3 $KICAD_LOCAL_HOME/adapters/zener.py zener/probe_power.zen --pcb zener/probe_power.kicad_pcb --sch zener/probe_power.kicad_sch --intent now/zener_left.json --out now/zener/left.kicad_pcb --outline 2 --place --json > now/zener_left_r.json; python3 -c \"import json; a=json.load(open('now/zener_any.json')); b=json.load(open('now/zener_left_r.json')); pa=[x for x in a['placement'] if x['rule']['ref']=='J_USB'][0]; pb=[x for x in b['placement'] if x['rule']['ref']=='J_USB'][0]; assert pa['ok'] and pa['facing']=='bottom' and abs(pa['edge_gap_mm'])<0.01, pa; assert a['ok'], a['checks']; assert [x for x in a['placement'] if x['rule']['ref']=='C_IN' and x['ok']], a['placement']; assert pb['ok'] and pb['facing']=='left' and [x for x in b['placed'] if x['rotated']==270], (pb, b['placed'])\""
+chk_lib "Zener: ingest で power_pin_not_driven 0・net_conflict 0、誤報なし(フットプリント・埋め込みの 3D)、C_IN.C を C_IN と照合" "rm -rf now/zener; python3 $KICAD_LOCAL_HOME/adapters/zener.py zener/probe_power.zen --pcb zener/probe_power.kicad_pcb --sch zener/probe_power.kicad_sch --intent zener/intent.json --out now/zener/probe_power.kicad_pcb --outline 2 --json > now/zener.json; python3 -c \"import json; d=json.load(open('now/zener.json')); c=d['counts']; assert c['power_pin_not_driven']==0 and c['net_conflict']==0, c; k={x['kind'] for x in d['checks']}; assert not k & {'unresolved_footprint','missing_3d_model','erc','parity'}, d['checks']; p={x['rule']['ref']: x for x in d['placement']}; assert p['C_IN']['ref']=='C1' and p['J_USB']['ref']=='J2' and p['J_USB']['facing']=='bottom', p; assert d['outline']['made'], d['outline']\"" "symbols の power:PWR_FLAG と footprints"
+chk_lib "Zener: --place で USB-C の口(PCB Edge の印)を縁にぴったり・C_IN を U_LDO の近くへ(要確認なし)。left なら 270° 回す" "python3 $KICAD_LOCAL_HOME/adapters/zener.py zener/probe_power.zen --pcb zener/probe_power.kicad_pcb --sch zener/probe_power.kicad_sch --intent zener/intent.json --out now/zener/any.kicad_pcb --outline 2 --place --json > now/zener_any.json; sed 's/\"edge\": \"any\"/\"edge\": \"left\"/' zener/intent.json > now/zener_left.json; python3 $KICAD_LOCAL_HOME/adapters/zener.py zener/probe_power.zen --pcb zener/probe_power.kicad_pcb --sch zener/probe_power.kicad_sch --intent now/zener_left.json --out now/zener/left.kicad_pcb --outline 2 --place --json > now/zener_left_r.json; python3 -c \"import json; a=json.load(open('now/zener_any.json')); b=json.load(open('now/zener_left_r.json')); pa=[x for x in a['placement'] if x['rule']['ref']=='J_USB'][0]; pb=[x for x in b['placement'] if x['rule']['ref']=='J_USB'][0]; assert pa['ok'] and pa['facing']=='bottom' and abs(pa['edge_gap_mm'])<0.01, pa; assert a['ok'], a['checks']; assert [x for x in a['placement'] if x['rule']['ref']=='C_IN' and x['ok']], a['placement']; assert pb['ok'] and pb['facing']=='left' and [x for x in b['placed'] if x['rotated']==270], (pb, b['placed'])\"" "footprints"
 chk "Zener: lint は NC_ のネットをつなぎ忘れと言わない、記号の種類を推す" "kicad-plus lint zener/probe_power.kicad_sch > now/zener_lint.txt; ! grep -q 'NC_J_USB' now/zener_lint.txt && grep -q 'TLV75801PDRV → LDO' now/zener_lint.txt"
 chk "kicad-plus models: 埋め込みの 3D モデル(kicad-embed://)を見つかった扱い" "kicad-plus models zener/probe_power.kicad_pcb | grep -q 'すべて見つかった'"
 else
   echo "  --  ingest・Zener・erc のネット名・drc のライブラリ由来: 材料が KiCad 10 の形式なので飛ばした（この版は ${kmajor:-?}）"
 fi
 
+# プロジェクトのロック(~<名前>.kicad_pro.lck)を残さない(kicad_route は前は終わるときに外さなかった)
+chk "プロジェクトのロック(~*.kicad_pro.lck)が残っていない" "test -z \"\$(find . -name '~*.lck' -newer now/in.rpt)\""
+
 # 終了コード: 配線の比較か道具の確認に NG が 1 つでもあれば 1（自動の試験が失敗を見逃さないように）
+skipped_note=""
+[ "$skips" -ne 0 ] && skipped_note="（飛ばした試験 $skips 件: 上の -- の行）"
 if [ "$route_rc" -ne 0 ] || [ "$fails" -ne 0 ]; then
-  echo "NG あり（配線の比較: $([ "$route_rc" -eq 0 ] && echo OK || echo NG)、道具の確認の NG: $fails 件）"
+  echo "NG あり（配線の比較: $([ "$route_rc" -eq 0 ] && echo OK || echo NG)、道具の確認の NG: $fails 件）$skipped_note"
   exit 1
 fi
-echo "すべて OK"
+echo "すべて OK$skipped_note"

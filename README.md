@@ -58,6 +58,7 @@ EOF
 kicad-plus sch 入力.kicad_sch 出力.kicad_sch 手順   # edit a schematic without a GUI (after saving: connectivity and BOM diff, ERC)
 kicad-plus pcbsync 回路図 基板 出力                # push schematic changes to the board
 kicad-plus pcb update-from-schematic --dry-run --json 基板.kicad_pcb   # the same, kicad-cli style; --dry-run only reports changes, a real run ends with a DRC parity check
+kicad-plus fab board.kicad_pcb -o order.zip      # pre-order checks, then the zip file for the fab (exit 0/1: zip written, 3: stopped by the checks, 4: failed)
 kicad-plus fabdiff 前.kicad_pcb 後.kicad_pcb 比較/  # compare fabrication output layer by layer, with diff images and a list of locations
 kicad-plus sim run 手順.toml --out 結果/            # build SPICE automatically from the schematic and simulate (ngspice)
 kicad-plus review 新しい版 前の版 --out 確認/        # ERC, DRC, 3D, diffs and simulation in one run → 報告.md (report)
@@ -101,7 +102,11 @@ tar.gz files for Ubuntu 24.04 (x86_64; Ubuntu on WSL2 works too) are on the Rele
 (`kicad-plus-<version>-linux-x86_64.tar.gz` and `.sha256`).
 They contain the improved kicad-cli, the GUI (`kicad`, `pcbnew`, `eeschema` and others), the kifaces, the pcbnew Python module, icons,
 translations (Japanese and others), the headless tools, **the Python and Claude Agent SDK for the AI chat (`build/ai-runtime`)**, and **Freerouting with its own Java runtime (`build/freerouting`)**.
-**Shared components such as wxWidgets, OpenCASCADE, ngspice and libgit2 are bundled too** (`build/syslib`; from 10.0.6-plus.13 and 8.0.9-plus.10).
+**The shared libraries are bundled too** (`build/syslib`; from 10.0.6-plus.13 and 8.0.9-plus.10): every library the executables reach through `ldd`,
+including GTK 3, wxWidgets, OpenCASCADE and libgit2, plus ngspice, which is loaded by name.
+Only glibc, the C++ runtime (libstdc++, libgcc_s) and the parts tied to the graphics driver (libglapi, libvulkan; for GL/EGL only the glvnd
+dispatch libraries are bundled, the driver itself is the OS's) come from the OS. Things `ldd` does not show (GTK themes, icons, fonts,
+gdk-pixbuf image loaders, GSettings schemas) also come from the OS.
 On Ubuntu 24.04 without upstream KiCad, kicad-cli, doctor, drc, stats, render and route work right after extracting (checked in an empty container).
 Not included: Python itself (`python3`, present on Ubuntu from the start) and the part libraries and 3D models.
 
@@ -131,8 +136,11 @@ Not included: Python itself (`python3`, present on Ubuntu from the start) and th
 - If KiCad has never been started on the system, start `kicad-plus-gui` or upstream `kicad` once to finish the first-run setup (library tables).
 - The launchers in `bin/` use the `build/` inside the extracted folder automatically. To use them from another `bin/` (e.g. a git clone of this repository),
   set `export KICAD_LOCAL_BUILD=<extracted folder>/build`.
-- `DEPENDS-apt.txt` lists where the bundled libraries came from (apt package names).
-  `kicad-plus test` and some tools compare against the system `kicad-cli`, so they fail unless upstream KiCad of the same series is installed.
+- `DEPENDS-apt.txt` lists where the bundled libraries and the libraries used from the OS came from (apt package names).
+- `kicad-plus --version` prints the kicad-plus version and the versions of the base KiCad and of upstream KiCad (also in `BUILD_INFO.txt`).
+- `kicad-plus test` (the regression tests) skips, with the reason, the checks that need upstream KiCad's part libraries
+  (symbols, footprints and 3dmodels under `/usr/share/kicad`) when they are absent (lines starting with `--`; not counted as NG).
+  Install upstream KiCad of the same series to run them all.
 
 For whole-board autorouting (`kicad-plus autoroute`), [Freerouting](https://github.com/freerouting/freerouting) 2.4.1 (GPL-3.0)
 and a minimal Java runtime just for it (jlinked from Temurin 25) are bundled (`build/freerouting/`; origin and licenses in its README.txt).

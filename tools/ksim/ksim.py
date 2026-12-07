@@ -20,7 +20,11 @@ sys.path.insert(0, str(HERE))
 # モデルの置き場(対応表 map.toml・定格 ratings.toml・base.lib): 既定はこの道具の models/。
 # 別の置き場(自分で足したモデルのある、入れた版の kicad-local-tools など)は KSIM_MODELS=フォルダ で
 MODELS = Path(os.path.expanduser(os.environ["KSIM_MODELS"])).resolve() if os.environ.get("KSIM_MODELS") else HERE / "models"
-import ngs  # noqa: E402
+try:
+    import ngs  # noqa: E402
+except ModuleNotFoundError as e:  # numpy は OS の Python に入れる(README の「使う前に」)
+    sys.exit(f"kicad-plus sim: Python の {e.name} が無い。Ubuntu なら sudo apt install python3-numpy python3-matplotlib"
+             "(kicad-plus doctor で足りないものを確かめられる)")
 sys.path.insert(1, str(HERE.parent))
 try:
     import jaargs  # noqa: F401,E402  argparse の誤り・見出しを日本語に(tools/jaargs.py)

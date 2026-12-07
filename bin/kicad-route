@@ -22,4 +22,20 @@ export KICAD10_3DMODEL_DIR=${KICAD10_3DMODEL_DIR:-/usr/share/kicad/3dmodels}
   echo "kicad-route（配線・部品の移動・findspace・drag・silk）は改良版のビルドが要る: $KICAD_LOCAL_BUILD/qa/tools/pns/kicad_route が無い。" >&2
   echo "配布版（https://github.com/monyuonyu/kicad-plus/releases/latest）を入れるか、kicad-plus doctor で使える命令を確かめる" >&2
   exit 2; }
-exec "$KICAD_LOCAL_BUILD/qa/tools/pns/kicad_route" "$@"
+# プロジェクトのロック（~<名前>.kicad_pro.lck）: 8.0.9 と plus.13 までの kicad_route は終わるときに外さず、入力の
+# フォルダに残した（試用レポート 2026-12 の K6。10.0.6 は kicad_route 自身が外すようにした）。
+# 走らせる前に無かったロックだけ、走らせたあとに消す（ほかの KiCad が持っているロックには触らない）
+lock=""
+for a in "$@"; do
+  case "$a" in -*) continue ;; esac
+  if [[ "$a" == *.kicad_pcb ]] && [ -f "$a" ] && [ -f "${a%.kicad_pcb}.kicad_pro" ]; then
+    lock="$(dirname "$a")/~$(basename "${a%.kicad_pcb}").kicad_pro.lck"
+    [ -e "$lock" ] && lock=""
+  fi
+  break
+done
+[ -n "$lock" ] || exec "$KICAD_LOCAL_BUILD/qa/tools/pns/kicad_route" "$@"
+"$KICAD_LOCAL_BUILD/qa/tools/pns/kicad_route" "$@"
+rc=$?
+rm -f "$lock"
+exit $rc

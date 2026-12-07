@@ -2,3 +2,5 @@ test/now/
 __pycache__/
 *.pyc
 dist/
+# KiCad が開いている間のプロジェクトのロック（試験や道具が作っても残さない）
+~*.lck

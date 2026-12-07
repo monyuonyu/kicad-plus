@@ -1,0 +1,189 @@
+From c70193f87e1228dae41b1fe19130fca43e7eee1c Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Mon, 7 Dec 2026 13:38:00 +0900
+Subject: [PATCH] =?UTF-8?q?kicad=5Froute:=20=E7=B5=82=E3=82=8F=E3=82=8B?=
+ =?UTF-8?q?=E3=81=A8=E3=81=8D=E3=81=AB=E3=83=97=E3=83=AD=E3=82=B8=E3=82=A7?=
+ =?UTF-8?q?=E3=82=AF=E3=83=88=E3=81=AE=E3=83=AD=E3=83=83=E3=82=AF=E3=82=92?=
+ =?UTF-8?q?=E5=A4=96=E3=81=99=E3=83=BB=E7=84=A1=E3=81=84=E9=83=A8=E5=93=81?=
+ =?UTF-8?q?/=E7=AB=AF=E5=AD=90=E3=82=92=E3=81=9D=E3=81=86=E8=A8=80?=
+ =?UTF-8?q?=E3=81=86=E3=83=BBhelp=20=E3=81=AE=E7=89=88?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 入力のプロジェクトを開くときに作ったロック（~<名前>.kicad_pro.lck）を、std::_Exit の前に外す。
+  _Exit はデストラクタを呼ばないので、入力のフォルダにロックが残っていた。外すのは自分が作ったロックだけ
+  （LOCKFILE::UnlockFile が持ち主を確かめる）
+- 「部品.端子」が見つからないとき、何が無いのかを言う（「部品 R999 が基板に無い」「R10 に端子 9 が無い
+  (ある端子: 1, 2)」「端子 R10.1 はどのネットにもつながっていない」）。前は unroute・optimize で
+  「ネットが見つからない」、route・autoroute で書式の誤りと言っていた
+- help と先頭の注記の「KiCad 8 の…(KiCad 8 形式で保存)」を 10.0.6 の版に合わせる
+---
+ qa/tools/pns/kicad_route_main.cpp | 88 ++++++++++++++++++++++++++++---
+ 1 file changed, 81 insertions(+), 7 deletions(-)
+
+diff --git a/qa/tools/pns/kicad_route_main.cpp b/qa/tools/pns/kicad_route_main.cpp
+index d9bbb74ae..233e70067 100644
+--- a/qa/tools/pns/kicad_route_main.cpp
++++ b/qa/tools/pns/kicad_route_main.cpp
+@@ -1,5 +1,5 @@
+ /*
+- * kicad_route: KiCad 8 の押しのけ配線ルーター(PNS)を画面なしで動かすコマンド
++ * kicad_route: KiCad の押しのけ配線ルーター(PNS)を画面なしで動かすコマンド
+  *
+  *   kicad_route <入力.kicad_pcb> <出力.kicad_pcb | -> <手順ファイル>
+  *   (出力に - を指定すると保存しない。findspace で調べるだけの時など)
+@@ -25,7 +25,7 @@
+  *        つながる端子までの距離が短い順に place 命令の形で表示する(基板は変えない)
+  *
+  * 最後に、まだつながっていない端子の組を一覧表示する。
+- * 結果は KiCad 8 の形式で保存する(ベタは保存前に再計算)。
++ * 結果はこのビルドの KiCad の形式で保存する(10.0.6 なら KiCad 10 の形式。ベタは保存前に再計算)。
+  */
+ 
+ #include <cstdio>
+@@ -42,6 +42,7 @@
+ #include <pgm_base.h>
+ #include <settings/settings_manager.h>
+ #include <project.h>
++#include <lockfile.h>
+ #include <project/project_local_settings.h>
+ #include <board.h>
+ #include <board_design_settings.h>
+@@ -351,6 +352,45 @@ static PAD* findPad( BOARD* aBoard, const std::string& aTok )
+ }
+ 
+ 
++// 「部品番号.端子番号」が見つからないとき、何が無いのかを言う(部品が無い / その部品にその端子が無い)。
++// 部品.端子の形でない・端子が見つかったときは空
++static wxString padProblem( BOARD* aBoard, const std::string& aTok )
++{
++    size_t dot = aTok.rfind( '.' );
++
++    if( dot == std::string::npos || dot == 0 || dot + 1 == aTok.size() )
++        return wxEmptyString;
++
++    // 「1.5,2」のような座標の書き間違いは部品.端子とみなさない
++    if( aTok.find( ',' ) != std::string::npos )
++        return wxEmptyString;
++
++    wxString   ref = wxString::FromUTF8( aTok.substr( 0, dot ) );
++    FOOTPRINT* fp = findFp( aBoard, ref );
++
++    if( !fp )
++        return wxString::Format( "部品 %s が基板に無い", ref );
++
++    wxString num = wxString::FromUTF8( aTok.substr( dot + 1 ) );
++    wxString have;
++    std::set<wxString> seen;
++
++    for( PAD* pad : fp->Pads() )
++    {
++        if( pad->GetNumber() == num )
++            return wxEmptyString;   // 端子はある(ほかの理由で使えない)
++
++        if( pad->GetNumber().IsEmpty() || !seen.insert( pad->GetNumber() ).second )
++            continue;
++
++        have += ( have.IsEmpty() ? wxS( "" ) : wxS( ", " ) ) + pad->GetNumber();
++    }
++
++    return wxString::Format( "%s に端子 %s が無い(ある端子: %s)", ref, num,
++                             have.IsEmpty() ? wxString( wxS( "なし" ) ) : have );
++}
++
++
+ // 「x,y」または「部品番号.端子番号」を座標にする
+ static bool parsePt( BOARD* aBoard, const std::string& aTok, VECTOR2I& aOut )
+ {
+@@ -703,7 +743,15 @@ static bool doUnroute( CTX& c, const std::string& aTok )
+ 
+     if( !net || net->GetNetCode() <= 0 )
+     {
+-        msg( "  %d行: NG ネットが見つからない: %s\n", wxString::FromUTF8( aTok ) );
++        wxString why = padProblem( c.board, aTok );
++
++        if( !why.IsEmpty() )
++            msg( "  %d行: NG %s\n", why );
++        else if( findPad( c.board, aTok ) )
++            msg( "  %d行: NG 端子 %s はどのネットにもつながっていない\n", wxString::FromUTF8( aTok ) );
++        else
++            msg( "  %d行: NG ネットが見つからない: %s\n", wxString::FromUTF8( aTok ) );
++
+         return false;
+     }
+ 
+@@ -750,7 +798,15 @@ static bool doOptimize( CTX& c, const std::string& aTok )
+ 
+     if( nets.empty() )
+     {
+-        msg( "  %d行: NG ネットが見つからない: %s\n", wxString::FromUTF8( aTok ) );
++        wxString why = aTok == "all" ? wxString() : padProblem( c.board, aTok );
++
++        if( !why.IsEmpty() )
++            msg( "  %d行: NG %s\n", why );
++        else if( findPad( c.board, aTok ) )
++            msg( "  %d行: NG 端子 %s はどのネットにもつながっていない\n", wxString::FromUTF8( aTok ) );
++        else
++            msg( "  %d行: NG ネットが見つからない: %s\n", wxString::FromUTF8( aTok ) );
++
+         return false;
+     }
+ 
+@@ -1629,7 +1685,7 @@ static void listUnconnected( BOARD* aBoard )
+ 
+ static void printHelp()
+ {
+-    printf( "%s", R"(kicad-route: KiCad 8 の押しのけ配線ルーターを画面なしで動かす(KiCad 8 形式で保存)
++    printf( "%s", R"(kicad-route: KiCad の押しのけ配線ルーターを画面なしで動かす(KiCad 10 の形式で保存。本家の KiCad 10 で開ける)
+ 
+ 使い方:
+   kicad-route <入力.kicad_pcb> <出力.kicad_pcb | -> <手順ファイル | -> [--instructions 指示書.md]
+@@ -2147,7 +2203,13 @@ int main( int argc, char** argv )
+ 
+                 if( !parsePt( board.get(), tok, p ) )
+                 {
+-                    msg( "  %d行: NG 点が読めない(x,y か 部品.端子): %s\n", wxString::FromUTF8( tok ) );
++                    wxString why = padProblem( board.get(), tok );
++
++                    if( !why.IsEmpty() )
++                        msg( "  %d行: NG %s\n", why );
++                    else
++                        msg( "  %d行: NG 点が読めない(x,y か 部品.端子): %s\n", wxString::FromUTF8( tok ) );
++
+                     bad = true;
+                     break;
+                 }
+@@ -2168,8 +2230,15 @@ int main( int argc, char** argv )
+             is >> ta >> tb >> opt;
+             VECTOR2I a, b;
+ 
++            wxString why = padProblem( board.get(), ta );
++
++            if( why.IsEmpty() )
++                why = padProblem( board.get(), tb );
++
+             if( parsePt( board.get(), ta, a ) && parsePt( board.get(), tb, b ) )
+                 r = doAutoroute( c, a, b, opt == "shove" );
++            else if( !why.IsEmpty() )
++                msg( "  %d行: NG %s\n", why );
+             else
+                 msg( "  %d行: NG autoroute の書式(点 点 [shove]): %s\n", wline );
+         }
+@@ -2393,7 +2462,12 @@ int main( int argc, char** argv )
+     }
+ 
+     // 保存と結果表示が済んだら後片付けせずに終了する(KiCad 内部の静的オブジェクトの
+-    // 破棄順で落ちるのを避ける。OS がメモリを回収する)
++    // 破棄順で落ちるのを避ける。OS がメモリを回収する)。
++    // ただしプロジェクトのロック(~<名前>.kicad_pro.lck)は自分で外す: _Exit はデストラクタを呼ばないので、
++    // 外さないと入力のフォルダにロックが残る。外すのは自分が作ったロックだけ(UnlockFile が確かめる)
++    if( project && project->GetProjectLock() )
++        project->GetProjectLock()->UnlockFile();
++
+     fflush( stdout );
+     fflush( stderr );
+     std::_Exit( ng ? 3 : 0 );
+-- 
+2.43.0
+

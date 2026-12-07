@@ -208,7 +208,8 @@ fi
 # kicad-plus の版（kicad-plus --version が読む）。既定はリポジトリの git describe（タグを打ってから作れば
 # v10.0.6-plus.13 のように、タグの後なら v10.0.6-plus.12-2-gc7398ec のように）。KJP_VERSION で指定もできる
 # タグの無い clone（浅い checkout）では「<版>-plus（git の短い名前）」
-kp_version=${KJP_VERSION:-$(git -C "$here" describe --tags --dirty 2>/dev/null \
+# 同じコミットに 10.0.6 と 8.0.9 の両方のタグがあるので、作る版のタグだけを見る
+kp_version=${KJP_VERSION:-$(git -C "$here" describe --tags --match "v$ver-plus.*" --dirty 2>/dev/null \
   || echo "$ver-plus (git $(git -C "$here" describe --always --dirty 2>/dev/null || echo '?'))")}
 echo "$kp_version" > "$dst/VERSION"
 

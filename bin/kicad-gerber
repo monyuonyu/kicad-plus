@@ -11,6 +11,10 @@ case "$(locale charmap 2>/dev/null)" in UTF-8) ;; *) export LC_ALL=C.UTF-8 ;; es
 [ -x "$KICAD_LOCAL_BUILD/gerbview/kicad_gerber" ] || {
   echo "kicad-gerber（ガーバーの情報と差分）は改良版のビルドが要る: $KICAD_LOCAL_BUILD/gerbview/kicad_gerber が無い。kicad-plus doctor で使える命令を確かめる" >&2
   exit 2; }
+# 型の説明（schemas/api.v1.schema.json）をビルドの場所から読ませる。立てないと KiCad 10 の kicad_gerber は
+# インストール先（/usr/local/share/kicad/schemas）を探し、起動のたびに「Error: schema file ... not found」と出す
+# （試用レポート 2026-12 の K7）。ビルドの場所の目印が schemas/ なので、それがあるときだけ（8.0.9 のビルドには無い）
+[ -d "$KICAD_LOCAL_BUILD/schemas" ] && export KICAD_RUN_FROM_BUILD_DIR=1
 # dirdiff は入稿の zip もそのまま比べられるように(一時フォルダに展開して渡す)
 if [ "$1" = "dirdiff" ]; then
   args=(); tmp=""

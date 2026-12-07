@@ -177,7 +177,12 @@ chk "kicad-plus fab -o に .zip が無ければ足す(終了コード 1 = 作っ
 chk "kicad-cli の引数の誤りを最後にもう一度(標準エラー、終了コード 1)" "kicad-cli-plus pcb export drill --no-such-option -o now/ in.kicad_pcb 2>&1 >/dev/null | tail -1 | grep -q '^Error: Unknown argument: --no-such-option'"
 
 # ksim の例題(tools/ksim/examples/rc)が回り、1ms の出力が理論値(3.16V)の近くで判定 OK。TOML の誤りは Traceback でなく 1 行と終了コード 2
-chk "kicad-plus sim: 例題 examples/rc が回る(1ms の出力 3.16V、判定 OK)" "rm -rf now/ksim_rc; (cd $KICAD_LOCAL_HOME/tools/ksim/examples/rc && kicad-plus sim run 手順.toml --out $PWD/now/ksim_rc --runs 5) > now/ksim_rc.log 2>&1 && grep -q '1ms の出力: 3.16 V' now/ksim_rc.log && grep -q '| 1ms の出力 | 3.16 V .* OK' now/ksim_rc/結果.md"
+# 例題の回路図は KiCad 10 の形式。KiCad 8 の版では開けないので飛ばす
+if [ "$(kicad-cli-plus version 2>/dev/null | tail -1 | cut -d. -f1)" -ge 10 ] 2>/dev/null; then
+  chk "kicad-plus sim: 例題 examples/rc が回る(1ms の出力 3.16V、判定 OK)" "rm -rf now/ksim_rc; (cd $KICAD_LOCAL_HOME/tools/ksim/examples/rc && kicad-plus sim run 手順.toml --out $PWD/now/ksim_rc --runs 5) > now/ksim_rc.log 2>&1 && grep -q '1ms の出力: 3.16 V' now/ksim_rc.log && grep -q '| 1ms の出力 | 3.16 V .* OK' now/ksim_rc/結果.md"
+else
+  echo "  --  kicad-plus sim: 例題 examples/rc(回路図が KiCad 10 の形式なので KiCad 8 の版では飛ばす)"
+fi
 printf 'title = "x"\n[analysis\ntran = "1u 1m"\n' > now/bad.toml
 chk "kicad-plus sim: 手順の TOML の誤りは ファイル:行 の 1 行(Traceback なし)で終了コード 2" "kicad-plus sim run now/bad.toml > now/bad_toml.log 2>&1; test \$? -eq 2 && grep -q '^now/bad.toml:2:' now/bad_toml.log && ! grep -q Traceback now/bad_toml.log"
 chk "道具の引数の誤りは日本語(使い方の名前は kicad-plus の命令)、終了コード 2" "kicad-plus drc --no-such-option in.kicad_pcb > now/args.log 2>&1; test \$? -eq 2 && grep -q '^kicad-plus drc: 引数の誤り: 知らない引数: --no-such-option' now/args.log"

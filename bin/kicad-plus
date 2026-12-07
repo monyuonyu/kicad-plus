@@ -79,7 +79,7 @@ kicad-plus: 改良した KiCad の道具をまとめた入口(保存形式は元
   kicad-plus sim run <手順.toml> [--out 出力] [--runs N]   波形・測定値・ばらつき・版の比較(手順の書き方は下の README)
   kicad-plus sim nets <回路図>                            ネット名と端子の一覧(手順を書くとき用)
   kicad-plus sim parts --sch <回路図>                     部品がどう SPICE 化されるか
-  (README: tools/ksim/README.md。例題: tools/ksim/examples/rc/ の 手順.toml と rc.kicad_sch。
+  (README: tools/ksim/README.md。例題: tools/ksim/examples/rc/ の 手順.toml と rc.kicad_sch(KiCad 10 の形式。8.0.9 の版では開けない)。
    cd tools/ksim/examples/rc && kicad-plus sim run 手順.toml --out 結果)
 
 まとめて確認(新しい版が来たらまずこれ):

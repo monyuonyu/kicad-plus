@@ -160,7 +160,7 @@ override = { "D7.1" = 1.0 }     # (任意)配置を変えた場合の L [nH]。[
 
 ## 例題
 
-- `examples/rc/`: RC のローパス(R1 1kΩ・C1 1µF)に 5V の段差。回路図 `rc.kicad_sch` と `手順.toml` の組。
+- `examples/rc/`: RC のローパス(R1 1kΩ・C1 1µF)に 5V の段差。回路図 `rc.kicad_sch` と `手順.toml` の組(回路図は KiCad 10 の形式なので、8.0.9 の版では開けない)。
   `cd tools/ksim/examples/rc && kicad-plus sim run 手順.toml --out 結果` で、1ms の出力 約 3.16V(ばらつき 20 回)・
   定格チェック(R1 の電圧の定格はわざと書いていないので「未判定」に出る)まで。回路図は記号を中に持つので、
   本家の KiCad の部品ライブラリが無くても回る。自分の回路図では、ネット名を `kicad-plus sim nets` で確かめて書き換える。

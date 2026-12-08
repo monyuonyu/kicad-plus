@@ -12,12 +12,48 @@
 
 見た issue: 1862 件 / 開いている 1862 件（2026-12-09 時点）（取り込む 73、見送り 1418、保留 347、本家で直っている 21、うちで直っている 3）
 
-見た MR: 0 件 / 開いている 36 件（）
+見た MR: 36 件 / 開いている 36 件（取り込む 6、見送り 25、保留 5）
 
 ## MR
 
 | MR | 分野 | 判定 | 段階 | 理由 | 確かめた版 | 再現 | 修正 |
 |---|---|---|---|---|---|---|---|
+| [!2904](https://gitlab.com/kicad/code/kicad/-/merge_requests/2904) pcbnew: update footprint KIGFX::VIEW bounding boxes after Specctra session import | 取り込み（Specctra SES） | 取り込む | 取り込み済み | Specctra のセッション（.ses）を読み込むと、配置を動かされたフットプリントの表示の箱（KIGFX::VIEW の R-tree）が古いままで、画面を動かすと部品が消える件。10.0.6 の pcbnew/specctra_import_export/specctra_import.cpp も「// Update footprint positions」の所が空のまま。10.0 の枝向けの 11 行の修正で、子の要素とフットプリントを VIEW::Update するだけ。作者（Alastair D'Silva）のまま git am で取り込んだ。画面の上の話なので、試したのはビルドが通ることと、コードを読んでの確認だけ。 | 10.0.6+local |  | da5730a08 |
+| [!2774](https://gitlab.com/kicad/code/kicad/-/merge_requests/2774) ADDED: support up to 64 copper layers | 出力（STEP） | 取り込む | 取り込み済み | 本体は銅の層を 64 まで増やす大きな変更（ファイルの形式も変わる）で取り込まない。ただし 7 本のうち 2 本目「pcbnew: fix backdrill span layer checks」は 10.0.6 にもある不具合の修正: pcbnew/exporters/step/exporter_step.cpp の isLayerInBackdrillSpan() が内層の番号を「層の数」と比べていて、10.0 の番号（F.Cu=0、B.Cu=2、In1.Cu=4…）では In17.Cu より深い層が B.Cu の後ろに並び、バックドリルの範囲を誤る（20 層以上の基板の STEP）。LAYER_RANGE::Contains に置き換える。文脈が違って git am が当たらないので手で当て、作者（Huang Rui）のまま 1 本だけ取り込んだ。試験 qa_pcbnew StepExporterBackdrillSpanUsesCopperOrder（MR に付いていたもの）。 | 10.0.6+local |  | c4294179f |
+| [!2673](https://gitlab.com/kicad/code/kicad/-/merge_requests/2673) Altium: preserve all footprint filters from implementations | 取り込み（Altium） | 取り込む | 取り込み済み | Altium のシンボルで複数の実装があるとフットプリントの絞り込みが上書きされる件。2026-10 に取り込み済み（パッチ 0015、作者のまま）。 | 10.0.6+local |  | パッチ 0015 |
+| [!2617](https://gitlab.com/kicad/code/kicad/-/merge_requests/2617) api: skip PYTHONHOME/PYTHONPATH for plugin venv under the Linux AppImage | Python・API | 取り込む | 取り込み済み | Linux の AppImage で動かすと、API のプラグインの venv を作る system の python3 が AppImage の PYTHONHOME/PYTHONPATH を引き継いで黙って失敗する件（#24484）。APPDIR があるときだけ 2 つを外す、10.0 の枝向けの小さな修正で、AppImage 以外の動きは変わらない。この改良版はまだ AppImage を出していないが、出す予定があり害も無いので、作者（Tomer Bodenstein）のまま git am で取り込んだ。common/api/api_plugin_manager.cpp。ビルドは通した。AppImage が無いので動きは試していない。 | 10.0.6+local |  | a6d217d5b |
+| [!2555](https://gitlab.com/kicad/code/kicad/-/merge_requests/2555) try evaluating theme args as path to color theme file | kicad-cli | 取り込む | 取り込み済み | kicad-cli の --theme に色のテーマのファイルを直接渡せるようにする MR（#19548）。2026-10 に取り込み済み（パッチ 0021、作者のまま）。 | 10.0.6+local |  | パッチ 0021 |
+| [!2188](https://gitlab.com/kicad/code/kicad/-/merge_requests/2188) router: Support walkaround when dragging footprints. | ルーター | 取り込む | 取り込み済み | 部品を動かすとき、つながった線を迂回させて引き直す MR。8.0.9 版から移植済み（パッチ 0002・0006、作者のまま）。 | 10.0.6+local |  | パッチ 0002・0006 |
+| [!2920](https://gitlab.com/kicad/code/kicad/-/merge_requests/2920) Support building KiCad with either nng v1 or v2 | ビルド・配布 | 見送り | 選別 | nng の v2 でもビルドできるようにする MR。この改良版は Ubuntu 24.04 と MSYS2 の nng（v1）でビルドしていて、困っていない。 |  |  |  |
+| [!2918](https://gitlab.com/kicad/code/kicad/-/merge_requests/2918) Make the status panels trail the cursor | 画面・操作 | 見送り | 選別 | DRC の状態の小窓をカーソルに追従させる見た目の変更。不具合の修正ではなく、好みの分かれる操作の変更。 |  |  |  |
+| [!2915](https://gitlab.com/kicad/code/kicad/-/merge_requests/2915) Draft: ADD: Show how long each zone takes to fill | ゾーン | 見送り | 選別 | 下書きの MR（ゾーンごとの塗りつぶしの時間を一覧にする新機能）。下書きのうえ新機能で範囲外。 |  |  |  |
+| [!2901](https://gitlab.com/kicad/code/kicad/-/merge_requests/2901) pcbnew: Implement ratsnest visibility control from Net Inspector | pcbnew | 見送り | 選別 | ネットの検査の窓からラットネストの表示を切り替える新機能（#25964）。範囲外。 |  |  |  |
+| [!2891](https://gitlab.com/kicad/code/kicad/-/merge_requests/2891) Draft: Pcbnew/API: Implement UpdateBoardStackup API | Python・API | 見送り | 選別 | 下書きの MR（IPC API に積層の更新 UpdateBoardStackup を足す）。作者も大きな変更と書いている下書きで、API の形も決まっていない。 |  |  |  |
+| [!2662](https://gitlab.com/kicad/code/kicad/-/merge_requests/2662) Govern same-net zone overlaps by priority | ゾーン | 見送り | 選別 | 同じネットのゾーンの重なりを優先度で決める MR。ゾーンの塗りつぶしの結果が本家の KiCad 10 と変わるので、2026-10 の見直しと同じく見送る（同じ基板が本家と改良版で違う塗りになるのは困る）。 |  |  |  |
+| [!2619](https://gitlab.com/kicad/code/kicad/-/merge_requests/2619) Added Markdown support for project templates | プロジェクト管理 | 見送り | 選別 | プロジェクトのテンプレートに Markdown の説明を足す新機能。範囲外。 |  |  |  |
+| [!2578](https://gitlab.com/kicad/code/kicad/-/merge_requests/2578) Add some guards against dead api servers | Python・API | 見送り | 選別 | kicad-cli の api-server（親が死んだら止まる）の守りを足す MR。api-server の命令（kicad/cli/command_api_server.cpp）は 11.0 の開発版のもので、10.0.6 には無い。 |  |  |  |
+| [!2503](https://gitlab.com/kicad/code/kicad/-/merge_requests/2503) ADDED: DNP visual hint on whole sheets that are DNP | eeschema | 見送り | 選別 | シート全体が DNP のときの見た目の印を足す新機能。範囲外。 |  |  |  |
+| [!2500](https://gitlab.com/kicad/code/kicad/-/merge_requests/2500) make "exclude from board" global per symbol instance | eeschema | 見送り | 選別 | 「基板から除外」をバリアントごとでなくシンボルの実体ごとに一つにする MR。バリアントの意味が変わり、本家の KiCad 10 と同じファイルで違う結果になるので見送る。 |  |  |  |
+| [!2481](https://gitlab.com/kicad/code/kicad/-/merge_requests/2481) Pcbnew: sort zones, groups, generators more stably | pcbnew | 見送り | 選別 | ゾーン・グループ・ジェネレータを保存するときの並びを安定させる MR（#23232 のティアドロップの並びの揺れ）。保存の並びが本家の KiCad 10 と変わり、同じ基板の差分が増えるので、2026-10 の見直しと同じく見送る。10.0.6 には当たらない（pcb_track.cpp・pcb_io_kicad_sexpr.cpp）。#23232 は別に見る。 |  |  |  |
+| [!2469](https://gitlab.com/kicad/code/kicad/-/merge_requests/2469) Add pin function groups for grouped alternate pin functions | シンボルエディタ | 見送り | 選別 | ピンの代替機能をまとめる「ピン機能のグループ」を足す新機能。シンボルのファイル形式が変わるので範囲外。 |  |  |  |
+| [!2465](https://gitlab.com/kicad/code/kicad/-/merge_requests/2465) eeschema: support images in symbol libraries | シンボルエディタ | 見送り | 選別 | シンボルのライブラリに画像を入れられるようにする新機能（#19078）。ファイル形式が変わり、本家でも変更を求められている。 |  |  |  |
+| [!2458](https://gitlab.com/kicad/code/kicad/-/merge_requests/2458) Allows scroll wheel to increment directive labels | eeschema | 見送り | 選別 | Shift+Alt+ホイールの増減を指示ラベルにも効かせる MR（#22410）。読んでみると、SCH_FIELD を [[fallthrough]] で SCH_LABEL_T の枝へ落とし、そこで static_cast<SCH_TEXT&> している。SCH_FIELD は SCH_TEXT を継いでいない（SCH_ITEM と EDA_TEXT）ので、これは誤った型への変換で未定義動作。直すなら SCH_FIELD を EDA_TEXT として扱う別の枝が要る。このままでは取り込まない。 | 10.0.6+local |  |  |
+| [!2454](https://gitlab.com/kicad/code/kicad/-/merge_requests/2454) Draft: pcbnew: show max current for selected tracks | pcbnew | 見送り | 選別 | 下書きの MR（選んだ線の最大電流を状態表示に出す新機能）。範囲外。 |  |  |  |
+| [!2412](https://gitlab.com/kicad/code/kicad/-/merge_requests/2412) Import of extruded (also cylinder and sphere) 3D models from Altium files | 取り込み（Altium） | 見送り | 選別 | Altium の押し出し・円柱・球の 3D モデルを STEP にして埋め込む新機能（#15058）。大きな新機能で範囲外。 |  |  |  |
+| [!2367](https://gitlab.com/kicad/code/kicad/-/merge_requests/2367) Add ability to pin/unpin multiple libraries at once | ライブラリ | 見送り | 選別 | 複数のライブラリをまとめてピン留めする新機能（#15381）。範囲外。 |  |  |  |
+| [!2360](https://gitlab.com/kicad/code/kicad/-/merge_requests/2360) Draft: Init - Nightly compilation diffs | ビルド・配布 | 見送り | 選別 | 下書きの MR（本家の nightly の版のアイコン）。本家の配布の話で関係ない。 |  |  |  |
+| [!2341](https://gitlab.com/kicad/code/kicad/-/merge_requests/2341) Draft: IDX - ECAD / MCAD synchronization | 取り込み（その他） | 見送り | 選別 | 下書きの MR（ECAD/MCAD の IDX の取り込み）。大きな新機能で途中。 |  |  |  |
+| [!2255](https://gitlab.com/kicad/code/kicad/-/merge_requests/2255) OpenDirectory with DBus on Linux. | 画面・操作 | 見送り | 選別 | Linux でフォルダを開くのを DBus 経由にする MR。本家で変更を求められていて（awaiting-changes）、この改良版で困っている話も無い。 |  |  |  |
+| [!2140](https://gitlab.com/kicad/code/kicad/-/merge_requests/2140) DRC tests for fanout width to pad and fanout symmetry for footprints | DRC | 見送り | 選別 | パッドからの引き出し線の幅・対称の DRC を足す新機能（ECSS 向け）。新しい規則の書き方も増え、本家で変更を求められている。 |  |  |  |
+| [!1953](https://gitlab.com/kicad/code/kicad/-/merge_requests/1953) Support building with wxQt wxWidgets port. | ビルド・配布 | 見送り | 選別 | wxQt でビルドできるようにする MR。この改良版は GTK と MSW で配っていて関係ない。 |  |  |  |
+| [!1907](https://gitlab.com/kicad/code/kicad/-/merge_requests/1907) Draft: Use scancodes instead of keycodes for hotkeys. | 画面・操作 | 見送り | 選別 | 下書きの MR（ホットキーをキーコードでなくスキャンコードで扱い、英字でない配列でも効くようにする。#1811・#9519）。画面とキー配列に深く関わる下書きで、日本語の配列での影響を確かめる手段も無い。 |  |  |  |
+| [!1826](https://gitlab.com/kicad/code/kicad/-/merge_requests/1826) Length tuning: allow larger radius in meanders. | ルーター | 見送り | 選別 | 長さ合わせの蛇行の角の半径の上限を大きくする MR。不具合の修正ではなく動きの変更。 |  |  |  |
+| [!1687](https://gitlab.com/kicad/code/kicad/-/merge_requests/1687) Addressed constraint discrepancy issue #15449 | ルーター | 見送り | 選別 | 対話ルーターが独自の規則（線の種類・場所による幅や間隔）を拾わない件（#15449）を直す MR。2023 年から変更を求められたままで（awaiting-changes）、今の 10.0 のルーターに当てるには作り直しが要る。画面の操作でしか確かめられない。 |  |  |  |
+| [!2839](https://gitlab.com/kicad/code/kicad/-/merge_requests/2839) Skip Unnecessary DRC Work - Text Dims - Fixes #25612 | DRC | 保留 | 選別 | DRC の不要な処理を飛ばして速くする 4 本の MR（!2835 が土台）の 1 本（文字の寸法）。結果を変えずに速くする狙いだが、4 本がつながっていて、見逃しが出ないことを確かめる材料（多くの基板での前後比較）が要る。速さの話で急がない。 |  |  |  |
+| [!2838](https://gitlab.com/kicad/code/kicad/-/merge_requests/2838) Skip Unnecessary DRC Work - Silk Clearance - Fixes #25612 | DRC | 保留 | 選別 | DRC の不要な処理を飛ばす 4 本の 1 本（シルクの間隔）。!2835 が前提。見逃しが出ないことを多くの基板で前後比較してからでないと入れられない。 |  |  |  |
+| [!2836](https://gitlab.com/kicad/code/kicad/-/merge_requests/2836) Skip Unnecessary DRC Work - Disallow - Fixes #25612 | DRC | 保留 | 選別 | DRC の不要な処理を飛ばす 4 本の 1 本（禁止領域）。!2835 が前提。前後比較の材料が要る。 |  |  |  |
+| [!2835](https://gitlab.com/kicad/code/kicad/-/merge_requests/2835) Skip Unnecessary DRC Work - Foundation - Fixes #25612 | DRC | 保留 | 選別 | DRC の不要な処理を飛ばす 4 本の土台（#25612）。DRC の作りに手を入れるので、バグ探しで使った基板の山（約 9,600 ファイル）で違反の一覧が変わらないことを確かめてから入れたい。今回は確かめていない。 |  |  |  |
+| [!2740](https://gitlab.com/kicad/code/kicad/-/merge_requests/2740) library conversion: fix embedded models issue and increase kicad-cli verbosity | 取り込み（Altium） | 保留 | 選別 | Altium のライブラリの変換で、同じ名前の埋め込みの 3D モデルを捨てずに区別する・kicad-cli の出力を詳しくする 7 本（#25186）。10.0.6 には panel_fp_lib_table.cpp の所で当たらず、効果を確かめるには CERN の Altium ライブラリ（大きい）が要る。#25186 の落ちる件（bad_alloc）をこの MR が本当に直すのかも読んだだけでははっきりしない。後で材料をそろえて確かめる。 |  |  |  |
 
 ## issue
 

@@ -1,0 +1,59 @@
+From a6d217d5bc7cadaa49835eb4b303ff58f000cb79 Mon Sep 17 00:00:00 2001
+From: tomer <tomer.bod@gmail.com>
+Date: Fri, 29 May 2026 22:21:48 +0000
+Subject: [PATCH] api: skip PYTHONHOME/PYTHONPATH for plugin venv under the
+ Linux AppImage
+
+KiCad's Linux AppImage exports PYTHONHOME/PYTHONPATH pointing at its bundled
+Python so the embedded interpreter can find its stdlib. Those leak into the
+system python3 spawned to build a plugin's venv (CREATE_ENV) and into the
+plugin entrypoint launch (InvokeAction); when the system python is a different
+minor version it aborts at startup, leaving an empty environment directory and
+a plugin that never loads (no toolbar button, no visible error). Strip them
+only when running from an AppImage (APPDIR set), so macOS and native installs
+that rely on a bundled interpreter are unaffected.
+
+Signed-off-by: tomer <tomer.bod@gmail.com>
+---
+ common/api/api_plugin_manager.cpp | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/common/api/api_plugin_manager.cpp b/common/api/api_plugin_manager.cpp
+index c33efb8a8..fde65fc8f 100644
+--- a/common/api/api_plugin_manager.cpp
++++ b/common/api/api_plugin_manager.cpp
+@@ -368,6 +368,16 @@ void API_PLUGIN_MANAGER::InvokeAction( const wxString& aIdentifier, std::shared_
+         PYTHON_MANAGER manager( *py );
+         wxExecuteEnv   env;
+         wxGetEnvMap( &env.env );
++
++#ifndef _WIN32
++        // Running from a Linux AppImage: drop its bundled-Python overrides so the plugin's own interpreter is used.
++        if( wxGetEnv( wxT( "APPDIR" ), nullptr ) )
++        {
++            env.env.erase( "PYTHONHOME" );
++            env.env.erase( "PYTHONPATH" );
++        }
++#endif
++
+         env.env[wxS( "KICAD_API_SOCKET" )] = Pgm().GetApiServer().SocketPath();
+         env.env[wxS( "KICAD_API_TOKEN" )] = Pgm().GetApiServer().Token();
+         env.cwd = pluginFile.GetPath();
+@@ -635,6 +645,14 @@ void API_PLUGIN_MANAGER::processNextJob( wxCommandEvent& aEvent )
+             env.env.erase( "PYTHONHOME" );
+             env.env.erase( "PYTHONPATH" );
+         }
++#else
++        // Running from a Linux AppImage: inherit the environment but drop its bundled-Python overrides so the spawned system python builds the venv with its own stdlib.
++        if( wxGetEnv( wxT( "APPDIR" ), nullptr ) )
++        {
++            wxGetEnvMap( &env.env );
++            env.env.erase( "PYTHONHOME" );
++            env.env.erase( "PYTHONPATH" );
++        }
+ #endif
+         std::vector<wxString> args = {
+                 "-m",
+-- 
+2.43.0
+

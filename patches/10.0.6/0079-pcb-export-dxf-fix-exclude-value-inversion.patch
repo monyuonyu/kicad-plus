@@ -1,0 +1,57 @@
+From 9090a72620271cceb086a2cdf5a3acc00e91e1f5 Mon Sep 17 00:00:00 2001
+From: Seth Hillbrand <seth@kipro-pcb.com>
+Date: Fri, 30 Oct 2026 09:02:51 -0700
+Subject: [PATCH] pcb export dxf: fix --exclude-value inversion
+
+The flag was stored without negation, so DXF plotted values only when
+asked to exclude them. The other exporters already negate it.
+
+(cherry picked from commit 81b87abba1 on upstream master; the test is appended by hand because
+the neighbouring test is not in 10.0.6)
+---
+ kicad/cli/command_pcb_export_dxf.cpp |  2 +-
+ qa/tests/cli/test_pcb.py             | 18 ++++++++++++++++++
+ 2 files changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/kicad/cli/command_pcb_export_dxf.cpp b/kicad/cli/command_pcb_export_dxf.cpp
+index 735385295..fb2e7c312 100644
+--- a/kicad/cli/command_pcb_export_dxf.cpp
++++ b/kicad/cli/command_pcb_export_dxf.cpp
+@@ -144,7 +144,7 @@ int CLI::PCB_EXPORT_DXF_COMMAND::doPerform( KIWAY& aKiway )
+         return EXIT_CODES::ERR_INVALID_INPUT_FILE;
+     }
+ 
+-    dxfJob->m_plotFootprintValues = m_argParser.get<bool>( ARG_EXCLUDE_VALUE );
++    dxfJob->m_plotFootprintValues = !m_argParser.get<bool>( ARG_EXCLUDE_VALUE );
+     dxfJob->m_plotRefDes = !m_argParser.get<bool>( ARG_EXCLUDE_REFDES );
+     dxfJob->m_plotGraphicItemsUsingContours = m_argParser.get<bool>( ARG_USE_CONTOURS );
+     dxfJob->m_polygonMode = m_argParser.get<bool>( ARG_USE_CONTOURS );
+diff --git a/qa/tests/cli/test_pcb.py b/qa/tests/cli/test_pcb.py
+index e2e5187be..30a4c1e00 100644
+--- a/qa/tests/cli/test_pcb.py
++++ b/qa/tests/cli/test_pcb.py
+@@ -234,3 +234,21 @@ def test_pcb_export_drill( kitest: KiTestFixture,
+ 
+     compare_filepath = kitest.get_data_file_path( "cli/basic_test/{}".format( golden_name ) )
+     assert utils.textdiff_files( compare_filepath, output_drill_path, skip_line_count )
++
++
++def test_pcb_export_dxf_exclude_value(kitest: KiTestFixture, tmp_path: Path):
++    board = kitest.get_data_file_path("pcbnew/issue5830.kicad_pcb")
++
++    def export(name: str, *options: str) -> int:
++        out = tmp_path / name
++        stdout, stderr, exitcode = utils.run_and_capture(
++            [utils.kicad_cli(), "pcb", "export", "dxf", "--layers", "F.Fab", *options, "-o", str(out), str(board)])
++        assert exitcode == 0, stdout + stderr
++        return (out / "issue5830-F_Fab.dxf").stat().st_size
++
++    # Value and reference text are plotted on F.Fab, so each exclusion shrinks the file
++    both = export("both")
++    no_value = export("no_value", "--exclude-value")
++    neither = export("neither", "--exclude-value", "--exclude-refdes")
++
++    assert both > no_value > neither
+-- 
+2.43.0
+

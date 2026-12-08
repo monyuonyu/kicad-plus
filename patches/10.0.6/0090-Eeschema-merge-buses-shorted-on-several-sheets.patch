@@ -1,0 +1,5109 @@
+From ce4b334ed2207bc80d5ace9afa79a5be2f48c74e Mon Sep 17 00:00:00 2001
+From: Seth Hillbrand <seth@kipro-pcb.com>
+Date: Wed, 9 Dec 2026 07:16:56 +0900
+Subject: [PATCH] Eeschema: merge buses shorted on several sheets
+
+Buses shorted together on more than one sheet only kept the last short.
+We relinked the member in one subgraph and found the far side by its old
+name. That name is gone once a second bus has claimed it. Now we walk
+the member link and update every subgraph of the bus.
+
+Fixes https://gitlab.com/kicad/code/kicad/-/issues/25406
+
+Assisted by: Claude Code
+
+(cherry picked from commit fe98594f54cfec0536771fc85e456e5c47c55739, 10.0 branch, in 10.0.8)
+Also fixes https://gitlab.com/kicad/code/kicad/-/issues/24931
+
+kicad-plus: prepared and applied with the help of Claude Opus 5.5.
+---
+ eeschema/connection_graph.cpp                 |  80 +-
+ qa/data/eeschema/issue25406/input.kicad_sch   | 877 ++++++++++++++++
+ .../eeschema/issue25406/isolator.kicad_sch    | 978 ++++++++++++++++++
+ .../eeschema/issue25406/issue25406.kicad_pro  | 710 +++++++++++++
+ .../eeschema/issue25406/issue25406.kicad_sch  | 486 +++++++++
+ qa/data/eeschema/issue25406/meter.kicad_sch   | 516 +++++++++
+ qa/data/eeschema/issue25406/only_ac.kicad_sch | 356 +++++++
+ .../eeschema/issue25406/only_ac_1.kicad_sch   | 386 +++++++
+ qa/data/eeschema/issue25406/output.kicad_sch  | 457 ++++++++
+ qa/tests/eeschema/CMakeLists.txt              |   1 +
+ .../test_issue25406_bus_hier_earth.cpp        | 123 +++
+ 11 files changed, 4955 insertions(+), 15 deletions(-)
+ create mode 100644 qa/data/eeschema/issue25406/input.kicad_sch
+ create mode 100644 qa/data/eeschema/issue25406/isolator.kicad_sch
+ create mode 100644 qa/data/eeschema/issue25406/issue25406.kicad_pro
+ create mode 100644 qa/data/eeschema/issue25406/issue25406.kicad_sch
+ create mode 100644 qa/data/eeschema/issue25406/meter.kicad_sch
+ create mode 100644 qa/data/eeschema/issue25406/only_ac.kicad_sch
+ create mode 100644 qa/data/eeschema/issue25406/only_ac_1.kicad_sch
+ create mode 100644 qa/data/eeschema/issue25406/output.kicad_sch
+ create mode 100644 qa/tests/eeschema/test_issue25406_bus_hier_earth.cpp
+
+diff --git a/eeschema/connection_graph.cpp b/eeschema/connection_graph.cpp
+index 31ae35fe4..f84dfae4c 100644
+--- a/eeschema/connection_graph.cpp
++++ b/eeschema/connection_graph.cpp
+@@ -2608,6 +2608,35 @@ void CONNECTION_GRAPH::buildConnectionGraph( std::function<void( SCH_ITEM* )>* a
+     // the bus may have been renamed by a hierarchical connection.  So, for each of these cases,
+     // we need to identify the appropriate bus members to link together (and their final names),
+     // and then update all instances of the old name in the hierarchy.
++
++    // A bus crossing a sheet boundary is several subgraphs sharing one name, each with its own copy
++    // of the members, so renaming a member in only one of them splits the bus at the boundary
++    auto busSubgraphsSharingName =
++            [&]( CONNECTION_SUBGRAPH* aSubgraph )
++            {
++                std::vector<CONNECTION_SUBGRAPH*> subgraphs = { aSubgraph };
++                wxString                          name = aSubgraph->m_driver_connection->Name();
++                auto                              it = m_net_name_to_subgraphs_map.find( name );
++
++                if( it == m_net_name_to_subgraphs_map.end() )
++                    return subgraphs;
++
++                for( CONNECTION_SUBGRAPH* candidate : it->second )
++                {
++                    while( candidate->m_absorbed )
++                        candidate = candidate->m_absorbed_by;
++
++                    if( candidate != aSubgraph
++                        && candidate->m_driver_connection->IsBus()
++                        && candidate->m_driver_connection->Name() == name )
++                    {
++                        subgraphs.push_back( candidate );
++                    }
++                }
++
++                return subgraphs;
++            };
++
+     for( CONNECTION_SUBGRAPH* subgraph : m_driver_subgraphs )
+     {
+         // All SGs should have been processed by propagateToNeighbors above
+@@ -2635,33 +2664,54 @@ void CONNECTION_GRAPH::buildConnectionGraph( std::function<void( SCH_ITEM* )>* a
+                 while( parent->m_absorbed )
+                     parent = parent->m_absorbed_by;
+ 
+-                SCH_CONNECTION* match = matchBusMember( parent->m_driver_connection, link_member );
+-
+-                if( !match )
++                for( CONNECTION_SUBGRAPH* bus_sg : busSubgraphsSharingName( parent ) )
+                 {
+-                    wxLogTrace( ConnTrace, wxS( "Warning: could not match %s inside %lu (%s)" ),
+-                                conn->Name(), parent->m_code, parent->m_driver_connection->Name() );
+-                    continue;
+-                }
++                    SCH_CONNECTION* match = matchBusMember( bus_sg->m_driver_connection, link_member );
++
++                    if( !match )
++                    {
++                        wxLogTrace( ConnTrace, wxS( "Warning: could not match %s inside %lu (%s)" ),
++                                    conn->Name(), bus_sg->m_code, bus_sg->m_driver_connection->Name() );
++                        continue;
++                    }
++
++                    if( conn->Name() == match->Name() )
++                        continue;
+ 
+-                if( conn->Name() != match->Name() )
+-                {
+                     wxString old_name = match->Name();
+ 
+                     wxLogTrace( ConnTrace, wxS( "Updating %lu (%s) member %s to %s" ),
+-                                parent->m_code, parent->m_driver_connection->Name(), old_name, conn->Name() );
++                                bus_sg->m_code, bus_sg->m_driver_connection->Name(), old_name,
++                                conn->Name() );
++
++                    // The far side may already carry a name from another bus it is shorted to, so
++                    // reach it through the member link rather than by its old name
++                    std::vector<CONNECTION_SUBGRAPH*> stale_subgraphs;
++
++                    for( const auto& kv : bus_sg->m_bus_neighbors )
++                    {
++                        if( matchBusMember( bus_sg->m_driver_connection, kv.first.get() ) != match )
++                            continue;
++
++                        for( CONNECTION_SUBGRAPH* neighbor : kv.second )
++                        {
++                            if( CONNECTION_SUBGRAPH::GetDriverPriority( neighbor->m_driver )
++                                < CONNECTION_SUBGRAPH::PRIORITY::GLOBAL_POWER_PIN )
++                            {
++                                stale_subgraphs.push_back( neighbor );
++                            }
++                        }
++                    }
+ 
+                     match->Clone( *conn );
+ 
+                     auto jj = m_net_name_to_subgraphs_map.find( old_name );
+ 
+-                    if( jj == m_net_name_to_subgraphs_map.end() )
+-                        continue;
+-
+                     // Copy the vector to avoid iterator invalidation when recaching
+-                    std::vector<CONNECTION_SUBGRAPH*> old_subgraphs = jj->second;
++                    if( jj != m_net_name_to_subgraphs_map.end() )
++                        stale_subgraphs.insert( stale_subgraphs.end(), jj->second.begin(), jj->second.end() );
+ 
+-                    for( CONNECTION_SUBGRAPH* old_sg : old_subgraphs )
++                    for( CONNECTION_SUBGRAPH* old_sg : stale_subgraphs )
+                     {
+                         while( old_sg->m_absorbed )
+                             old_sg = old_sg->m_absorbed_by;
+diff --git a/qa/data/eeschema/issue25406/input.kicad_sch b/qa/data/eeschema/issue25406/input.kicad_sch
+new file mode 100644
+index 000000000..875ec29d2
+--- /dev/null
++++ b/qa/data/eeschema/issue25406/input.kicad_sch
+@@ -0,0 +1,877 @@
++(kicad_sch
++	(version 20260306)
++	(generator "eeschema")
++	(generator_version "10.0")
++	(uuid "344ef71b-a763-4cb3-828f-fec8b1dab88e")
++	(paper "A4")
++	(lib_symbols
++		(symbol "Connector:Conn_01x03_Socket"
++			(pin_names
++				(offset 1.016)
++				(hide yes)
++			)
++			(exclude_from_sim no)
++			(in_bom yes)
++			(on_board yes)
++			(in_pos_files yes)
++			(duplicate_pin_numbers_are_jumpers no)
++			(property "Reference" "J"
++				(at 0 5.08 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "Value" "Conn_01x03_Socket"
++				(at 0 -5.08 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "Footprint" ""
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "Datasheet" ""
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "Description" "Generic connector, single row, 01x03, script generated"
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "ki_locked" ""
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "ki_keywords" "connector"
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "ki_fp_filters" "Connector*:*_1x??_*"
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(symbol "Conn_01x03_Socket_1_1"
++				(polyline
++					(pts
++						(xy -1.27 2.54) (xy -0.508 2.54)
++					)
++					(stroke
++						(width 0.1524)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy -1.27 0) (xy -0.508 0)
++					)
++					(stroke
++						(width 0.1524)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy -1.27 -2.54) (xy -0.508 -2.54)
++					)
++					(stroke
++						(width 0.1524)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(arc
++					(start 0 2.032)
++					(mid -0.5058 2.54)
++					(end 0 3.048)
++					(stroke
++						(width 0.1524)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(arc
++					(start 0 -0.508)
++					(mid -0.5058 0)
++					(end 0 0.508)
++					(stroke
++						(width 0.1524)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(arc
++					(start 0 -3.048)
++					(mid -0.5058 -2.54)
++					(end 0 -2.032)
++					(stroke
++						(width 0.1524)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(pin passive line
++					(at -5.08 2.54 0)
++					(length 3.81)
++					(name "Pin_1"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++					(number "1"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++				)
++				(pin passive line
++					(at -5.08 0 0)
++					(length 3.81)
++					(name "Pin_2"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++					(number "2"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++				)
++				(pin passive line
++					(at -5.08 -2.54 0)
++					(length 3.81)
++					(name "Pin_3"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++					(number "3"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++				)
++			)
++			(embedded_fonts no)
++		)
++		(symbol "Device:Fuse_Small"
++			(pin_numbers
++				(hide yes)
++			)
++			(pin_names
++				(offset 0.254)
++				(hide yes)
++			)
++			(exclude_from_sim no)
++			(in_bom yes)
++			(on_board yes)
++			(in_pos_files yes)
++			(duplicate_pin_numbers_are_jumpers no)
++			(property "Reference" "F"
++				(at 0 -1.524 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "Value" "Fuse_Small"
++				(at 0 1.524 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "Footprint" ""
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "Datasheet" ""
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "Description" "Fuse, small symbol"
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "ki_keywords" "fuse"
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "ki_fp_filters" "*Fuse*"
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(symbol "Fuse_Small_0_1"
++				(rectangle
++					(start -1.27 0.508)
++					(end 1.27 -0.508)
++					(stroke
++						(width 0)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy -1.27 0) (xy 1.27 0)
++					)
++					(stroke
++						(width 0)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++			)
++			(symbol "Fuse_Small_1_1"
++				(pin passive line
++					(at -2.54 0 0)
++					(length 1.27)
++					(name ""
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++					(number "1"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++				)
++				(pin passive line
++					(at 2.54 0 180)
++					(length 1.27)
++					(name ""
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++					(number "2"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++				)
++			)
++			(embedded_fonts no)
++		)
++	)
++	(junction
++		(at 133.35 114.3)
++		(diameter 0)
++		(color 0 0 0 0)
++		(uuid "5d3aeaf6-8b14-4f87-a210-5fa08cedcbc7")
++	)
++	(junction
++		(at 130.81 111.76)
++		(diameter 0)
++		(color 0 0 0 0)
++		(uuid "7a61c916-2127-4a50-86cb-7a51a8f9c700")
++	)
++	(junction
++		(at 128.27 109.22)
++		(diameter 0)
++		(color 0 0 0 0)
++		(uuid "7c1f3148-8ac2-45d2-8e26-ecd2fe82641d")
++	)
++	(bus_entry
++		(at 157.48 99.06)
++		(size 2.54 -2.54)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "2f6cce24-bbb0-4d37-9945-f3a112ab73bf")
++	)
++	(bus_entry
++		(at 157.48 109.22)
++		(size 2.54 -2.54)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "5f264dfe-97ca-4036-956e-47db73fa4276")
++	)
++	(bus_entry
++		(at 157.48 101.6)
++		(size 2.54 -2.54)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "8bced39f-435c-46af-80d0-22560c827b11")
++	)
++	(bus_entry
++		(at 157.48 114.3)
++		(size 2.54 -2.54)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "cae914bc-0e4e-407c-a1a4-4b16da095290")
++	)
++	(bus_entry
++		(at 157.48 111.76)
++		(size 2.54 -2.54)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "d8f630d7-fc8d-49cf-9812-6187caf387a7")
++	)
++	(bus_entry
++		(at 157.48 96.52)
++		(size 2.54 -2.54)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "f5c4d8fa-8213-4b98-befa-372d3b0e2071")
++	)
++	(wire
++		(pts
++			(xy 130.81 99.06) (xy 157.48 99.06)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "21286899-e3ed-4c3f-a972-d38e09a45b42")
++	)
++	(bus
++		(pts
++			(xy 160.02 92.71) (xy 160.02 99.06)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "239cf78c-cc3d-4dda-a002-598ebe7938b6")
++	)
++	(bus
++		(pts
++			(xy 160.02 92.71) (xy 161.29 92.71)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "2f1e474e-cc50-4d4f-acca-15dc05619d84")
++	)
++	(wire
++		(pts
++			(xy 127 111.76) (xy 130.81 111.76)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "34a44703-d634-4ca4-86e2-762c75159097")
++	)
++	(wire
++		(pts
++			(xy 128.27 96.52) (xy 128.27 109.22)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "41e4ec72-6549-4f78-b5f7-edabd4235882")
++	)
++	(wire
++		(pts
++			(xy 143.51 109.22) (xy 157.48 109.22)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "5518ea33-ca2c-4f33-8ec0-2b2f5cfacd7c")
++	)
++	(wire
++		(pts
++			(xy 128.27 109.22) (xy 138.43 109.22)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "7b5d04c9-4853-4aef-8f8e-fa7146270f5b")
++	)
++	(wire
++		(pts
++			(xy 133.35 101.6) (xy 157.48 101.6)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "7e57ec22-d47f-46fd-9efb-237f45e2ed0e")
++	)
++	(wire
++		(pts
++			(xy 130.81 111.76) (xy 130.81 99.06)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "88ac8004-b36a-4a80-9e69-b7902bdc9964")
++	)
++	(wire
++		(pts
++			(xy 133.35 114.3) (xy 157.48 114.3)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "9bce23e6-2e59-462f-8067-b78e15bba362")
++	)
++	(wire
++		(pts
++			(xy 127 114.3) (xy 133.35 114.3)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "a932d844-874d-481d-b3b8-b4b6d8147fcd")
++	)
++	(wire
++		(pts
++			(xy 133.35 114.3) (xy 133.35 101.6)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "b25cb8d3-dacd-467e-bebb-006ecd1d9ba7")
++	)
++	(wire
++		(pts
++			(xy 128.27 96.52) (xy 157.48 96.52)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "bbc7ad0d-d9f8-46a6-9d32-db42e591ac6b")
++	)
++	(bus
++		(pts
++			(xy 160.02 105.41) (xy 160.02 111.76)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "c21f1f31-3bcc-46e9-ae23-8f665eaaf90b")
++	)
++	(wire
++		(pts
++			(xy 130.81 111.76) (xy 157.48 111.76)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "d826bb96-6f49-433e-a978-29637b85dd14")
++	)
++	(wire
++		(pts
++			(xy 128.27 109.22) (xy 127 109.22)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "e3df7259-7745-4e61-b280-41d47c1d52e0")
++	)
++	(bus
++		(pts
++			(xy 160.02 105.41) (xy 161.29 105.41)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "ed57982b-550a-460f-932f-379aef09231f")
++	)
++	(label "DIRECT.LIVE"
++		(at 157.48 96.52 180)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify right bottom)
++		)
++		(uuid "5d31c4ea-ec16-441b-a768-8cd8771116ac")
++	)
++	(label "DIRECT.NEUTRAL"
++		(at 157.48 101.6 180)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify right bottom)
++		)
++		(uuid "7b67c1a9-6188-4c21-87db-e5ac09b1ff66")
++	)
++	(label "FUSED.EARTH"
++		(at 157.48 111.76 180)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify right bottom)
++		)
++		(uuid "b1e3246a-922a-4def-bdba-eb54c355338f")
++	)
++	(label "FUSED.NEUTRAL"
++		(at 157.48 114.3 180)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify right bottom)
++		)
++		(uuid "cc1d43d1-f7bb-4d2f-a245-cb8808bac525")
++	)
++	(label "DIRECT.EARTH"
++		(at 157.48 99.06 180)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify right bottom)
++		)
++		(uuid "ed2b477c-a740-4f14-8448-3426cdfa0feb")
++	)
++	(label "FUSED.LIVE"
++		(at 157.48 109.22 180)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify right bottom)
++		)
++		(uuid "f9165c6b-b3a2-4ae7-9e93-715fbf195d38")
++	)
++	(hierarchical_label "FUSED{MAINS}"
++		(shape input)
++		(at 161.29 105.41 0)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify left)
++		)
++		(uuid "580f2482-fa50-49aa-ba98-e709f8c3c576")
++	)
++	(hierarchical_label "DIRECT{MAINS}"
++		(shape input)
++		(at 161.29 92.71 0)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify left)
++		)
++		(uuid "a7634f35-0b52-43ad-9f87-dfcff1de1c90")
++	)
++	(symbol
++		(lib_id "Connector:Conn_01x03_Socket")
++		(at 121.92 111.76 0)
++		(mirror y)
++		(unit 1)
++		(body_style 1)
++		(exclude_from_sim no)
++		(in_bom yes)
++		(on_board yes)
++		(in_pos_files yes)
++		(dnp no)
++		(fields_autoplaced yes)
++		(uuid "6b1d7619-8f55-4885-bc1f-79380d1d0981")
++		(property "Reference" "J1"
++			(at 120.65 110.4899 0)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify left)
++			)
++		)
++		(property "Value" "Conn_01x03_Socket"
++			(at 120.65 113.0299 0)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify left)
++			)
++		)
++		(property "Footprint" "Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Vertical"
++			(at 121.92 111.76 0)
++			(hide yes)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++			)
++		)
++		(property "Datasheet" ""
++			(at 121.92 111.76 0)
++			(hide yes)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++			)
++		)
++		(property "Description" "Generic connector, single row, 01x03, script generated"
++			(at 121.92 111.76 0)
++			(hide yes)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++			)
++		)
++		(pin "3"
++			(uuid "7b924733-65d0-4cdc-a343-0b413034f515")
++		)
++		(pin "2"
++			(uuid "4c93f1ff-856c-4d9c-a851-f9b06ad2babe")
++		)
++		(pin "1"
++			(uuid "88d1e60a-d218-4b52-9fc8-dd0202fde574")
++		)
++		(instances
++			(project "issue25406"
++				(path "/adf4b965-5454-4480-b5c9-ee99f52f127d/21c6e3d4-73ba-4941-9518-c26542fc7282"
++					(reference "J1")
++					(unit 1)
++				)
++			)
++		)
++	)
++	(symbol
++		(lib_id "Device:Fuse_Small")
++		(at 140.97 109.22 0)
++		(unit 1)
++		(body_style 1)
++		(exclude_from_sim no)
++		(in_bom yes)
++		(on_board yes)
++		(in_pos_files yes)
++		(dnp no)
++		(fields_autoplaced yes)
++		(uuid "b9614e9b-a370-4147-98dc-6daac8f35ad6")
++		(property "Reference" "F1"
++			(at 140.97 104.14 0)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++			)
++		)
++		(property "Value" "Fuse_Small"
++			(at 140.97 106.68 0)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++			)
++		)
++		(property "Footprint" "Fuse:Fuse_0603_1608Metric"
++			(at 140.97 109.22 0)
++			(hide yes)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++			)
++		)
++		(property "Datasheet" ""
++			(at 140.97 109.22 0)
++			(hide yes)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++			)
++		)
++		(property "Description" "Fuse, small symbol"
++			(at 140.97 109.22 0)
++			(hide yes)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++			)
++		)
++		(pin "2"
++			(uuid "85daa7f4-9988-45ef-8bdf-d7605e48cd92")
++		)
++		(pin "1"
++			(uuid "2a5535fc-c608-470a-adac-d96a812b13a7")
++		)
++		(instances
++			(project "issue25406"
++				(path "/adf4b965-5454-4480-b5c9-ee99f52f127d/21c6e3d4-73ba-4941-9518-c26542fc7282"
++					(reference "F1")
++					(unit 1)
++				)
++			)
++		)
++	)
++)
+diff --git a/qa/data/eeschema/issue25406/isolator.kicad_sch b/qa/data/eeschema/issue25406/isolator.kicad_sch
+new file mode 100644
+index 000000000..6f100bce6
+--- /dev/null
++++ b/qa/data/eeschema/issue25406/isolator.kicad_sch
+@@ -0,0 +1,978 @@
++(kicad_sch
++	(version 20260306)
++	(generator "eeschema")
++	(generator_version "10.0")
++	(uuid "d0bc0ca6-070d-4e4c-9f1a-fc48cefbcc8f")
++	(paper "A4")
++	(lib_symbols
++		(symbol "Relay:Relay_DPDT"
++			(exclude_from_sim no)
++			(in_bom yes)
++			(on_board yes)
++			(in_pos_files yes)
++			(duplicate_pin_numbers_are_jumpers no)
++			(property "Reference" "K"
++				(at 16.51 3.81 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++					(justify left)
++				)
++			)
++			(property "Value" "Relay_DPDT"
++				(at 16.51 1.27 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++					(justify left)
++				)
++			)
++			(property "Footprint" ""
++				(at 16.51 -1.27 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++					(justify left)
++				)
++			)
++			(property "Datasheet" ""
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "Description" "Relay DPDT, monostable, EN50005"
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "ki_keywords" "2P2T 2-Form-C double dual throw pole"
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "ki_fp_filters" "Relay?DPDT*"
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(symbol "Relay_DPDT_0_1"
++				(rectangle
++					(start -15.24 5.08)
++					(end 15.24 -5.08)
++					(stroke
++						(width 0.254)
++						(type default)
++					)
++					(fill
++						(type background)
++					)
++				)
++				(rectangle
++					(start -13.335 1.905)
++					(end -6.985 -1.905)
++					(stroke
++						(width 0.254)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy -12.7 -1.905) (xy -7.62 1.905)
++					)
++					(stroke
++						(width 0.254)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy -10.16 5.08) (xy -10.16 1.905)
++					)
++					(stroke
++						(width 0)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy -10.16 -5.08) (xy -10.16 -1.905)
++					)
++					(stroke
++						(width 0)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy -6.985 0) (xy -6.35 0)
++					)
++					(stroke
++						(width 0.254)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy -5.715 0) (xy -5.08 0)
++					)
++					(stroke
++						(width 0.254)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy -4.445 0) (xy -3.81 0)
++					)
++					(stroke
++						(width 0.254)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy -3.175 0) (xy -2.54 0)
++					)
++					(stroke
++						(width 0.254)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy -2.54 5.08) (xy -2.54 2.54) (xy -1.905 3.175) (xy -2.54 3.81)
++					)
++					(stroke
++						(width 0)
++						(type default)
++					)
++					(fill
++						(type outline)
++					)
++				)
++				(polyline
++					(pts
++						(xy -1.905 0) (xy -1.27 0)
++					)
++					(stroke
++						(width 0.254)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy -0.635 0) (xy 0 0)
++					)
++					(stroke
++						(width 0.254)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy 0 -2.54) (xy -1.905 3.81)
++					)
++					(stroke
++						(width 0.508)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy 0 -2.54) (xy 0 -5.08)
++					)
++					(stroke
++						(width 0)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy 0.635 0) (xy 1.27 0)
++					)
++					(stroke
++						(width 0.254)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy 1.905 0) (xy 2.54 0)
++					)
++					(stroke
++						(width 0.254)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy 2.54 5.08) (xy 2.54 2.54) (xy 1.905 3.175) (xy 2.54 3.81)
++					)
++					(stroke
++						(width 0)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy 3.175 0) (xy 3.81 0)
++					)
++					(stroke
++						(width 0.254)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy 4.445 0) (xy 5.08 0)
++					)
++					(stroke
++						(width 0.254)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy 5.715 0) (xy 6.35 0)
++					)
++					(stroke
++						(width 0.254)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy 6.985 0) (xy 7.62 0)
++					)
++					(stroke
++						(width 0.254)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy 7.62 5.08) (xy 7.62 2.54) (xy 8.255 3.175) (xy 7.62 3.81)
++					)
++					(stroke
++						(width 0)
++						(type default)
++					)
++					(fill
++						(type outline)
++					)
++				)
++				(polyline
++					(pts
++						(xy 8.255 0) (xy 8.89 0)
++					)
++					(stroke
++						(width 0.254)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy 10.16 -2.54) (xy 8.255 3.81)
++					)
++					(stroke
++						(width 0.508)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy 10.16 -2.54) (xy 10.16 -5.08)
++					)
++					(stroke
++						(width 0)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy 12.7 5.08) (xy 12.7 2.54) (xy 12.065 3.175) (xy 12.7 3.81)
++					)
++					(stroke
++						(width 0)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++			)
++			(symbol "Relay_DPDT_1_1"
++				(pin passive line
++					(at 0 -7.62 90)
++					(length 2.54)
++					(name ""
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++					(number "11"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++				)
++				(pin passive line
++					(at -2.54 7.62 270)
++					(length 2.54)
++					(name ""
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++					(number "12"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++				)
++				(pin passive line
++					(at 2.54 7.62 270)
++					(length 2.54)
++					(name ""
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++					(number "14"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++				)
++				(pin passive line
++					(at 10.16 -7.62 90)
++					(length 2.54)
++					(name ""
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++					(number "21"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++				)
++				(pin passive line
++					(at 7.62 7.62 270)
++					(length 2.54)
++					(name ""
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++					(number "22"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++				)
++				(pin passive line
++					(at 12.7 7.62 270)
++					(length 2.54)
++					(name ""
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++					(number "24"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++				)
++				(pin passive line
++					(at -10.16 7.62 270)
++					(length 2.54)
++					(name ""
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++					(number "A1"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++				)
++				(pin passive line
++					(at -10.16 -7.62 90)
++					(length 2.54)
++					(name ""
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++					(number "A2"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++				)
++			)
++			(embedded_fonts no)
++		)
++	)
++	(no_connect
++		(at 156.21 118.11)
++		(uuid "1176e717-1761-486d-9f61-d9fba0d657e2")
++	)
++	(no_connect
++		(at 140.97 105.41)
++		(uuid "3a9a597a-2ee9-4196-99ed-103a23a2b358")
++	)
++	(no_connect
++		(at 140.97 95.25)
++		(uuid "b81e5d4f-eddc-43ef-a827-be4d5d92bab0")
++	)
++	(no_connect
++		(at 140.97 118.11)
++		(uuid "f4ad3078-4b8d-4d8d-bc1c-1bc16d0f4705")
++	)
++	(bus_entry
++		(at 114.3 100.33)
++		(size -2.54 -2.54)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "2a93d6fd-dd5c-41fa-b309-1d58e26fbf12")
++	)
++	(bus_entry
++		(at 114.3 105.41)
++		(size -2.54 -2.54)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "49ab977f-fa5b-4580-8a66-baee9a3067d8")
++	)
++	(bus_entry
++		(at 190.5 97.79)
++		(size -2.54 2.54)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "6409d718-c0bc-4d8e-b8cf-f23f23b8c3fc")
++	)
++	(bus_entry
++		(at 187.96 102.87)
++		(size 2.54 -2.54)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "8e84f83c-b6cd-4be2-8bca-db44fac1afe7")
++	)
++	(bus_entry
++		(at 111.76 100.33)
++		(size 2.54 2.54)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "9cb11175-6bd0-4445-a670-9ffc7dc85a06")
++	)
++	(bus_entry
++		(at 187.96 97.79)
++		(size 2.54 -2.54)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "bf1cae11-bd90-4f11-a32d-ffe351908f93")
++	)
++	(wire
++		(pts
++			(xy 114.3 100.33) (xy 140.97 100.33)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "212968db-2a99-4712-b15e-be05346106fc")
++	)
++	(wire
++		(pts
++			(xy 161.29 107.95) (xy 156.21 107.95)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "21ea3edd-859e-45e3-ba8e-c5178310c09f")
++	)
++	(bus
++		(pts
++			(xy 111.76 96.52) (xy 110.49 96.52)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "22c35d14-3567-4da6-894e-864bcf447649")
++	)
++	(wire
++		(pts
++			(xy 161.29 102.87) (xy 161.29 107.95)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "271dbd6c-0d6c-469f-ad63-8a5fa12a2ead")
++	)
++	(wire
++		(pts
++			(xy 114.3 105.41) (xy 137.16 105.41)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "2b5fdf56-cf45-4bf3-b039-247ceb9cec2d")
++	)
++	(wire
++		(pts
++			(xy 137.16 105.41) (xy 137.16 110.49)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "6e642daf-abaf-4672-9d48-970974b1a37b")
++	)
++	(wire
++		(pts
++			(xy 129.54 87.63) (xy 161.29 87.63)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "7503c348-1670-4683-9338-7b01a2f60e1a")
++	)
++	(wire
++		(pts
++			(xy 161.29 87.63) (xy 161.29 100.33)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "806f3735-8532-43a6-bbbf-97ab9f06669f")
++	)
++	(wire
++		(pts
++			(xy 161.29 100.33) (xy 187.96 100.33)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "8e9034b1-61a0-44b1-92c7-f2ea1e6551be")
++	)
++	(wire
++		(pts
++			(xy 129.54 102.87) (xy 129.54 87.63)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "af40f4c8-3eb8-4251-bcd8-7cb477d2d15c")
++	)
++	(wire
++		(pts
++			(xy 114.3 102.87) (xy 129.54 102.87)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "ced0c61c-9783-45b7-85f0-010223527588")
++	)
++	(wire
++		(pts
++			(xy 137.16 110.49) (xy 140.97 110.49)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "e49838d0-1b41-469f-8bd6-fcc7c2bb6177")
++	)
++	(bus
++		(pts
++			(xy 190.5 93.98) (xy 190.5 100.33)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "e70215d9-1ff0-407d-9a5d-667778c5ebe8")
++	)
++	(bus
++		(pts
++			(xy 190.5 93.98) (xy 191.77 93.98)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "e7bd4d74-e8f0-4f18-a4f5-d6030fc126e5")
++	)
++	(wire
++		(pts
++			(xy 156.21 97.79) (xy 187.96 97.79)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "e8927e08-bd4a-4678-9640-fd6f4cd42eeb")
++	)
++	(bus
++		(pts
++			(xy 111.76 96.52) (xy 111.76 102.87)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "f2dc0ef8-b41b-46c1-a470-7c876c62f005")
++	)
++	(wire
++		(pts
++			(xy 187.96 102.87) (xy 161.29 102.87)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "fb7c490a-7e23-41b4-a4e3-49480488de63")
++	)
++	(label "OUTPUT.LIVE"
++		(at 187.96 97.79 180)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify right bottom)
++		)
++		(uuid "1bd2652c-f4b2-4789-93ae-9f3c85990b00")
++	)
++	(label "OUTPUT.NEUTRAL"
++		(at 187.96 102.87 180)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify right bottom)
++		)
++		(uuid "556f22c5-a28e-4f59-984e-ed0833242fdf")
++	)
++	(label "OUTPUT.EARTH"
++		(at 187.96 100.33 180)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify right bottom)
++		)
++		(uuid "90b28d26-5793-438c-809d-c7a6b1211c69")
++	)
++	(label "INPUT.LIVE"
++		(at 114.3 100.33 0)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify left bottom)
++		)
++		(uuid "9430a430-9fe8-49a7-8a29-49650495385c")
++	)
++	(label "INPUT.NEUTRAL"
++		(at 114.3 105.41 0)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify left bottom)
++		)
++		(uuid "ac0215d4-6d19-473b-8ba3-125346265d85")
++	)
++	(label "INPUT.EARTH"
++		(at 114.3 102.87 0)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify left bottom)
++		)
++		(uuid "c9605336-bfb9-4d17-982c-49df925a9597")
++	)
++	(hierarchical_label "OUTPUT{MAINS}"
++		(shape input)
++		(at 191.77 93.98 0)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify left)
++		)
++		(uuid "84fea81a-15a8-453d-b65b-5cb50f207057")
++	)
++	(hierarchical_label "INPUT{MAINS}"
++		(shape input)
++		(at 110.49 96.52 180)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify right)
++		)
++		(uuid "a733ec7c-b8e5-4c05-a5b1-79b2203b49a7")
++	)
++	(symbol
++		(lib_id "Relay:Relay_DPDT")
++		(at 148.59 107.95 90)
++		(unit 1)
++		(body_style 1)
++		(exclude_from_sim no)
++		(in_bom yes)
++		(on_board yes)
++		(in_pos_files yes)
++		(dnp no)
++		(fields_autoplaced yes)
++		(uuid "143d957b-206e-452c-8b7d-d25a5ad18f8d")
++		(property "Reference" "K2"
++			(at 148.59 125.73 90)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++			)
++		)
++		(property "Value" "Relay_DPDT"
++			(at 148.59 128.27 90)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++			)
++		)
++		(property "Footprint" "Relay_THT:Relay_DPDT_Schrack-RT2-FormC_RM5mm"
++			(at 149.86 91.44 0)
++			(hide yes)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify left)
++			)
++		)
++		(property "Datasheet" ""
++			(at 148.59 107.95 0)
++			(hide yes)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++			)
++		)
++		(property "Description" "Relay DPDT, monostable, EN50005"
++			(at 148.59 107.95 0)
++			(hide yes)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++			)
++		)
++		(pin "A1"
++			(uuid "f1fbeee9-0167-46a3-9e92-60cdff0072fd")
++		)
++		(pin "21"
++			(uuid "22dd44ef-a91e-49b2-8942-8ecb3cebf946")
++		)
++		(pin "24"
++			(uuid "73b0129c-1cfe-4968-afaf-a9a68414ab15")
++		)
++		(pin "A2"
++			(uuid "236d81e9-d802-4bf1-a558-1007edf9c208")
++		)
++		(pin "14"
++			(uuid "4031cace-8ec0-4b71-9d68-d7fe14383791")
++		)
++		(pin "12"
++			(uuid "8a8e203b-a6a2-49b9-bf77-3ca1a0e4fac1")
++		)
++		(pin "11"
++			(uuid "a1a69be9-2fc5-46e4-b484-83f01e18665d")
++		)
++		(pin "22"
++			(uuid "bc8b50d2-d619-4dce-a59b-0243a0e73951")
++		)
++		(instances
++			(project "issue25406"
++				(path "/adf4b965-5454-4480-b5c9-ee99f52f127d/0ab788c4-0c51-4eb9-aadd-71c7f06e4462"
++					(reference "K2")
++					(unit 1)
++				)
++				(path "/adf4b965-5454-4480-b5c9-ee99f52f127d/c8623dc3-e9ab-4f6d-8531-f2452771dd31"
++					(reference "K1")
++					(unit 1)
++				)
++			)
++		)
++	)
++)
+diff --git a/qa/data/eeschema/issue25406/issue25406.kicad_pro b/qa/data/eeschema/issue25406/issue25406.kicad_pro
+new file mode 100644
+index 000000000..60883a584
+--- /dev/null
++++ b/qa/data/eeschema/issue25406/issue25406.kicad_pro
+@@ -0,0 +1,710 @@
++{
++  "board": {
++    "3dviewports": [],
++    "design_settings": {
++      "defaults": {
++        "apply_defaults_to_fp_barcodes": false,
++        "apply_defaults_to_fp_dimensions": false,
++        "apply_defaults_to_fp_fields": false,
++        "apply_defaults_to_fp_shapes": false,
++        "apply_defaults_to_fp_text": false,
++        "board_outline_line_width": 0.05,
++        "copper_line_width": 0.2,
++        "copper_text_italic": false,
++        "copper_text_size_h": 1.5,
++        "copper_text_size_v": 1.5,
++        "copper_text_thickness": 0.3,
++        "copper_text_upright": false,
++        "courtyard_line_width": 0.05,
++        "dimension_precision": 4,
++        "dimension_units": 3,
++        "dimensions": {
++          "arrow_length": 1270000,
++          "extension_offset": 500000,
++          "keep_text_aligned": true,
++          "suppress_zeroes": true,
++          "text_position": 0,
++          "units_format": 0
++        },
++        "fab_line_width": 0.1,
++        "fab_text_italic": false,
++        "fab_text_size_h": 1.0,
++        "fab_text_size_v": 1.0,
++        "fab_text_thickness": 0.15,
++        "fab_text_upright": false,
++        "other_line_width": 0.1,
++        "other_text_italic": false,
++        "other_text_size_h": 1.0,
++        "other_text_size_v": 1.0,
++        "other_text_thickness": 0.15,
++        "other_text_upright": false,
++        "pads": {
++          "drill": 0.8,
++          "height": 1.27,
++          "width": 1.27
++        },
++        "silk_line_width": 0.1,
++        "silk_text_italic": false,
++        "silk_text_size_h": 1.0,
++        "silk_text_size_v": 1.0,
++        "silk_text_thickness": 0.1,
++        "silk_text_upright": false,
++        "zones": {
++          "border_display_style": 2,
++          "border_hatch_pitch": 0.5,
++          "corner_radius": 0.0,
++          "corner_smoothing": 0,
++          "fill_mode": 0,
++          "hatch_gap": 1.5,
++          "hatch_orientation": 0.0,
++          "hatch_smoothing_level": 0,
++          "hatch_smoothing_value": 0.1,
++          "hatch_thickness": 1.0,
++          "min_clearance": 0.5,
++          "min_island_area": 10.0,
++          "min_thickness": 0.25,
++          "pad_connection": 1,
++          "remove_islands": 0,
++          "thermal_relief_gap": 0.5,
++          "thermal_relief_spoke_width": 0.5
++        }
++      },
++      "diff_pair_dimensions": [],
++      "drc_exclusions": [],
++      "meta": {
++        "version": 2
++      },
++      "rule_severities": {
++        "annular_width": "error",
++        "clearance": "error",
++        "connection_width": "warning",
++        "copper_edge_clearance": "error",
++        "copper_sliver": "warning",
++        "courtyards_overlap": "error",
++        "creepage": "error",
++        "diff_pair_gap_out_of_range": "error",
++        "diff_pair_uncoupled_length_too_long": "error",
++        "drill_out_of_range": "error",
++        "duplicate_footprints": "warning",
++        "extra_footprint": "warning",
++        "footprint": "error",
++        "footprint_filters_mismatch": "ignore",
++        "footprint_symbol_field_mismatch": "warning",
++        "footprint_symbol_mismatch": "warning",
++        "footprint_type_mismatch": "ignore",
++        "hole_clearance": "error",
++        "hole_to_hole": "warning",
++        "holes_co_located": "warning",
++        "invalid_outline": "error",
++        "isolated_copper": "warning",
++        "item_on_disabled_layer": "error",
++        "items_not_allowed": "error",
++        "length_out_of_range": "error",
++        "lib_footprint_issues": "warning",
++        "lib_footprint_mismatch": "warning",
++        "malformed_courtyard": "error",
++        "microvia_drill_out_of_range": "error",
++        "mirrored_text_on_front_layer": "warning",
++        "missing_courtyard": "ignore",
++        "missing_footprint": "warning",
++        "missing_tuning_profile": "warning",
++        "net_conflict": "warning",
++        "nonmirrored_text_on_back_layer": "warning",
++        "npth_inside_courtyard": "error",
++        "padstack": "warning",
++        "pth_inside_courtyard": "error",
++        "shorting_items": "error",
++        "silk_edge_clearance": "warning",
++        "silk_over_copper": "warning",
++        "silk_overlap": "warning",
++        "skew_out_of_range": "error",
++        "solder_mask_bridge": "error",
++        "starved_thermal": "error",
++        "text_height": "warning",
++        "text_on_edge_cuts": "error",
++        "text_thickness": "warning",
++        "through_hole_pad_without_hole": "error",
++        "too_many_vias": "error",
++        "track_angle": "error",
++        "track_dangling": "warning",
++        "track_not_centered_on_via": "ignore",
++        "track_on_post_machined_layer": "error",
++        "track_segment_length": "error",
++        "track_width": "error",
++        "tracks_crossing": "error",
++        "tuning_profile_track_geometries": "ignore",
++        "unconnected_items": "error",
++        "unresolved_variable": "error",
++        "via_dangling": "warning",
++        "zones_intersect": "error"
++      },
++      "rules": {
++        "max_error": 0.005,
++        "min_clearance": 0.0,
++        "min_connection": 0.0,
++        "min_copper_edge_clearance": 0.5,
++        "min_groove_width": 0.0,
++        "min_hole_clearance": 0.25,
++        "min_hole_to_hole": 0.25,
++        "min_microvia_diameter": 0.2,
++        "min_microvia_drill": 0.1,
++        "min_resolved_spokes": 2,
++        "min_silk_clearance": 0.0,
++        "min_text_height": 0.8,
++        "min_text_thickness": 0.08,
++        "min_through_hole_diameter": 0.3,
++        "min_track_width": 0.2,
++        "min_via_annular_width": 0.1,
++        "min_via_diameter": 0.5,
++        "solder_mask_to_copper_clearance": 0.0,
++        "use_height_for_length_calcs": true
++      },
++      "teardrop_options": [
++        {
++          "td_onpthpad": true,
++          "td_onroundshapesonly": false,
++          "td_onsmdpad": true,
++          "td_ontrackend": false,
++          "td_onvia": true
++        }
++      ],
++      "teardrop_parameters": [
++        {
++          "td_allow_use_two_tracks": true,
++          "td_curve_segcount": 0,
++          "td_height_ratio": 1.0,
++          "td_length_ratio": 0.5,
++          "td_maxheight": 2.0,
++          "td_maxlen": 1.0,
++          "td_on_pad_in_zone": false,
++          "td_target_name": "td_round_shape",
++          "td_width_to_size_filter_ratio": 0.9
++        },
++        {
++          "td_allow_use_two_tracks": true,
++          "td_curve_segcount": 0,
++          "td_height_ratio": 1.0,
++          "td_length_ratio": 0.5,
++          "td_maxheight": 2.0,
++          "td_maxlen": 1.0,
++          "td_on_pad_in_zone": false,
++          "td_target_name": "td_rect_shape",
++          "td_width_to_size_filter_ratio": 0.9
++        },
++        {
++          "td_allow_use_two_tracks": true,
++          "td_curve_segcount": 0,
++          "td_height_ratio": 1.0,
++          "td_length_ratio": 0.5,
++          "td_maxheight": 2.0,
++          "td_maxlen": 1.0,
++          "td_on_pad_in_zone": false,
++          "td_target_name": "td_track_end",
++          "td_width_to_size_filter_ratio": 0.9
++        }
++      ],
++      "track_widths": [],
++      "tuning_pattern_settings": {
++        "diff_pair_defaults": {
++          "corner_radius_percentage": 80,
++          "corner_style": 1,
++          "max_amplitude": 1.0,
++          "min_amplitude": 0.2,
++          "single_sided": false,
++          "spacing": 1.0
++        },
++        "diff_pair_skew_defaults": {
++          "corner_radius_percentage": 80,
++          "corner_style": 1,
++          "max_amplitude": 1.0,
++          "min_amplitude": 0.2,
++          "single_sided": false,
++          "spacing": 0.6
++        },
++        "single_track_defaults": {
++          "corner_radius_percentage": 80,
++          "corner_style": 1,
++          "max_amplitude": 1.0,
++          "min_amplitude": 0.2,
++          "single_sided": false,
++          "spacing": 0.6
++        }
++      },
++      "via_dimensions": [],
++      "zones_allow_external_fillets": false
++    },
++    "ipc2581": {
++      "bom_rev": "",
++      "dist": "",
++      "distpn": "",
++      "internal_id": "",
++      "mfg": "",
++      "mpn": "",
++      "sch_revision": ""
++    },
++    "layer_pairs": [],
++    "layer_presets": [],
++    "viewports": []
++  },
++  "boards": [],
++  "component_class_settings": {
++    "assignments": [],
++    "meta": {
++      "version": 0
++    },
++    "sheet_component_classes": {
++      "enabled": false
++    }
++  },
++  "cvpcb": {
++    "equivalence_files": []
++  },
++  "erc": {
++    "erc_exclusions": [],
++    "meta": {
++      "version": 0
++    },
++    "pin_map": [
++      [
++        0,
++        0,
++        0,
++        0,
++        0,
++        0,
++        1,
++        0,
++        0,
++        0,
++        0,
++        2
++      ],
++      [
++        0,
++        2,
++        0,
++        1,
++        0,
++        0,
++        1,
++        0,
++        2,
++        2,
++        2,
++        2
++      ],
++      [
++        0,
++        0,
++        0,
++        0,
++        0,
++        0,
++        1,
++        0,
++        1,
++        0,
++        1,
++        2
++      ],
++      [
++        0,
++        1,
++        0,
++        0,
++        0,
++        0,
++        1,
++        1,
++        2,
++        1,
++        1,
++        2
++      ],
++      [
++        0,
++        0,
++        0,
++        0,
++        0,
++        0,
++        1,
++        0,
++        0,
++        0,
++        0,
++        2
++      ],
++      [
++        0,
++        0,
++        0,
++        0,
++        0,
++        0,
++        0,
++        0,
++        0,
++        0,
++        0,
++        2
++      ],
++      [
++        1,
++        1,
++        1,
++        1,
++        1,
++        0,
++        1,
++        1,
++        1,
++        1,
++        1,
++        2
++      ],
++      [
++        0,
++        0,
++        0,
++        1,
++        0,
++        0,
++        1,
++        0,
++        0,
++        0,
++        0,
++        2
++      ],
++      [
++        0,
++        2,
++        1,
++        2,
++        0,
++        0,
++        1,
++        0,
++        2,
++        2,
++        2,
++        2
++      ],
++      [
++        0,
++        2,
++        0,
++        1,
++        0,
++        0,
++        1,
++        0,
++        2,
++        0,
++        0,
++        2
++      ],
++      [
++        0,
++        2,
++        1,
++        1,
++        0,
++        0,
++        1,
++        0,
++        2,
++        0,
++        0,
++        2
++      ],
++      [
++        2,
++        2,
++        2,
++        2,
++        2,
++        2,
++        2,
++        2,
++        2,
++        2,
++        2,
++        2
++      ]
++    ],
++    "rule_severities": {
++      "bus_definition_conflict": "error",
++      "bus_entry_needed": "error",
++      "bus_to_bus_conflict": "error",
++      "bus_to_net_conflict": "error",
++      "different_unit_footprint": "error",
++      "different_unit_net": "error",
++      "duplicate_reference": "error",
++      "duplicate_sheet_names": "error",
++      "endpoint_off_grid": "warning",
++      "extra_units": "error",
++      "field_name_whitespace": "warning",
++      "footprint_filter": "ignore",
++      "footprint_link_issues": "warning",
++      "four_way_junction": "ignore",
++      "ground_pin_not_ground": "warning",
++      "hier_label_mismatch": "error",
++      "isolated_pin_label": "warning",
++      "label_dangling": "error",
++      "label_multiple_wires": "warning",
++      "lib_symbol_issues": "warning",
++      "lib_symbol_mismatch": "warning",
++      "missing_bidi_pin": "warning",
++      "missing_input_pin": "warning",
++      "missing_power_pin": "error",
++      "missing_unit": "warning",
++      "multiple_net_names": "warning",
++      "net_not_bus_member": "warning",
++      "no_connect_connected": "warning",
++      "no_connect_dangling": "warning",
++      "pin_not_connected": "error",
++      "pin_not_driven": "error",
++      "pin_to_pin": "warning",
++      "power_pin_not_driven": "error",
++      "same_local_global_label": "warning",
++      "similar_label_and_power": "warning",
++      "similar_labels": "warning",
++      "similar_power": "warning",
++      "simulation_model_issue": "ignore",
++      "single_global_label": "ignore",
++      "stacked_pin_name": "warning",
++      "unannotated": "error",
++      "unconnected_wire_endpoint": "warning",
++      "undefined_netclass": "error",
++      "unit_value_mismatch": "error",
++      "unresolved_variable": "error",
++      "wire_dangling": "error"
++    }
++  },
++  "libraries": {
++    "pinned_footprint_libs": [],
++    "pinned_symbol_libs": []
++  },
++  "meta": {
++    "filename": "issue25406.kicad_pro",
++    "version": 3
++  },
++  "net_settings": {
++    "classes": [
++      {
++        "bus_width": 12,
++        "clearance": 0.2,
++        "diff_pair_gap": 0.25,
++        "diff_pair_via_gap": 0.25,
++        "diff_pair_width": 0.2,
++        "line_style": 0,
++        "microvia_diameter": 0.3,
++        "microvia_drill": 0.1,
++        "name": "Default",
++        "pcb_color": "rgba(0, 0, 0, 0.000)",
++        "priority": 2147483647,
++        "schematic_color": "rgba(0, 0, 0, 0.000)",
++        "track_width": 0.2,
++        "tuning_profile": "",
++        "via_diameter": 0.6,
++        "via_drill": 0.3,
++        "wire_width": 6
++      }
++    ],
++    "meta": {
++      "version": 5
++    },
++    "net_colors": null,
++    "netclass_assignments": null,
++    "netclass_patterns": []
++  },
++  "pcbnew": {
++    "last_paths": {
++      "idf": "",
++      "netlist": "",
++      "plot": "",
++      "specctra_dsn": "",
++      "step": "",
++      "vrml": ""
++    },
++    "page_layout_descr_file": ""
++  },
++  "schematic": {
++    "annotate_start_num": 0,
++    "annotation": {
++      "method": 0,
++      "sort_order": 0
++    },
++    "bom_export_filename": "${PROJECTNAME}.csv",
++    "bom_fmt_presets": [],
++    "bom_fmt_settings": {
++      "field_delimiter": ",",
++      "keep_line_breaks": false,
++      "keep_tabs": false,
++      "name": "CSV",
++      "ref_delimiter": ",",
++      "ref_range_delimiter": "",
++      "string_delimiter": "\""
++    },
++    "bom_presets": [],
++    "bom_settings": {
++      "exclude_dnp": false,
++      "fields_ordered": [
++        {
++          "group_by": false,
++          "label": "Reference",
++          "name": "Reference",
++          "show": true
++        },
++        {
++          "group_by": false,
++          "label": "Qty",
++          "name": "${QUANTITY}",
++          "show": true
++        },
++        {
++          "group_by": true,
++          "label": "Value",
++          "name": "Value",
++          "show": true
++        },
++        {
++          "group_by": true,
++          "label": "DNP",
++          "name": "${DNP}",
++          "show": true
++        },
++        {
++          "group_by": true,
++          "label": "Exclude from BOM",
++          "name": "${EXCLUDE_FROM_BOM}",
++          "show": true
++        },
++        {
++          "group_by": true,
++          "label": "Exclude from Board",
++          "name": "${EXCLUDE_FROM_BOARD}",
++          "show": true
++        },
++        {
++          "group_by": true,
++          "label": "Exclude from Simulation",
++          "name": "${EXCLUDE_FROM_SIM}",
++          "show": true
++        },
++        {
++          "group_by": true,
++          "label": "Exclude from Position Files",
++          "name": "${EXCLUDE_FROM_POS_FILES}",
++          "show": true
++        },
++        {
++          "group_by": true,
++          "label": "Footprint",
++          "name": "Footprint",
++          "show": true
++        },
++        {
++          "group_by": false,
++          "label": "Datasheet",
++          "name": "Datasheet",
++          "show": true
++        }
++      ],
++      "filter_string": "",
++      "group_symbols": true,
++      "include_excluded_from_bom": true,
++      "name": "Default Editing",
++      "sort_asc": true,
++      "sort_field": "Reference"
++    },
++    "bus_aliases": {
++      "MAINS": [
++        "LIVE",
++        "NEUTRAL",
++        "EARTH"
++      ]
++    },
++    "connection_grid_size": 50.0,
++    "drawing": {
++      "dashed_lines_dash_length_ratio": 12.0,
++      "dashed_lines_gap_length_ratio": 3.0,
++      "default_line_thickness": 6.0,
++      "default_text_size": 50.0,
++      "field_names": [],
++      "hop_over_size_choice": 0,
++      "intersheets_ref_own_page": false,
++      "intersheets_ref_prefix": "",
++      "intersheets_ref_short": false,
++      "intersheets_ref_show": false,
++      "intersheets_ref_suffix": "",
++      "junction_size_choice": 3,
++      "label_size_ratio": 0.375,
++      "operating_point_overlay_i_precision": 3,
++      "operating_point_overlay_i_range": "~A",
++      "operating_point_overlay_v_precision": 3,
++      "operating_point_overlay_v_range": "~V",
++      "overbar_offset_ratio": 1.23,
++      "pin_symbol_size": 25.0,
++      "text_offset_ratio": 0.15
++    },
++    "legacy_lib_dir": "",
++    "legacy_lib_list": [],
++    "meta": {
++      "version": 1
++    },
++    "page_layout_descr_file": "",
++    "plot_directory": "",
++    "reuse_designators": true,
++    "subpart_first_id": 65,
++    "subpart_id_separator": 0,
++    "top_level_sheets": [
++      {
++        "filename": "issue25406.kicad_sch",
++        "name": "Root",
++        "uuid": "adf4b965-5454-4480-b5c9-ee99f52f127d"
++      }
++    ],
++    "used_designators": "K1-2,NE1,F1,L1-3,J1-2,LA1-2,#PWR1-9,C1-3,D1-9,R1-2",
++    "variants": []
++  },
++  "sheets": [
++    [
++      "adf4b965-5454-4480-b5c9-ee99f52f127d",
++      "Root"
++    ],
++    [
++      "0e34aabb-c47a-44ab-a9b0-2a2f72bfdf28",
++      "No Earth"
++    ],
++    [
++      "397d8819-d583-449a-ade9-73f6574a1b5b",
++      "No Earth 2"
++    ],
++    [
++      "c8623dc3-e9ab-4f6d-8531-f2452771dd31",
++      "Meter"
++    ],
++    [
++      "efcd79fb-81f5-41f5-b793-2a88cf3567d5",
++      "Output"
++    ],
++    [
++      "0ab788c4-0c51-4eb9-aadd-71c7f06e4462",
++      "Isolator1"
++    ],
++    [
++      "21c6e3d4-73ba-4941-9518-c26542fc7282",
++      "Input"
++    ]
++  ],
++  "text_variables": {},
++  "tuning_profiles": {
++    "meta": {
++      "version": 0
++    },
++    "tuning_profiles_impedance_geometric": []
++  }
++}
+diff --git a/qa/data/eeschema/issue25406/issue25406.kicad_sch b/qa/data/eeschema/issue25406/issue25406.kicad_sch
+new file mode 100644
+index 000000000..6ae30b627
+--- /dev/null
++++ b/qa/data/eeschema/issue25406/issue25406.kicad_sch
+@@ -0,0 +1,486 @@
++(kicad_sch
++	(version 20260306)
++	(generator "eeschema")
++	(generator_version "10.0")
++	(uuid "adf4b965-5454-4480-b5c9-ee99f52f127d")
++	(paper "A4")
++	(lib_symbols)
++	(junction
++		(at 96.52 100.33)
++		(diameter 0)
++		(color 0 0 0 0)
++		(uuid "3a49ad01-c2e1-470e-a971-66272e60cac0")
++	)
++	(bus
++		(pts
++			(xy 104.14 116.84) (xy 96.52 116.84)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "48a686bb-c572-422c-b0e3-ee37722a92c9")
++	)
++	(bus
++		(pts
++			(xy 96.52 95.25) (xy 96.52 83.82)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "4fbd498a-e415-421c-a258-8532f8b18b67")
++	)
++	(bus
++		(pts
++			(xy 87.63 100.33) (xy 96.52 100.33)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "68f9524b-ce37-4a8e-a2fd-5aeb261669dc")
++	)
++	(bus
++		(pts
++			(xy 87.63 95.25) (xy 96.52 95.25)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "9081c4b3-e25c-459d-84b8-42d99bc1e00e")
++	)
++	(bus
++		(pts
++			(xy 96.52 100.33) (xy 104.14 100.33)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "9f0c01e9-ee53-4e26-8aba-4e96bb0d5db9")
++	)
++	(bus
++		(pts
++			(xy 96.52 83.82) (xy 104.14 83.82)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "a6fc9d89-ee28-4081-88e2-b654a5521a01")
++	)
++	(bus
++		(pts
++			(xy 96.52 116.84) (xy 96.52 100.33)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "a79a08ce-9e2c-40c2-a630-4e9a7adb9533")
++	)
++	(bus
++		(pts
++			(xy 138.43 83.82) (xy 140.97 83.82)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "b64d656d-e284-4e3c-ae73-bc70a32fe0c4")
++	)
++	(label "OUT{MAINS}"
++		(at 175.26 83.82 0)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify left bottom)
++		)
++		(uuid "3abd4539-6962-48d9-b804-8e459674a070")
++	)
++	(label "OUT{MAINS}"
++		(at 195.58 100.33 180)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify right bottom)
++		)
++		(uuid "deac5395-86f4-4a43-b129-0109da7ee1c8")
++	)
++	(sheet
++		(at 140.97 78.74)
++		(size 34.29 10.16)
++		(exclude_from_sim no)
++		(in_bom yes)
++		(on_board yes)
++		(dnp no)
++		(fields_autoplaced yes)
++		(stroke
++			(width 0.1524)
++			(type solid)
++		)
++		(fill
++			(color 0 0 0 0)
++		)
++		(uuid "0ab788c4-0c51-4eb9-aadd-71c7f06e4462")
++		(property "Sheetname" "Isolator1"
++			(at 140.97 78.0284 0)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify left bottom)
++			)
++		)
++		(property "Sheetfile" "isolator.kicad_sch"
++			(at 140.97 89.4846 0)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify left top)
++			)
++		)
++		(pin "INPUT{MAINS}" input
++			(at 140.97 83.82 180)
++			(uuid "1024dbb0-89d6-4cce-b811-4234fd3dcae4")
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify left)
++			)
++		)
++		(pin "OUTPUT{MAINS}" input
++			(at 175.26 83.82 0)
++			(uuid "187eaed0-a7cf-43f4-9c4b-e9450f1abb24")
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify right)
++			)
++		)
++		(instances
++			(project "issue25406"
++				(path "/adf4b965-5454-4480-b5c9-ee99f52f127d"
++					(page "6")
++				)
++			)
++		)
++	)
++	(sheet
++		(at 104.14 95.25)
++		(size 34.29 10.16)
++		(exclude_from_sim no)
++		(in_bom yes)
++		(on_board yes)
++		(dnp no)
++		(fields_autoplaced yes)
++		(stroke
++			(width 0.1524)
++			(type solid)
++		)
++		(fill
++			(color 0 0 0 0)
++		)
++		(uuid "0e34aabb-c47a-44ab-a9b0-2a2f72bfdf28")
++		(property "Sheetname" "No Earth"
++			(at 104.14 94.5384 0)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify left bottom)
++			)
++		)
++		(property "Sheetfile" "only_ac.kicad_sch"
++			(at 104.14 105.9946 0)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify left top)
++			)
++		)
++		(pin "INPUT{MAINS}" input
++			(at 104.14 100.33 180)
++			(uuid "24802ead-c1e6-46dc-b366-960d9e9c8e48")
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify left)
++			)
++		)
++		(instances
++			(project "issue25406"
++				(path "/adf4b965-5454-4480-b5c9-ee99f52f127d"
++					(page "2")
++				)
++			)
++		)
++	)
++	(sheet
++		(at 49.53 92.71)
++		(size 38.1 10.16)
++		(exclude_from_sim no)
++		(in_bom yes)
++		(on_board yes)
++		(dnp no)
++		(fields_autoplaced yes)
++		(stroke
++			(width 0.1524)
++			(type solid)
++		)
++		(fill
++			(color 0 0 0 0)
++		)
++		(uuid "21c6e3d4-73ba-4941-9518-c26542fc7282")
++		(property "Sheetname" "Input"
++			(at 49.53 91.9984 0)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify left bottom)
++			)
++		)
++		(property "Sheetfile" "input.kicad_sch"
++			(at 49.53 103.4546 0)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify left top)
++			)
++		)
++		(pin "DIRECT{MAINS}" input
++			(at 87.63 95.25 0)
++			(uuid "5e449761-0560-414f-b8ae-ded1ad8015ba")
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify right)
++			)
++		)
++		(pin "FUSED{MAINS}" input
++			(at 87.63 100.33 0)
++			(uuid "803d4092-e361-4776-baf1-fbfb6dd2769f")
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify right)
++			)
++		)
++		(instances
++			(project "issue25406"
++				(path "/adf4b965-5454-4480-b5c9-ee99f52f127d"
++					(page "7")
++				)
++			)
++		)
++	)
++	(sheet
++		(at 104.14 111.76)
++		(size 34.29 10.16)
++		(exclude_from_sim no)
++		(in_bom yes)
++		(on_board yes)
++		(dnp no)
++		(fields_autoplaced yes)
++		(stroke
++			(width 0.1524)
++			(type solid)
++		)
++		(fill
++			(color 0 0 0 0)
++		)
++		(uuid "397d8819-d583-449a-ade9-73f6574a1b5b")
++		(property "Sheetname" "No Earth 2"
++			(at 104.14 111.0484 0)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify left bottom)
++			)
++		)
++		(property "Sheetfile" "only_ac_1.kicad_sch"
++			(at 104.14 122.5046 0)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify left top)
++			)
++		)
++		(pin "INPUT{MAINS}" input
++			(at 104.14 116.84 180)
++			(uuid "220cd1a9-15e3-46af-8e49-e3fe0f8e6d9e")
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify left)
++			)
++		)
++		(instances
++			(project "issue25406"
++				(path "/adf4b965-5454-4480-b5c9-ee99f52f127d"
++					(page "3")
++				)
++			)
++		)
++	)
++	(sheet
++		(at 104.14 78.74)
++		(size 34.29 10.16)
++		(exclude_from_sim no)
++		(in_bom yes)
++		(on_board yes)
++		(dnp no)
++		(fields_autoplaced yes)
++		(stroke
++			(width 0.1524)
++			(type solid)
++		)
++		(fill
++			(color 0 0 0 0)
++		)
++		(uuid "c8623dc3-e9ab-4f6d-8531-f2452771dd31")
++		(property "Sheetname" "Meter"
++			(at 104.14 78.0284 0)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify left bottom)
++			)
++		)
++		(property "Sheetfile" "meter.kicad_sch"
++			(at 104.14 89.4846 0)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify left top)
++			)
++		)
++		(pin "INPUT{MAINS}" input
++			(at 104.14 83.82 180)
++			(uuid "ea258b0c-9284-48ca-8e5e-4e9e310d7b33")
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify left)
++			)
++		)
++		(pin "OUTPUT{MAINS}" input
++			(at 138.43 83.82 0)
++			(uuid "4786dc4f-b17b-47d8-b8bf-cab9d1d67ee0")
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify right)
++			)
++		)
++		(instances
++			(project "issue25406"
++				(path "/adf4b965-5454-4480-b5c9-ee99f52f127d"
++					(page "4")
++				)
++			)
++		)
++	)
++	(sheet
++		(at 195.58 95.25)
++		(size 34.29 10.16)
++		(exclude_from_sim no)
++		(in_bom yes)
++		(on_board yes)
++		(dnp no)
++		(fields_autoplaced yes)
++		(stroke
++			(width 0.1524)
++			(type solid)
++		)
++		(fill
++			(color 0 0 0 0)
++		)
++		(uuid "efcd79fb-81f5-41f5-b793-2a88cf3567d5")
++		(property "Sheetname" "Output"
++			(at 195.58 94.5384 0)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify left bottom)
++			)
++		)
++		(property "Sheetfile" "output.kicad_sch"
++			(at 195.58 105.9946 0)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify left top)
++			)
++		)
++		(pin "INPUT{MAINS}" input
++			(at 195.58 100.33 180)
++			(uuid "8c17afde-9dbe-4946-84b3-093c7cc3abbc")
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify left)
++			)
++		)
++		(instances
++			(project "issue25406"
++				(path "/adf4b965-5454-4480-b5c9-ee99f52f127d"
++					(page "5")
++				)
++			)
++		)
++	)
++	(sheet_instances
++		(path "/"
++			(page "1")
++		)
++	)
++	(embedded_fonts no)
++)
+diff --git a/qa/data/eeschema/issue25406/meter.kicad_sch b/qa/data/eeschema/issue25406/meter.kicad_sch
+new file mode 100644
+index 000000000..5186e7caf
+--- /dev/null
++++ b/qa/data/eeschema/issue25406/meter.kicad_sch
+@@ -0,0 +1,516 @@
++(kicad_sch
++	(version 20260306)
++	(generator "eeschema")
++	(generator_version "10.0")
++	(uuid "d0bc0ca6-070d-4e4c-9f1a-fc48cefbcc8f")
++	(paper "A4")
++	(lib_symbols
++		(symbol "Device:R_Shunt"
++			(pin_names
++				(offset 0)
++				(hide yes)
++			)
++			(exclude_from_sim no)
++			(in_bom yes)
++			(on_board yes)
++			(in_pos_files yes)
++			(duplicate_pin_numbers_are_jumpers no)
++			(property "Reference" "R"
++				(at -2.032 0 90)
++				(show_name no)
++				(do_not_autoplace no)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "Value" "R_Shunt"
++				(at 0 0 90)
++				(show_name no)
++				(do_not_autoplace no)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "Footprint" ""
++				(at -1.778 0 90)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "Datasheet" ""
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "Description" "Shunt resistor with Kelvin connections"
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "ki_keywords" "R res shunt resistor"
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "ki_fp_filters" "R_*Shunt*"
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(symbol "R_Shunt_0_1"
++				(rectangle
++					(start -1.016 -2.54)
++					(end 1.016 2.54)
++					(stroke
++						(width 0.254)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy 0 -2.54) (xy 1.27 -2.54)
++					)
++					(stroke
++						(width 0)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy 1.27 2.54) (xy 0 2.54)
++					)
++					(stroke
++						(width 0)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++			)
++			(symbol "R_Shunt_1_1"
++				(pin passive line
++					(at 0 5.08 270)
++					(length 2.54)
++					(name ""
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++					(number "1"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++				)
++				(pin passive line
++					(at 2.54 2.54 180)
++					(length 1.27)
++					(name ""
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++					(number "2"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++				)
++				(pin passive line
++					(at 2.54 -2.54 180)
++					(length 1.27)
++					(name ""
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++					(number "3"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++				)
++				(pin passive line
++					(at 0 -5.08 90)
++					(length 2.54)
++					(name ""
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++					(number "4"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++				)
++			)
++			(embedded_fonts no)
++		)
++	)
++	(no_connect
++		(at 151.13 97.79)
++		(uuid "02ae9109-16cb-46b2-9233-20e136b1a4da")
++	)
++	(no_connect
++		(at 146.05 97.79)
++		(uuid "58a9ac66-c371-450d-88e8-b0224ade85d7")
++	)
++	(bus_entry
++		(at 114.3 100.33)
++		(size -2.54 -2.54)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "2a93d6fd-dd5c-41fa-b309-1d58e26fbf12")
++	)
++	(bus_entry
++		(at 114.3 105.41)
++		(size -2.54 -2.54)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "49ab977f-fa5b-4580-8a66-baee9a3067d8")
++	)
++	(bus_entry
++		(at 185.42 100.33)
++		(size -2.54 2.54)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "6409d718-c0bc-4d8e-b8cf-f23f23b8c3fc")
++	)
++	(bus_entry
++		(at 182.88 105.41)
++		(size 2.54 -2.54)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "8e84f83c-b6cd-4be2-8bca-db44fac1afe7")
++	)
++	(bus_entry
++		(at 111.76 100.33)
++		(size 2.54 2.54)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "9cb11175-6bd0-4445-a670-9ffc7dc85a06")
++	)
++	(bus_entry
++		(at 182.88 100.33)
++		(size 2.54 -2.54)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "bf1cae11-bd90-4f11-a32d-ffe351908f93")
++	)
++	(bus
++		(pts
++			(xy 111.76 96.52) (xy 110.49 96.52)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "22c35d14-3567-4da6-894e-864bcf447649")
++	)
++	(wire
++		(pts
++			(xy 114.3 105.41) (xy 182.88 105.41)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "2b5fdf56-cf45-4bf3-b039-247ceb9cec2d")
++	)
++	(wire
++		(pts
++			(xy 153.67 100.33) (xy 182.88 100.33)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "3f8a6561-aa36-4d38-9f5a-3a1723a56dc3")
++	)
++	(wire
++		(pts
++			(xy 114.3 100.33) (xy 143.51 100.33)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "c3152ad2-fad0-4fd9-98a0-fdd5f3549579")
++	)
++	(wire
++		(pts
++			(xy 114.3 102.87) (xy 182.88 102.87)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "ced0c61c-9783-45b7-85f0-010223527588")
++	)
++	(bus
++		(pts
++			(xy 185.42 96.52) (xy 185.42 102.87)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "e70215d9-1ff0-407d-9a5d-667778c5ebe8")
++	)
++	(bus
++		(pts
++			(xy 185.42 96.52) (xy 186.69 96.52)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "e7bd4d74-e8f0-4f18-a4f5-d6030fc126e5")
++	)
++	(bus
++		(pts
++			(xy 111.76 96.52) (xy 111.76 102.87)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "f2dc0ef8-b41b-46c1-a470-7c876c62f005")
++	)
++	(label "OUTPUT.LIVE"
++		(at 182.88 100.33 180)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify right bottom)
++		)
++		(uuid "1bd2652c-f4b2-4789-93ae-9f3c85990b00")
++	)
++	(label "OUTPUT.NEUTRAL"
++		(at 182.88 105.41 180)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify right bottom)
++		)
++		(uuid "556f22c5-a28e-4f59-984e-ed0833242fdf")
++	)
++	(label "OUTPUT.EARTH"
++		(at 182.88 102.87 180)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify right bottom)
++		)
++		(uuid "90b28d26-5793-438c-809d-c7a6b1211c69")
++	)
++	(label "INPUT.LIVE"
++		(at 114.3 100.33 0)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify left bottom)
++		)
++		(uuid "9430a430-9fe8-49a7-8a29-49650495385c")
++	)
++	(label "INPUT.NEUTRAL"
++		(at 114.3 105.41 0)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify left bottom)
++		)
++		(uuid "ac0215d4-6d19-473b-8ba3-125346265d85")
++	)
++	(label "INPUT.EARTH"
++		(at 114.3 102.87 0)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify left bottom)
++		)
++		(uuid "c9605336-bfb9-4d17-982c-49df925a9597")
++	)
++	(hierarchical_label "OUTPUT{MAINS}"
++		(shape input)
++		(at 186.69 96.52 0)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify left)
++		)
++		(uuid "84fea81a-15a8-453d-b65b-5cb50f207057")
++	)
++	(hierarchical_label "INPUT{MAINS}"
++		(shape input)
++		(at 110.49 96.52 180)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify right)
++		)
++		(uuid "a733ec7c-b8e5-4c05-a5b1-79b2203b49a7")
++	)
++	(symbol
++		(lib_id "Device:R_Shunt")
++		(at 148.59 100.33 90)
++		(unit 1)
++		(body_style 1)
++		(exclude_from_sim no)
++		(in_bom yes)
++		(on_board yes)
++		(in_pos_files yes)
++		(dnp no)
++		(uuid "4a13bb0f-da96-4689-be4c-698dfa216431")
++		(property "Reference" "R1"
++			(at 148.59 92.964 90)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++			)
++		)
++		(property "Value" "R_Shunt"
++			(at 148.59 95.504 90)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++			)
++		)
++		(property "Footprint" "Resistor_SMD:R_Shunt_Ohmite_LVK12"
++			(at 148.59 102.108 90)
++			(hide yes)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++			)
++		)
++		(property "Datasheet" ""
++			(at 148.59 100.33 0)
++			(hide yes)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++			)
++		)
++		(property "Description" "Shunt resistor with Kelvin connections"
++			(at 148.59 100.33 0)
++			(hide yes)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++			)
++		)
++		(pin "1"
++			(uuid "c7269225-7e5f-4fdf-a2f4-2674fcb3539c")
++		)
++		(pin "2"
++			(uuid "9a98e63a-48c8-4e6b-ac36-b8d8ee727570")
++		)
++		(pin "4"
++			(uuid "46686c34-6d9c-4bb6-bdb4-8c2126eaf7ad")
++		)
++		(pin "3"
++			(uuid "35b28cce-1ccc-4132-9428-a45e1627f65e")
++		)
++		(instances
++			(project "issue25406"
++				(path "/adf4b965-5454-4480-b5c9-ee99f52f127d/c8623dc3-e9ab-4f6d-8531-f2452771dd31"
++					(reference "R1")
++					(unit 1)
++				)
++			)
++		)
++	)
++)
+diff --git a/qa/data/eeschema/issue25406/only_ac.kicad_sch b/qa/data/eeschema/issue25406/only_ac.kicad_sch
+new file mode 100644
+index 000000000..10a7c527c
+--- /dev/null
++++ b/qa/data/eeschema/issue25406/only_ac.kicad_sch
+@@ -0,0 +1,356 @@
++(kicad_sch
++	(version 20260306)
++	(generator "eeschema")
++	(generator_version "10.0")
++	(uuid "1abc5b4a-1568-4b2b-ad8b-194ffea9f1ea")
++	(paper "A4")
++	(lib_symbols
++		(symbol "Device:Lamp"
++			(pin_numbers
++				(hide yes)
++			)
++			(pin_names
++				(offset 0.0254)
++				(hide yes)
++			)
++			(exclude_from_sim no)
++			(in_bom yes)
++			(on_board yes)
++			(in_pos_files yes)
++			(duplicate_pin_numbers_are_jumpers no)
++			(property "Reference" "LA"
++				(at 0.635 3.81 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++					(justify left)
++				)
++			)
++			(property "Value" "Lamp"
++				(at 0.635 -3.81 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++					(justify left)
++				)
++			)
++			(property "Footprint" ""
++				(at 0 2.54 90)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "Datasheet" ""
++				(at 0 2.54 90)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "Description" "Lamp"
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "ki_keywords" "lamp"
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(symbol "Lamp_0_1"
++				(polyline
++					(pts
++						(xy -1.778 1.778) (xy 1.778 -1.778)
++					)
++					(stroke
++						(width 0)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(circle
++					(center 0 0)
++					(radius 2.54)
++					(stroke
++						(width 0)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy 1.778 1.778) (xy -1.778 -1.778)
++					)
++					(stroke
++						(width 0)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++			)
++			(symbol "Lamp_1_1"
++				(pin passive line
++					(at 0 -5.08 90)
++					(length 2.54)
++					(name "-"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++					(number "1"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++				)
++				(pin passive line
++					(at 0 5.08 270)
++					(length 2.54)
++					(name "+"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++					(number "2"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++				)
++			)
++			(embedded_fonts no)
++		)
++	)
++	(bus_entry
++		(at 138.43 97.79)
++		(size -2.54 -2.54)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "411052d7-ecb7-477d-81d4-f8d450fcd9d5")
++	)
++	(bus_entry
++		(at 138.43 85.09)
++		(size -2.54 -2.54)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "de203356-590a-4f47-8315-d32d3e52b709")
++	)
++	(wire
++		(pts
++			(xy 153.67 97.79) (xy 153.67 96.52)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "49c7a384-659f-4d1a-870d-1a3b7e9345ba")
++	)
++	(bus
++		(pts
++			(xy 135.89 81.28) (xy 135.89 95.25)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "60864e7e-85e0-447b-b5f6-b24bd042a25c")
++	)
++	(wire
++		(pts
++			(xy 138.43 97.79) (xy 153.67 97.79)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "94ce1bbf-f91e-4b82-b1db-9fae3d305203")
++	)
++	(wire
++		(pts
++			(xy 153.67 85.09) (xy 153.67 86.36)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "a39afc4c-305e-470b-b2a1-12d4245e59ab")
++	)
++	(bus
++		(pts
++			(xy 135.89 81.28) (xy 134.62 81.28)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "f277cec8-0bca-40b5-86a1-0ce439b41c25")
++	)
++	(wire
++		(pts
++			(xy 138.43 85.09) (xy 153.67 85.09)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "f5ca8fe0-b58c-4a1e-b8b5-4bd5e9e34486")
++	)
++	(label "INPUT.LIVE"
++		(at 138.43 85.09 0)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify left bottom)
++		)
++		(uuid "704c1334-6add-4e89-a55e-732ee281d42b")
++	)
++	(label "INPUT.NEUTRAL"
++		(at 138.43 97.79 0)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify left bottom)
++		)
++		(uuid "8015cc51-49b4-4b18-88c6-bf03fb621b22")
++	)
++	(hierarchical_label "INPUT{MAINS}"
++		(shape input)
++		(at 134.62 81.28 180)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify right)
++		)
++		(uuid "cd7b99b0-bfe8-46e0-94c3-7fb48af03d72")
++	)
++	(symbol
++		(lib_id "Device:Lamp")
++		(at 153.67 91.44 0)
++		(unit 1)
++		(body_style 1)
++		(exclude_from_sim no)
++		(in_bom yes)
++		(on_board yes)
++		(in_pos_files yes)
++		(dnp no)
++		(fields_autoplaced yes)
++		(uuid "39642d71-2ba6-4d41-913f-4525ac6b160b")
++		(property "Reference" "LA1"
++			(at 157.48 90.1699 0)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify left)
++			)
++		)
++		(property "Value" "Lamp"
++			(at 157.48 92.7099 0)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify left)
++			)
++		)
++		(property "Footprint" "LED_SMD:LED_0603_1608Metric"
++			(at 153.67 88.9 90)
++			(hide yes)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++			)
++		)
++		(property "Datasheet" ""
++			(at 153.67 88.9 90)
++			(hide yes)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++			)
++		)
++		(property "Description" "Lamp"
++			(at 153.67 91.44 0)
++			(hide yes)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++			)
++		)
++		(pin "1"
++			(uuid "12a6c247-7ee8-4b7f-9b5c-d6543634b0f4")
++		)
++		(pin "2"
++			(uuid "76b4ca75-f9fc-44f3-a0ca-68028c966ba8")
++		)
++		(instances
++			(project "issue25406"
++				(path "/adf4b965-5454-4480-b5c9-ee99f52f127d/0e34aabb-c47a-44ab-a9b0-2a2f72bfdf28"
++					(reference "LA1")
++					(unit 1)
++				)
++			)
++		)
++	)
++)
+diff --git a/qa/data/eeschema/issue25406/only_ac_1.kicad_sch b/qa/data/eeschema/issue25406/only_ac_1.kicad_sch
+new file mode 100644
+index 000000000..da6bd6146
+--- /dev/null
++++ b/qa/data/eeschema/issue25406/only_ac_1.kicad_sch
+@@ -0,0 +1,386 @@
++(kicad_sch
++	(version 20260306)
++	(generator "eeschema")
++	(generator_version "10.0")
++	(uuid "1abc5b4a-1568-4b2b-ad8b-194ffea9f1ea")
++	(paper "A4")
++	(lib_symbols
++		(symbol "Device:Lamp_Neon"
++			(pin_names
++				(offset 0.0254)
++				(hide yes)
++			)
++			(exclude_from_sim no)
++			(in_bom yes)
++			(on_board yes)
++			(in_pos_files yes)
++			(duplicate_pin_numbers_are_jumpers no)
++			(property "Reference" "NE"
++				(at 0.635 3.81 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++					(justify left)
++				)
++			)
++			(property "Value" "Lamp_Neon"
++				(at 0.635 -3.81 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++					(justify left)
++				)
++			)
++			(property "Footprint" ""
++				(at 0 2.54 90)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "Datasheet" ""
++				(at 0 2.54 90)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "Description" "Neon lamp"
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "ki_keywords" "neon lamp"
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(symbol "Lamp_Neon_0_1"
++				(rectangle
++					(start -1.524 0.762)
++					(end 1.524 0.508)
++					(stroke
++						(width 0)
++						(type default)
++					)
++					(fill
++						(type outline)
++					)
++				)
++				(rectangle
++					(start -1.524 -0.508)
++					(end 1.524 -0.762)
++					(stroke
++						(width 0)
++						(type default)
++					)
++					(fill
++						(type outline)
++					)
++				)
++				(polyline
++					(pts
++						(xy 0 0.762) (xy 0 2.54)
++					)
++					(stroke
++						(width 0)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(circle
++					(center 0 0)
++					(radius 2.54)
++					(stroke
++						(width 0)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy 0 -2.54) (xy 0 -0.762)
++					)
++					(stroke
++						(width 0)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(circle
++					(center 1.016 -1.27)
++					(radius 0.254)
++					(stroke
++						(width 0)
++						(type default)
++					)
++					(fill
++						(type outline)
++					)
++				)
++			)
++			(symbol "Lamp_Neon_1_1"
++				(pin passive line
++					(at 0 -5.08 90)
++					(length 2.54)
++					(name ""
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++					(number "1"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++				)
++				(pin passive line
++					(at 0 5.08 270)
++					(length 2.54)
++					(name ""
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++					(number "2"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++				)
++			)
++			(embedded_fonts no)
++		)
++	)
++	(bus_entry
++		(at 138.43 97.79)
++		(size -2.54 -2.54)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "96536a37-4bb5-4dc8-964b-59cd32d13b7c")
++	)
++	(bus_entry
++		(at 138.43 85.09)
++		(size -2.54 -2.54)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "def34c36-37d9-4eac-98a6-1f3364450bde")
++	)
++	(bus
++		(pts
++			(xy 135.89 81.28) (xy 134.62 81.28)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "190856ea-93c6-496d-a329-0b856e48f282")
++	)
++	(wire
++		(pts
++			(xy 138.43 85.09) (xy 153.67 85.09)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "20570a3b-15a3-4672-af21-9da907c187e2")
++	)
++	(wire
++		(pts
++			(xy 153.67 97.79) (xy 153.67 96.52)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "86530061-1d93-47db-bfad-4910c4aff105")
++	)
++	(bus
++		(pts
++			(xy 135.89 81.28) (xy 135.89 95.25)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "cb7b732d-9f72-4a05-85cc-6f30c33d9e22")
++	)
++	(wire
++		(pts
++			(xy 153.67 85.09) (xy 153.67 86.36)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "d25f0eaf-1c5c-45f9-bba8-eb529cd8f832")
++	)
++	(wire
++		(pts
++			(xy 138.43 97.79) (xy 153.67 97.79)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "f3eb834a-86d4-4b63-8c69-5310e7ca8dc5")
++	)
++	(label "INPUT.LIVE"
++		(at 138.43 85.09 0)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify left bottom)
++		)
++		(uuid "90b59e0d-2b81-41bf-9fae-a8d9240f7f1c")
++	)
++	(label "INPUT.NEUTRAL"
++		(at 138.43 97.79 0)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify left bottom)
++		)
++		(uuid "f1d8393c-a737-4fdf-8004-d907a1451d19")
++	)
++	(hierarchical_label "INPUT{MAINS}"
++		(shape input)
++		(at 134.62 81.28 180)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify right)
++		)
++		(uuid "4384ae22-90d3-4ea5-9847-55e57fcb2bf2")
++	)
++	(symbol
++		(lib_id "Device:Lamp_Neon")
++		(at 153.67 91.44 0)
++		(unit 1)
++		(body_style 1)
++		(exclude_from_sim no)
++		(in_bom yes)
++		(on_board yes)
++		(in_pos_files yes)
++		(dnp no)
++		(fields_autoplaced yes)
++		(uuid "5d784d72-7eea-439d-bc70-851dac502c32")
++		(property "Reference" "NE1"
++			(at 157.48 90.1699 0)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify left)
++			)
++		)
++		(property "Value" "Lamp_Neon"
++			(at 157.48 92.7099 0)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify left)
++			)
++		)
++		(property "Footprint" "LED_THT:LED_D3.0mm_Clear"
++			(at 153.67 88.9 90)
++			(hide yes)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++			)
++		)
++		(property "Datasheet" ""
++			(at 153.67 88.9 90)
++			(hide yes)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++			)
++		)
++		(property "Description" "Neon lamp"
++			(at 153.67 91.44 0)
++			(hide yes)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++			)
++		)
++		(pin "2"
++			(uuid "8dbeec4e-6ed9-4a14-911e-324e48c5ac36")
++		)
++		(pin "1"
++			(uuid "e1d51a5c-b706-422c-b121-28b7bb9f7128")
++		)
++		(instances
++			(project "issue25406"
++				(path "/adf4b965-5454-4480-b5c9-ee99f52f127d/397d8819-d583-449a-ade9-73f6574a1b5b"
++					(reference "NE1")
++					(unit 1)
++				)
++			)
++		)
++	)
++)
+diff --git a/qa/data/eeschema/issue25406/output.kicad_sch b/qa/data/eeschema/issue25406/output.kicad_sch
+new file mode 100644
+index 000000000..05d302d79
+--- /dev/null
++++ b/qa/data/eeschema/issue25406/output.kicad_sch
+@@ -0,0 +1,457 @@
++(kicad_sch
++	(version 20260306)
++	(generator "eeschema")
++	(generator_version "10.0")
++	(uuid "10c81ef6-9bcb-4e5f-902e-01412ce134f8")
++	(paper "A4")
++	(lib_symbols
++		(symbol "Connector:Conn_01x03_Socket"
++			(pin_names
++				(offset 1.016)
++				(hide yes)
++			)
++			(exclude_from_sim no)
++			(in_bom yes)
++			(on_board yes)
++			(in_pos_files yes)
++			(duplicate_pin_numbers_are_jumpers no)
++			(property "Reference" "J"
++				(at 0 5.08 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "Value" "Conn_01x03_Socket"
++				(at 0 -5.08 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "Footprint" ""
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "Datasheet" ""
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "Description" "Generic connector, single row, 01x03, script generated"
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "ki_locked" ""
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "ki_keywords" "connector"
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(property "ki_fp_filters" "Connector*:*_1x??_*"
++				(at 0 0 0)
++				(show_name no)
++				(do_not_autoplace no)
++				(hide yes)
++				(effects
++					(font
++						(size 1.27 1.27)
++					)
++				)
++			)
++			(symbol "Conn_01x03_Socket_1_1"
++				(polyline
++					(pts
++						(xy -1.27 2.54) (xy -0.508 2.54)
++					)
++					(stroke
++						(width 0.1524)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy -1.27 0) (xy -0.508 0)
++					)
++					(stroke
++						(width 0.1524)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(polyline
++					(pts
++						(xy -1.27 -2.54) (xy -0.508 -2.54)
++					)
++					(stroke
++						(width 0.1524)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(arc
++					(start 0 2.032)
++					(mid -0.5058 2.54)
++					(end 0 3.048)
++					(stroke
++						(width 0.1524)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(arc
++					(start 0 -0.508)
++					(mid -0.5058 0)
++					(end 0 0.508)
++					(stroke
++						(width 0.1524)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(arc
++					(start 0 -3.048)
++					(mid -0.5058 -2.54)
++					(end 0 -2.032)
++					(stroke
++						(width 0.1524)
++						(type default)
++					)
++					(fill
++						(type none)
++					)
++				)
++				(pin passive line
++					(at -5.08 2.54 0)
++					(length 3.81)
++					(name "Pin_1"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++					(number "1"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++				)
++				(pin passive line
++					(at -5.08 0 0)
++					(length 3.81)
++					(name "Pin_2"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++					(number "2"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++				)
++				(pin passive line
++					(at -5.08 -2.54 0)
++					(length 3.81)
++					(name "Pin_3"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++					(number "3"
++						(effects
++							(font
++								(size 1.27 1.27)
++							)
++						)
++					)
++				)
++			)
++			(embedded_fonts no)
++		)
++	)
++	(bus_entry
++		(at 133.35 106.68)
++		(size -2.54 -2.54)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "0206ad40-e23e-4008-8223-69d1c7e5b10b")
++	)
++	(bus_entry
++		(at 130.81 106.68)
++		(size 2.54 2.54)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "1d39b717-9a4a-4e55-87b3-96a0f682f3ac")
++	)
++	(bus_entry
++		(at 133.35 111.76)
++		(size -2.54 -2.54)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "ef2ff650-2edf-4a05-a0db-c306f842348d")
++	)
++	(wire
++		(pts
++			(xy 133.35 111.76) (xy 157.48 111.76)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "0c4ea4e5-2042-4ea7-8ba4-1e49265cd06b")
++	)
++	(wire
++		(pts
++			(xy 133.35 109.22) (xy 157.48 109.22)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "4fe18230-5350-4a9d-b719-a6a8ad40bb9d")
++	)
++	(wire
++		(pts
++			(xy 133.35 106.68) (xy 157.48 106.68)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "aa553464-1ac9-49c2-bf79-cf552711ca23")
++	)
++	(bus
++		(pts
++			(xy 130.81 102.87) (xy 129.54 102.87)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "c89d03e2-0ca4-4119-bb4e-f2a9a3583b55")
++	)
++	(bus
++		(pts
++			(xy 130.81 102.87) (xy 130.81 109.22)
++		)
++		(stroke
++			(width 0)
++			(type default)
++		)
++		(uuid "c9a4c3e9-2d9b-4388-a3a2-4be4ef862340")
++	)
++	(label "OUT{MAINS}"
++		(at 25.4789 2.0957 180)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify right bottom)
++		)
++		(uuid "778a6168-a129-4f6d-8672-646184ebb9a9")
++	)
++	(label "INPUT.NEUTRAL"
++		(at 133.35 111.76 0)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify left bottom)
++		)
++		(uuid "81a5769c-6826-4300-bf56-c098ea14a564")
++	)
++	(label "OUT{MAINS}"
++		(at 28.0189 4.6357 180)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify right bottom)
++		)
++		(uuid "8c3058a3-b281-40a1-9627-401a07cad7cb")
++	)
++	(label "INPUT.LIVE"
++		(at 133.35 106.68 0)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify left bottom)
++		)
++		(uuid "9a6c0553-85e7-49e0-a9c6-ee667fba78ba")
++	)
++	(label "INPUT.EARTH"
++		(at 133.35 109.22 0)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify left bottom)
++		)
++		(uuid "a5ee745a-c970-4a05-bc4b-f6e6b6a2d23b")
++	)
++	(hierarchical_label "INPUT{MAINS}"
++		(shape input)
++		(at 129.54 102.87 180)
++		(effects
++			(font
++				(size 1.27 1.27)
++			)
++			(justify right)
++		)
++		(uuid "96a383f8-ad4c-4b9a-893d-28fa434fde1b")
++	)
++	(symbol
++		(lib_id "Connector:Conn_01x03_Socket")
++		(at 162.56 109.22 0)
++		(unit 1)
++		(body_style 1)
++		(exclude_from_sim no)
++		(in_bom yes)
++		(on_board yes)
++		(in_pos_files yes)
++		(dnp no)
++		(fields_autoplaced yes)
++		(uuid "334b39ba-8d2f-48df-ad1c-08a0d7bb02e5")
++		(property "Reference" "J2"
++			(at 163.83 107.9499 0)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify left)
++			)
++		)
++		(property "Value" "Conn_01x03_Socket"
++			(at 163.83 110.4899 0)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++				(justify left)
++			)
++		)
++		(property "Footprint" "Connector_TE-Connectivity:TE_826576-3_1x03_P3.96mm_Vertical"
++			(at 162.56 109.22 0)
++			(hide yes)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++			)
++		)
++		(property "Datasheet" ""
++			(at 162.56 109.22 0)
++			(hide yes)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++			)
++		)
++		(property "Description" "Generic connector, single row, 01x03, script generated"
++			(at 162.56 109.22 0)
++			(hide yes)
++			(show_name no)
++			(do_not_autoplace no)
++			(effects
++				(font
++					(size 1.27 1.27)
++				)
++			)
++		)
++		(pin "2"
++			(uuid "d9b081db-f93f-4ba3-9fba-038f87c305f1")
++		)
++		(pin "1"
++			(uuid "36d16baf-c3c7-4f22-9e6b-00a76209a32c")
++		)
++		(pin "3"
++			(uuid "b5f101d4-9af6-4d0f-ab4a-0d852b9b71a4")
++		)
++		(instances
++			(project "issue25406"
++				(path "/adf4b965-5454-4480-b5c9-ee99f52f127d/efcd79fb-81f5-41f5-b793-2a88cf3567d5"
++					(reference "J2")
++					(unit 1)
++				)
++			)
++		)
++	)
++)
+diff --git a/qa/tests/eeschema/CMakeLists.txt b/qa/tests/eeschema/CMakeLists.txt
+index 9199f76b6..922ca1c6a 100644
+--- a/qa/tests/eeschema/CMakeLists.txt
++++ b/qa/tests/eeschema/CMakeLists.txt
+@@ -128,6 +128,7 @@ set( QA_EESCHEMA_SRCS
+     test_issue24663_sheet_dnp_fields.cpp
+     test_issue25112_shared_sheet_field_scope.cpp
+     test_issue25280_pin_sync_units.cpp
++    test_issue25406_bus_hier_earth.cpp
+     test_issue24360_root_sheetname.cpp
+     test_issue24217_cli_variant_export.cpp
+     test_unique_sheet_name.cpp
+diff --git a/qa/tests/eeschema/test_issue25406_bus_hier_earth.cpp b/qa/tests/eeschema/test_issue25406_bus_hier_earth.cpp
+new file mode 100644
+index 000000000..4981cae35
+--- /dev/null
++++ b/qa/tests/eeschema/test_issue25406_bus_hier_earth.cpp
+@@ -0,0 +1,123 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright The KiCad Developers, see AUTHORS.TXT for contributors.
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License
++ * as published by the Free Software Foundation; either version 3
++ * of the License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++
++/**
++ * @file test_issue25406_bus_hier_earth.cpp
++ *
++ * Test for issue #25406: nets are not resolved through buses and hierarchical sheets.
++ *
++ * The mains earth leaves the input connector on a bus and passes untouched through the meter and
++ * isolator sheets to the output connector.  Both pass-through sheets short their incoming bus
++ * member to their outgoing one, and only the last such short used to survive.
++ */
++
++#include <boost/test/unit_test.hpp>
++#include <eeschema_test_utils.h>
++
++#include <sch_io/kicad_sexpr/sch_io_kicad_sexpr.h>
++#include <connection_graph.h>
++#include <schematic.h>
++#include <sch_screen.h>
++#include <sch_sheet.h>
++#include <sch_sheet_path.h>
++#include <sch_symbol.h>
++#include <sch_pin.h>
++#include <settings/settings_manager.h>
++#include <qa_utils/wx_utils/unit_test_utils.h>
++#include <locale_io.h>
++#include <wildcards_and_files_ext.h>
++
++#include <wx/filename.h>
++
++
++struct ISSUE25406_FIXTURE
++{
++    ISSUE25406_FIXTURE()
++    {
++        wxFileName projectPath( KI_TEST::GetEeschemaTestDataDir() );
++        projectPath.AppendDir( "issue25406" );
++        projectPath.SetName( "issue25406" );
++        projectPath.SetExt( FILEEXT::ProjectFileExtension );
++
++        m_settingsManager.LoadProject( projectPath.GetFullPath().ToStdString() );
++        m_schematic = std::make_unique<SCHEMATIC>( nullptr );
++        m_schematic->SetProject( &m_settingsManager.Prj() );
++
++        wxFileName rootFile( projectPath );
++        rootFile.SetExt( FILEEXT::KiCadSchematicFileExtension );
++
++        SCH_IO_KICAD_SEXPR io;
++        SCH_SHEET*         root = io.LoadSchematicFile( rootFile.GetFullPath(), m_schematic.get() );
++
++        BOOST_REQUIRE( root );
++
++        m_schematic->SetTopLevelSheets( { root } );
++
++        SCH_SHEET_LIST sheets = m_schematic->BuildSheetListSortedByPageNumbers();
++
++        sheets.UpdateSymbolInstanceData( m_schematic->RootScreen()->GetSymbolInstances() );
++        sheets.UpdateSheetInstanceData( m_schematic->RootScreen()->GetSheetInstances() );
++        sheets.AnnotatePowerSymbols();
++
++        for( SCH_SHEET_PATH& sheet : sheets )
++            sheet.UpdateAllScreenReferences();
++
++        m_schematic->ConnectionGraph()->Recalculate( sheets, true );
++    }
++
++    ~ISSUE25406_FIXTURE() { m_schematic.reset(); }
++
++    SETTINGS_MANAGER           m_settingsManager;
++    std::unique_ptr<SCHEMATIC> m_schematic;
++};
++
++
++BOOST_FIXTURE_TEST_CASE( Issue25406EarthThroughPassThroughSheets, ISSUE25406_FIXTURE )
++{
++    LOCALE_IO dummy;
++
++    std::map<wxString, int> pinNetCodes;
++
++    for( const auto& [key, subgraphs] : m_schematic->ConnectionGraph()->GetNetMap() )
++    {
++        for( CONNECTION_SUBGRAPH* subgraph : subgraphs )
++        {
++            for( SCH_ITEM* item : subgraph->GetItems() )
++            {
++                if( item->Type() != SCH_PIN_T )
++                    continue;
++
++                SCH_PIN*    pin    = static_cast<SCH_PIN*>( item );
++                SCH_SYMBOL* symbol = dynamic_cast<SCH_SYMBOL*>( pin->GetParentSymbol() );
++
++                if( symbol )
++                {
++                    wxString ref = symbol->GetRef( &subgraph->GetSheet() ) + "." + pin->GetNumber();
++                    pinNetCodes[ref] = key.Netcode;
++                }
++            }
++        }
++    }
++
++    BOOST_REQUIRE_MESSAGE( pinNetCodes.count( "J1.2" ), "Input connector earth pin should be found" );
++    BOOST_REQUIRE_MESSAGE( pinNetCodes.count( "J2.2" ), "Output connector earth pin should be found" );
++
++    BOOST_CHECK_MESSAGE( pinNetCodes["J1.2"] == pinNetCodes["J2.2"],
++                         "Input and output earth should be on the same net" );
++}
+-- 
+2.43.0
+

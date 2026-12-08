@@ -1,0 +1,139 @@
+From 191adb4afd72de62f753314855fe38e741888f27 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 9 Dec 2026 07:16:58 +0900
+Subject: [PATCH] Rename only template-owned folders when creating a project
+ from a template
+
+PROJECT_TEMPLATE::CreateProject() and GetDestinationFiles() replaced the
+template base path with the destination and then replaced
+"/<template name>/" and "/<template name>-" in the whole resulting path.
+When a folder of the destination path had the template's name (creating
+"test" under /tmp/probe/projects/ from the template "probe"), that folder
+was renamed too and the template files were copied to /tmp/test/projects/
+test instead.
+
+Do the renaming on the part of the path below the template base path only
+and prepend the destination path afterwards.
+
+Fixes https://gitlab.com/kicad/code/kicad/-/issues/25250
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ kicad/project_template.cpp                | 35 ++++++++++++++-----
+ qa/tests/common/test_project_template.cpp | 42 +++++++++++++++++++++++
+ 2 files changed, 69 insertions(+), 8 deletions(-)
+
+diff --git a/kicad/project_template.cpp b/kicad/project_template.cpp
+index 5ebb44c1b..4fff96902 100644
+--- a/kicad/project_template.cpp
++++ b/kicad/project_template.cpp
+@@ -40,6 +40,29 @@
+ #define SEP wxFileName::GetPathSeparator()
+ 
+ 
++/**
++ * Map a template folder to its folder in the new project.  Only the part below the template's
++ * base path is renamed; the destination path the user chose is kept as it is, even when one of
++ * its folders has the template's name.
++ */
++static wxString makeDestPath( const wxString& aSrcPath, const wxString& aBasePath,
++                              const wxFileName& aNewProjectPath, const wxString& aBasename )
++{
++    wxString relPath;
++
++    if( !aSrcPath.StartsWith( aBasePath, &relPath ) )
++        return aSrcPath;
++
++    // Keep a leading separator so that a template-owned folder directly below the base path
++    // is renamed as well
++    relPath = SEP + relPath;
++    relPath.Replace( SEP + aBasename + SEP, SEP + aNewProjectPath.GetName() + SEP );
++    relPath.Replace( SEP + aBasename + wxS( "-" ), SEP + aNewProjectPath.GetName() + wxS( "-" ) );
++
++    return aNewProjectPath.GetPathWithSep() + relPath.Mid( 1 );
++}
++
++
+ PROJECT_TEMPLATE::PROJECT_TEMPLATE( const wxString& aPath )
+ {
+     m_basePath = wxFileName::DirName( aPath );
+@@ -257,10 +280,8 @@ size_t PROJECT_TEMPLATE::GetDestinationFiles( const wxFileName& aNewProjectPath,
+ 
+         // Replace the template path with the project path, also renaming any subdirectories
+         // that contain the template basename.
+-        wxString path = destFile.GetPathWithSep();
+-        path.Replace( m_basePath.GetPathWithSep(), aNewProjectPath.GetPathWithSep() );
+-        path.Replace( SEP + basename + SEP, SEP + aNewProjectPath.GetName() + SEP );
+-        path.Replace( SEP + basename + wxS( "-" ), SEP + aNewProjectPath.GetName() + wxS( "-" ) );
++        wxString path = makeDestPath( destFile.GetPathWithSep(), m_basePath.GetPathWithSep(),
++                                      aNewProjectPath, basename );
+         destFile.SetPath( path );
+ 
+         aDestFiles.push_back( destFile );
+@@ -330,10 +351,8 @@ bool PROJECT_TEMPLATE::CreateProject( wxFileName& aNewProjectPath, wxString* aEr
+ 
+         // Replace the template path with the project path for the new project creation,
+         // also renaming any subdirectories that contain the template basename.
+-        wxString destpath = destFile.GetPathWithSep();
+-        destpath.Replace( m_basePath.GetPathWithSep(), aNewProjectPath.GetPathWithSep() );
+-        destpath.Replace( SEP + basename + SEP, SEP + aNewProjectPath.GetName() + SEP );
+-        destpath.Replace( SEP + basename + wxS( "-" ), SEP + aNewProjectPath.GetName() + wxS( "-" ) );
++        wxString destpath = makeDestPath( destFile.GetPathWithSep(), m_basePath.GetPathWithSep(),
++                                          aNewProjectPath, basename );
+ 
+         // Check to see if the path already exists, if not attempt to create it here.
+         if( !wxFileName::DirExists( destpath ) )
+diff --git a/qa/tests/common/test_project_template.cpp b/qa/tests/common/test_project_template.cpp
+index 3fe6be0b8..bd3d7989b 100644
+--- a/qa/tests/common/test_project_template.cpp
++++ b/qa/tests/common/test_project_template.cpp
+@@ -330,4 +330,46 @@ BOOST_AUTO_TEST_CASE( EnsureDefaultTemplateIsIdempotent )
+ }
+ 
+ 
++/**
++ * A folder of the destination path that has the template's name must be kept
++ * (https://gitlab.com/kicad/code/kicad/-/issues/25250).
++ */
++BOOST_AUTO_TEST_CASE( DestinationParentWithTemplateNameKept )
++{
++    CreateTemplateStructure( "probe", { "probe-lib" },
++                             { "probe.kicad_pro", "PROBE.txt", "probe-lib/part.kicad_sym" } );
++
++    fs::path templatePath = m_tempDir / "probe";
++    fs::path destPath = m_tempDir / "work" / "probe" / "projects" / "test";
++    fs::create_directories( destPath );
++
++    PROJECT_TEMPLATE tmpl( wxString::FromUTF8( templatePath.string() ) );
++
++    wxFileName newProjectPath;
++    newProjectPath.SetPath( wxString::FromUTF8( destPath.string() ) );
++    newProjectPath.SetName( wxS( "test" ) );
++    newProjectPath.SetExt( wxS( "kicad_pro" ) );
++
++    std::vector<wxFileName> destFiles;
++    tmpl.GetDestinationFiles( newProjectPath, destFiles );
++
++    for( const wxFileName& destFile : destFiles )
++    {
++        BOOST_CHECK_MESSAGE( destFile.GetFullPath().StartsWith( newProjectPath.GetPathWithSep() ),
++                             "Destination outside the new project folder: "
++                                     + destFile.GetFullPath().ToStdString() );
++    }
++
++    wxString errorMsg;
++    bool     result = tmpl.CreateProject( newProjectPath, &errorMsg );
++
++    BOOST_CHECK_MESSAGE( result, "CreateProject should succeed: " + errorMsg.ToStdString() );
++
++    BOOST_CHECK( fs::exists( destPath / "test.kicad_pro" ) );
++    BOOST_CHECK( fs::exists( destPath / "PROBE.txt" ) );
++    BOOST_CHECK( fs::exists( destPath / "test-lib" / "part.kicad_sym" ) );
++    BOOST_CHECK( !fs::exists( m_tempDir / "work" / "test" ) );
++}
++
++
+ BOOST_AUTO_TEST_SUITE_END()
+-- 
+2.43.0
+

@@ -1,0 +1,45 @@
+From a7f9410b754a0a508c94c87d1981ff68a5d4e0dc Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 9 Dec 2026 07:16:59 +0900
+Subject: [PATCH] Don't overwrite a settings file that fails to parse
+
+When a JSON settings file with the current extension cannot be parsed
+(for example a jobset with a trailing comma after a hand edit or a git
+merge), JSON_SETTINGS::LoadFromFile() tries to read it as a legacy
+wxFileConfig file.  The migration lambda marks the file as migrated even
+when MigrateFromLegacy() fails, so for classes that keep the default
+m_deleteLegacyAfterMigration (JOBSET among them) the file is then removed
+and rewritten with the default contents.  Opening such a jobset in the
+project manager or running it with kicad-cli silently replaced it with an
+empty jobset.
+
+Only treat the parse-error path as a legacy migration when the migration
+actually succeeded; otherwise leave the file on disk as it is.
+
+Fixes https://gitlab.com/kicad/code/kicad/-/issues/23141
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ common/settings/json_settings.cpp | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/common/settings/json_settings.cpp b/common/settings/json_settings.cpp
+index b05419d2e..335bdf7a5 100644
+--- a/common/settings/json_settings.cpp
++++ b/common/settings/json_settings.cpp
+@@ -344,6 +344,12 @@ bool JSON_SETTINGS::LoadFromFile( const wxString& aDirectory )
+             wxLogTrace( traceSettings, wxT( "Attempting migration in case file is in legacy "
+                                             "format" ) );
+             migrateFromLegacy( path );
++
++            // A file with the current extension that fails to parse is far more likely a damaged
++            // file in the current format than a legacy one.  Unless the legacy migration really
++            // succeeded, leave it on disk as it is rather than replacing it with the defaults.
++            if( !success )
++                legacy_migrated = false;
+         }
+     }
+ 
+-- 
+2.43.0
+

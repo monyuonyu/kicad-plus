@@ -1,0 +1,154 @@
+From c4294179fec2e8f296c3e0b235c291c3e2c41e04 Mon Sep 17 00:00:00 2001
+From: Huang Rui <vowstar@gmail.com>
+Date: Wed, 9 Dec 2026 03:09:49 +0900
+Subject: [PATCH] pcbnew: fix backdrill span layer checks
+
+Use the copper stack order when checking STEP backdrill spans.
+Comparing inner layer IDs with the layer count put deep inner layers
+after B.Cu.
+
+Assisted-by: Antigravity (Gemini 4 Neon)
+Signed-off-by: Huang Rui <vowstar@gmail.com>
+
+(kicad-plus: commit 2 of 7 of upstream MR !2774, applied by hand to
+10.0.6 because the context differs; the rest of the MR, 64 copper
+layers, is not taken.)
+---
+ pcbnew/exporters/step/exporter_step.cpp       | 38 ++-----------------
+ pcbnew/exporters/step/exporter_step.h         |  6 ++-
+ .../drc/test_drc_backdrill_postmachining.cpp  | 18 +++++++++
+ 3 files changed, 26 insertions(+), 36 deletions(-)
+
+diff --git a/pcbnew/exporters/step/exporter_step.cpp b/pcbnew/exporters/step/exporter_step.cpp
+index a42605603..f4a7f19a1 100644
+--- a/pcbnew/exporters/step/exporter_step.cpp
++++ b/pcbnew/exporters/step/exporter_step.cpp
+@@ -29,6 +29,7 @@
+ #include <board_design_settings.h>
+ #include <convert_basic_shapes_to_polygon.h>
+ #include <footprint.h>
++#include <layer_range.h>
+ #include <pcb_textbox.h>
+ #include <pcb_table.h>
+ #include <pcb_tablecell.h>
+@@ -160,43 +161,12 @@ EXPORTER_STEP::~EXPORTER_STEP()
+ }
+ 
+ 
+-bool EXPORTER_STEP::isLayerInBackdrillSpan( PCB_LAYER_ID aLayer, PCB_LAYER_ID aStartLayer,
+-                                            PCB_LAYER_ID aEndLayer ) const
++bool EXPORTER_STEP::isLayerInBackdrillSpan( PCB_LAYER_ID aLayer, PCB_LAYER_ID aStartLayer, PCB_LAYER_ID aEndLayer )
+ {
+-    if( !IsCopperLayer( aLayer ) )
++    if( !IsCopperLayer( aLayer ) || !IsCopperLayer( aStartLayer ) || !IsCopperLayer( aEndLayer ) )
+         return false;
+ 
+-    // Quick check for exact match
+-    if( aLayer == aStartLayer || aLayer == aEndLayer )
+-        return true;
+-
+-    // Convert layers to a sortable index for comparison
+-    // F_Cu = -1, In1_Cu through In30_Cu = 0-29, B_Cu = MAX_CU_LAYERS (32)
+-    auto layerToIndex = []( PCB_LAYER_ID layer ) -> int
+-    {
+-        if( layer == F_Cu )
+-            return -1;
+-
+-        if( layer == B_Cu )
+-            return MAX_CU_LAYERS;
+-
+-        if( IsInnerCopperLayer( layer ) )
+-            return layer - In1_Cu;
+-
+-        return -2; // Invalid copper layer
+-    };
+-
+-    int startIdx = layerToIndex( aStartLayer );
+-    int endIdx = layerToIndex( aEndLayer );
+-    int layerIdx = layerToIndex( aLayer );
+-
+-    if( layerIdx == -2 )
+-        return false;
+-
+-    int minIdx = std::min( startIdx, endIdx );
+-    int maxIdx = std::max( startIdx, endIdx );
+-
+-    return ( layerIdx >= minIdx && layerIdx <= maxIdx );
++    return LAYER_RANGE::Contains( aStartLayer, aEndLayer, aLayer );
+ }
+ 
+ 
+diff --git a/pcbnew/exporters/step/exporter_step.h b/pcbnew/exporters/step/exporter_step.h
+index 14641a97b..1b0736b1c 100644
+--- a/pcbnew/exporters/step/exporter_step.h
++++ b/pcbnew/exporters/step/exporter_step.h
+@@ -41,10 +41,13 @@ class FOOTPRINT;
+ class PCB_TRACK;
+ class FILENAME_RESOLVER;
+ class STEP_PCB_MODEL;
++struct STEP_BACKDRILL_TEST_FIXTURE;
+ 
+ 
+ class EXPORTER_STEP
+ {
++    friend struct STEP_BACKDRILL_TEST_FIXTURE;
++
+ public:
+     EXPORTER_STEP( BOARD* aBoard, const EXPORTER_STEP_PARAMS& aParams, REPORTER* aReporter );
+     ~EXPORTER_STEP();
+@@ -68,8 +71,7 @@ private:
+      * @param aEndLayer The backdrill end layer
+      * @return true if the layer is within the span (inclusive)
+      */
+-    bool isLayerInBackdrillSpan( PCB_LAYER_ID aLayer, PCB_LAYER_ID aStartLayer,
+-                                 PCB_LAYER_ID aEndLayer ) const;
++    static bool isLayerInBackdrillSpan( PCB_LAYER_ID aLayer, PCB_LAYER_ID aStartLayer, PCB_LAYER_ID aEndLayer );
+ 
+     bool netFilterMatches( const wxString& netname ) const;
+ 
+diff --git a/qa/tests/pcbnew/drc/test_drc_backdrill_postmachining.cpp b/qa/tests/pcbnew/drc/test_drc_backdrill_postmachining.cpp
+index 9520df843..e22377090 100644
+--- a/qa/tests/pcbnew/drc/test_drc_backdrill_postmachining.cpp
++++ b/qa/tests/pcbnew/drc/test_drc_backdrill_postmachining.cpp
+@@ -35,6 +35,7 @@
+ #include <connectivity/connectivity_data.h>
+ #include <drc/drc_engine.h>
+ #include <drc/drc_item.h>
++#include <exporters/step/exporter_step.h>
+ #include <footprint.h>
+ #include <pad.h>
+ #include <pcb_track.h>
+@@ -44,6 +45,15 @@
+ #include <zone_filler.h>
+ 
+ 
++struct STEP_BACKDRILL_TEST_FIXTURE
++{
++    static bool isLayerInBackdrillSpan( PCB_LAYER_ID aLayer, PCB_LAYER_ID aStartLayer, PCB_LAYER_ID aEndLayer )
++    {
++        return EXPORTER_STEP::isLayerInBackdrillSpan( aLayer, aStartLayer, aEndLayer );
++    }
++};
++
++
+ struct BACKDRILL_TEST_FIXTURE
+ {
+     BACKDRILL_TEST_FIXTURE()
+@@ -274,6 +284,14 @@ struct BACKDRILL_TEST_FIXTURE
+ };
+ 
+ 
++BOOST_AUTO_TEST_CASE( StepExporterBackdrillSpanUsesCopperOrder )
++{
++    // A span from B_Cu up to In24_Cu covers In30_Cu but not In23_Cu
++    BOOST_CHECK( !STEP_BACKDRILL_TEST_FIXTURE::isLayerInBackdrillSpan( In23_Cu, B_Cu, In24_Cu ) );
++    BOOST_CHECK( STEP_BACKDRILL_TEST_FIXTURE::isLayerInBackdrillSpan( In30_Cu, B_Cu, In24_Cu ) );
++}
++
++
+ /**
+  * Test that IsBackdrilledOrPostMachined correctly identifies affected layers for vias
+  */
+-- 
+2.43.0
+

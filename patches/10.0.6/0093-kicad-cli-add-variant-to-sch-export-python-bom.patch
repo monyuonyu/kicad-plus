@@ -1,0 +1,105 @@
+From 4f848da144c67ceeed6b7f226dd9ca98548c8d0e Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 9 Dec 2026 07:16:57 +0900
+Subject: [PATCH] kicad-cli: add --variant to sch export python-bom
+
+The python BOM export had no way to choose a design variant, while the
+netlist and BOM exports have --variant.  Add the option and set the
+schematic's current variant in JobExportPythonBom() the same way
+JobExportNetlist() does (the first name is used; "all" keeps the base
+design).  The XML exporter resolves fields and attributes against the
+current variant since the backport of c903f9aba6 (issue 25119).
+
+The variant is not stored in jobset files, so their format is unchanged.
+
+Fixes https://gitlab.com/kicad/code/kicad/-/issues/25180
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ common/jobs/job_export_sch_pythonbom.cpp   |  3 ++-
+ common/jobs/job_export_sch_pythonbom.h     |  4 +++-
+ eeschema/eeschema_jobs_handler.cpp         | 10 ++++++++++
+ kicad/cli/command_sch_export_pythonbom.cpp |  2 ++
+ 4 files changed, 17 insertions(+), 2 deletions(-)
+
+diff --git a/common/jobs/job_export_sch_pythonbom.cpp b/common/jobs/job_export_sch_pythonbom.cpp
+index 38b66e1e0..946b8c2b3 100644
+--- a/common/jobs/job_export_sch_pythonbom.cpp
++++ b/common/jobs/job_export_sch_pythonbom.cpp
+@@ -25,7 +25,8 @@
+ 
+ JOB_EXPORT_SCH_PYTHONBOM::JOB_EXPORT_SCH_PYTHONBOM() :
+         JOB( "pythonbom", false ),
+-        m_filename()
++        m_filename(),
++        m_variantNames()
+ {
+ }
+ 
+diff --git a/common/jobs/job_export_sch_pythonbom.h b/common/jobs/job_export_sch_pythonbom.h
+index ad56b1d3d..99a6d031f 100644
+--- a/common/jobs/job_export_sch_pythonbom.h
++++ b/common/jobs/job_export_sch_pythonbom.h
+@@ -22,6 +22,7 @@
+ #define JOB_EXPORT_SCH_PYTHONBOM_H
+ 
+ #include <kicommon.h>
++#include <vector>
+ #include "job.h"
+ 
+ class KICOMMON_API JOB_EXPORT_SCH_PYTHONBOM : public JOB
+@@ -30,7 +31,8 @@ public:
+     JOB_EXPORT_SCH_PYTHONBOM();
+     wxString GetDefaultDescription() const override;
+ 
+-    wxString m_filename;
++    wxString              m_filename;
++    std::vector<wxString> m_variantNames;
+ };
+ 
+ #endif
+\ No newline at end of file
+diff --git a/eeschema/eeschema_jobs_handler.cpp b/eeschema/eeschema_jobs_handler.cpp
+index 22dee1e3f..4fe0ff0c8 100644
+--- a/eeschema/eeschema_jobs_handler.cpp
++++ b/eeschema/eeschema_jobs_handler.cpp
+@@ -907,6 +907,16 @@ int EESCHEMA_JOBS_HANDLER::JobExportPythonBom( JOB* aJob )
+     aJob->SetTitleBlock( sch->RootScreen()->GetTitleBlock() );
+     sch->Project().ApplyTextVars( aJob->GetVarOverrides() );
+ 
++    // Apply variant if specified
++    if( !aNetJob->m_variantNames.empty() )
++    {
++        // For the BOM export, we use the first variant name from the set
++        wxString variantName = *aNetJob->m_variantNames.begin();
++
++        if( variantName != wxS( "all" ) )
++            sch->SetCurrentVariant( variantName );
++    }
++
+     // Annotation warning check
+     SCH_REFERENCE_LIST referenceList;
+     sch->Hierarchy().GetSymbols( referenceList, SYMBOL_FILTER_ALL );
+diff --git a/kicad/cli/command_sch_export_pythonbom.cpp b/kicad/cli/command_sch_export_pythonbom.cpp
+index 1a7b7cca6..eac84305d 100644
+--- a/kicad/cli/command_sch_export_pythonbom.cpp
++++ b/kicad/cli/command_sch_export_pythonbom.cpp
+@@ -32,6 +32,7 @@ CLI::SCH_EXPORT_PYTHONBOM_COMMAND::SCH_EXPORT_PYTHONBOM_COMMAND() :
+         COMMAND( "python-bom" )
+ {
+     addCommonArgs( true, true, IO_TYPE::FILE, IO_TYPE::FILE );
++    addVariantsArg();
+ 
+     m_argParser.add_description( UTF8STDSTR( _( "Export the legacy BOM XML format used in the "
+                                                 "schematic editor with Python scripts" ) ) );
+@@ -45,6 +46,7 @@ int CLI::SCH_EXPORT_PYTHONBOM_COMMAND::doPerform( KIWAY& aKiway )
+ 
+     bomJob->m_filename = m_argInput;
+     bomJob->SetConfiguredOutputPath( m_argOutput );
++    bomJob->m_variantNames = m_argVariantNames;
+ 
+     if( !wxFile::Exists( bomJob->m_filename ) )
+     {
+-- 
+2.43.0
+

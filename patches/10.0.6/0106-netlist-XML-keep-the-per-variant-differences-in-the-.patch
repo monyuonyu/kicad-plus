@@ -1,0 +1,39 @@
+From c3a0894f35bbdb8efe929afc084d3f2a6f75f9e1 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 9 Dec 2026 08:01:43 +0900
+Subject: [PATCH] netlist XML: keep the per-variant differences in the BOM
+ netlist
+
+The previous backport (upstream c903f9aba6) writes the <variants>
+block of each component only into the board netlist. KiCad 10 writes it
+into every XML netlist, and BOM scripts may read it, so dropping it
+changes the XML netlist format of the 10.0 series. Keep it; the
+component's own fields and attributes still follow the current variant.
+
+With no variant selected, the XML and S-expression netlists are now the
+same as before the backport.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ eeschema/netlist_exporters/netlist_exporter_xml.cpp | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/eeschema/netlist_exporters/netlist_exporter_xml.cpp b/eeschema/netlist_exporters/netlist_exporter_xml.cpp
+index 6bf7d5f4a..6c9b2fac1 100644
+--- a/eeschema/netlist_exporters/netlist_exporter_xml.cpp
++++ b/eeschema/netlist_exporters/netlist_exporter_xml.cpp
+@@ -445,8 +445,9 @@ XNODE* NETLIST_EXPORTER_XML::makeSymbols( unsigned aCtl )
+             // because a sheet can have variant-specific attributes even if the symbol does not.
+             const std::set<wxString>& variantNames = m_schematic->GetVariantNames();
+ 
+-            // Differences against the base design, which only the board netlist still reports.
+-            if( ( aCtl & GNL_OPT_KICAD ) && !variantNames.empty() )
++            // Differences against the base design.  KiCad 10 writes them in every XML netlist and
++            // BOM scripts may read them, so keep them in the BOM netlist too.
++            if( !variantNames.empty() )
+             {
+                 const bool baseDnp = symbol->GetDNP( &sheet );
+                 const bool baseExcludedFromBOM = symbol->GetExcludedFromBOM( &sheet );
+-- 
+2.43.0
+

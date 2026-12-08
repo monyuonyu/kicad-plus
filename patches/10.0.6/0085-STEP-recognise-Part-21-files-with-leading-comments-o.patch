@@ -1,0 +1,170 @@
+From a26ac872080864aa7f082fe9ef3a0e4d4c02f2c8 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 9 Dec 2026 03:25:12 +0900
+Subject: [PATCH] STEP: recognise Part 21 files with leading comments of any
+ length
+
+Some manufacturers ship STEP models that begin with a multi-line /* ... */
+comment block and blank lines before the "ISO-10303-21;" header. Part 21
+allows comments there and OCCT reads such files, but the format sniffing
+did not find the header:
+
+- plugins/3d/oce/loadmodel.cpp read three 82-byte chunks and stopped as soon
+  as a chunk did not start with "/*", so only a file that starts with the
+  header was recognised.
+- pcbnew/exporters/step/step_pcb_model.cpp read three lines and accepted
+  only single-line comments, each starting with "/*".
+
+The 3D viewer then showed no model and the STEP export reported "Cannot identify
+actual file type" and left the model out.
+
+Before the existing checks, read the start of the file, skip white space and
+comment blocks, and accept the file as STEP when the next token is the
+Part 21 header.
+
+Fixes https://gitlab.com/kicad/code/kicad/-/issues/25610
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pcbnew/exporters/step/step_pcb_model.cpp | 52 ++++++++++++++++++++++++
+ plugins/3d/oce/loadmodel.cpp             | 47 +++++++++++++++++++++
+ 2 files changed, 99 insertions(+)
+
+diff --git a/pcbnew/exporters/step/step_pcb_model.cpp b/pcbnew/exporters/step/step_pcb_model.cpp
+index 327aa910a..26b6597bf 100644
+--- a/pcbnew/exporters/step/step_pcb_model.cpp
++++ b/pcbnew/exporters/step/step_pcb_model.cpp
+@@ -174,6 +174,41 @@ enum MODEL3D_FORMAT_TYPE
+ };
+ 
+ 
++/**
++ * A Part 21 (STEP) file may begin with comment blocks, over any number of lines, and blank lines
++ * before its "ISO-10303-21;" header; files from some manufacturers do.
++ *
++ * @return true if the first token of \a aHead after comments and white space is the header.
++ */
++static bool isPart21Header( const std::string& aHead )
++{
++    size_t pos = 0;
++
++    while( pos < aHead.size() )
++    {
++        if( isspace( static_cast<unsigned char>( aHead[pos] ) ) )
++        {
++            pos++;
++        }
++        else if( aHead.compare( pos, 2, "/*" ) == 0 )
++        {
++            pos = aHead.find( "*/", pos + 2 );
++
++            if( pos == std::string::npos )
++                return false;
++
++            pos += 2;
++        }
++        else
++        {
++            break;
++        }
++    }
++
++    return aHead.compare( pos, 13, "ISO-10303-21;" ) == 0;
++}
++
++
+ MODEL3D_FORMAT_TYPE fileType( const char* aFileName )
+ {
+     wxFileName lfile( wxString::FromUTF8Unchecked( aFileName ) );
+@@ -203,6 +238,23 @@ MODEL3D_FORMAT_TYPE fileType( const char* aFileName )
+     if( ifile.fail() )
+         return FMT_NONE;
+ 
++    {
++        // Look past leading comments of any length for the Part 21 header
++        std::string head( 65536, '\0' );
++
++        ifile.read( head.data(), head.size() );
++        head.resize( ifile.gcount() );
++
++        if( isPart21Header( head ) )
++        {
++            CLOSE_STREAM( ifile );
++            return FMT_STEP;
++        }
++
++        ifile.clear();
++        ifile.seekg( 0 );
++    }
++
+     char iline[82];
+     MODEL3D_FORMAT_TYPE format_type = FMT_NONE;
+ 
+diff --git a/plugins/3d/oce/loadmodel.cpp b/plugins/3d/oce/loadmodel.cpp
+index 97a854642..fe995d02a 100644
+--- a/plugins/3d/oce/loadmodel.cpp
++++ b/plugins/3d/oce/loadmodel.cpp
+@@ -282,6 +282,41 @@ enum FormatType
+ };
+ 
+ 
++/**
++ * A Part 21 (STEP) file may begin with comment blocks, over any number of lines, and blank lines
++ * before its "ISO-10303-21;" header; files from some manufacturers do.
++ *
++ * @return true if the first token of \a aHead after comments and white space is the header.
++ */
++static bool isPart21Header( const std::string& aHead )
++{
++    size_t pos = 0;
++
++    while( pos < aHead.size() )
++    {
++        if( isspace( static_cast<unsigned char>( aHead[pos] ) ) )
++        {
++            pos++;
++        }
++        else if( aHead.compare( pos, 2, "/*" ) == 0 )
++        {
++            pos = aHead.find( "*/", pos + 2 );
++
++            if( pos == std::string::npos )
++                return false;
++
++            pos += 2;
++        }
++        else
++        {
++            break;
++        }
++    }
++
++    return aHead.compare( pos, 13, "ISO-10303-21;" ) == 0;
++}
++
++
+ FormatType fileType( const char* aFileName )
+ {
+     wxFileName fname( wxString::FromUTF8Unchecked( aFileName ) );
+@@ -296,6 +331,18 @@ FormatType fileType( const char* aFileName )
+         return FMT_STPZ;
+     }
+ 
++    {
++        // Look past leading comments of any length for the Part 21 header
++        wxFFileInputStream headStream( fname.GetFullPath() );
++        std::string        head( 65536, '\0' );
++
++        headStream.Read( head.data(), head.size() );
++        head.resize( headStream.LastRead() );
++
++        if( isPart21Header( head ) )
++            return FMT_STEP;
++    }
++
+     char iline[82];
+ 
+     // The expected header should be the first line.
+-- 
+2.43.0
+

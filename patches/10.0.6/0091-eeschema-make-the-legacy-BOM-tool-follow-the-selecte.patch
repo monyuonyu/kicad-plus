@@ -1,0 +1,246 @@
+From 83125ec479aa018dd2df6abfc7b0c3dce766a2df Mon Sep 17 00:00:00 2001
+From: Damjan <damjan@kipro-pcb.com>
+Date: Wed, 9 Dec 2026 07:16:57 +0900
+Subject: [PATCH] eeschema: make the legacy BOM tool follow the selected design
+ variant
+
+The intermediate XML netlist that feeds the legacy Bill of Materials tool
+was always written from the base design. Selecting a variant in the
+schematic editor changed nothing in the generated BOM, and the --variant
+option of kicad-cli sch export netlist --format kicadxml was accepted
+and then ignored.
+
+The exporter now resolves symbol fields and attributes against the
+schematic's current variant when writing the flat netlist.
+
+Fixes https://gitlab.com/kicad/code/kicad/-/issues/25119
+
+(cherry picked from commit c903f9aba6b478aa9e8d766c375c09c86da7516d;
+the QA test of the original commit is not included)
+
+kicad-plus: prepared and applied with the help of Claude Opus 5.5.
+---
+ .../netlist_exporter_xml.cpp                  | 66 ++++++++++++-------
+ .../netlist_exporters/netlist_exporter_xml.h  |  2 +-
+ 2 files changed, 43 insertions(+), 25 deletions(-)
+
+diff --git a/eeschema/netlist_exporters/netlist_exporter_xml.cpp b/eeschema/netlist_exporters/netlist_exporter_xml.cpp
+index 56ddfbe68..77a06eba8 100644
+--- a/eeschema/netlist_exporters/netlist_exporter_xml.cpp
++++ b/eeschema/netlist_exporters/netlist_exporter_xml.cpp
+@@ -108,9 +108,8 @@ XNODE* NETLIST_EXPORTER_XML::makeRoot( unsigned aCtl )
+ /// Holder for multi-unit symbol fields
+ 
+ 
+-void NETLIST_EXPORTER_XML::addSymbolFields( XNODE* aNode, SCH_SYMBOL* aSymbol,
+-                                            const SCH_SHEET_PATH& aSheet,
+-                                            const SCH_SHEET_LIST& aSheetList )
++void NETLIST_EXPORTER_XML::addSymbolFields( XNODE* aNode, SCH_SYMBOL* aSymbol, const SCH_SHEET_PATH& aSheet,
++                                            const SCH_SHEET_LIST& aSheetList, const wxString& aVariant )
+ {
+     wxString                     value;
+     wxString                     footprint;
+@@ -148,27 +147,31 @@ void NETLIST_EXPORTER_XML::addSymbolFields( XNODE* aNode, SCH_SYMBOL* aSymbol,
+                 // The lowest unit number wins.  User should only set fields in any one unit.
+ 
+                 // Value
+-                candidate = symbol2->GetValue( m_resolveTextVars, &sheet, false );
++                candidate = symbol2->GetValue( m_resolveTextVars, &sheet, false, aVariant );
+ 
+                 if( !candidate.IsEmpty() && ( unit < minUnit || value.IsEmpty() ) )
+                     value = candidate;
+ 
+                 // Footprint
+-                candidate = symbol2->GetFootprintFieldText( m_resolveTextVars, &sheet, false );
++                candidate = symbol2->GetFootprintFieldText( m_resolveTextVars, &sheet, false, aVariant );
+ 
+                 if( !candidate.IsEmpty() && ( unit < minUnit || footprint.IsEmpty() ) )
+                     footprint = candidate;
+ 
+                 // Datasheet
+-                candidate = m_resolveTextVars ? symbol2->GetField( FIELD_T::DATASHEET )->GetShownText( &sheet, false )
+-                                              : symbol2->GetField( FIELD_T::DATASHEET )->GetText();
++                if( m_resolveTextVars )
++                    candidate = symbol2->GetField( FIELD_T::DATASHEET )->GetShownText( &sheet, false, 0, aVariant );
++                else
++                    candidate = symbol2->GetField( FIELD_T::DATASHEET )->GetText();
+ 
+                 if( !candidate.IsEmpty() && ( unit < minUnit || datasheet.IsEmpty() ) )
+                     datasheet = candidate;
+ 
+                 // Description
+-                candidate = m_resolveTextVars ? symbol2->GetField( FIELD_T::DESCRIPTION )->GetShownText( &sheet, false )
+-                                              : symbol2->GetField( FIELD_T::DESCRIPTION )->GetText();
++                if( m_resolveTextVars )
++                    candidate = symbol2->GetField( FIELD_T::DESCRIPTION )->GetShownText( &sheet, false, 0, aVariant );
++                else
++                    candidate = symbol2->GetField( FIELD_T::DESCRIPTION )->GetText();
+ 
+                 if( !candidate.IsEmpty() && ( unit < minUnit || description.IsEmpty() ) )
+                     description = candidate;
+@@ -182,7 +185,7 @@ void NETLIST_EXPORTER_XML::addSymbolFields( XNODE* aNode, SCH_SYMBOL* aSymbol,
+                     if( unit < minUnit || fields.count( field.GetName() ) == 0 )
+                     {
+                         if( m_resolveTextVars )
+-                            fields[field.GetName()] = field.GetShownText( &aSheet, false );
++                            fields[field.GetName()] = field.GetShownText( &aSheet, false, 0, aVariant );
+                         else
+                             fields[field.GetName()] = field.GetText();
+                     }
+@@ -194,21 +197,21 @@ void NETLIST_EXPORTER_XML::addSymbolFields( XNODE* aNode, SCH_SYMBOL* aSymbol,
+     }
+     else
+     {
+-        value = aSymbol->GetValue( m_resolveTextVars, &aSheet, false );
+-        footprint = aSymbol->GetFootprintFieldText( m_resolveTextVars, &aSheet, false );
++        value = aSymbol->GetValue( m_resolveTextVars, &aSheet, false, aVariant );
++        footprint = aSymbol->GetFootprintFieldText( m_resolveTextVars, &aSheet, false, aVariant );
+ 
+         SCH_FIELD* datasheetField = aSymbol->GetField( FIELD_T::DATASHEET );
+         SCH_FIELD* descriptionField = aSymbol->GetField( FIELD_T::DESCRIPTION );
+ 
+         // Datasheet
+         if( m_resolveTextVars )
+-            datasheet = datasheetField->GetShownText( &aSheet, false );
++            datasheet = datasheetField->GetShownText( &aSheet, false, 0, aVariant );
+         else
+             datasheet = datasheetField->GetText();
+ 
+         // Description
+         if( m_resolveTextVars )
+-            description = descriptionField->GetShownText( &aSheet, false );
++            description = descriptionField->GetShownText( &aSheet, false, 0, aVariant );
+         else
+             description = descriptionField->GetText();
+ 
+@@ -218,7 +221,7 @@ void NETLIST_EXPORTER_XML::addSymbolFields( XNODE* aNode, SCH_SYMBOL* aSymbol,
+                 continue;
+ 
+             if( m_resolveTextVars )
+-                fields[field.GetName()] = field.GetShownText( &aSheet, false );
++                fields[field.GetName()] = field.GetShownText( &aSheet, false, 0, aVariant );
+             else
+                 fields[field.GetName()] = field.GetText();
+         }
+@@ -266,6 +269,9 @@ XNODE* NETLIST_EXPORTER_XML::makeSymbols( unsigned aCtl )
+     SCH_SHEET_PATH currentSheet = m_schematic->CurrentSheet();
+     SCH_SHEET_LIST sheetList = m_schematic->Hierarchy();
+ 
++    // pcbnew resolves variants itself from the base design.
++    const wxString currentVariant = ( aCtl & GNL_OPT_KICAD ) ? wxString() : m_schematic->GetCurrentVariant();
++
+     // Output is xml, so there is no reason to remove spaces from the field values.
+     // And XML element names need not be translated to various languages.
+ 
+@@ -314,8 +320,12 @@ XNODE* NETLIST_EXPORTER_XML::makeSymbols( unsigned aCtl )
+             if( !symbol )
+                 continue;
+ 
+-            if( forBOM && ( sheet.GetExcludedFromBOM() || symbol->ResolveExcludedFromBOM() ) )
++            if( forBOM
++                && ( sheet.GetExcludedFromBOM( currentVariant )
++                     || symbol->ResolveExcludedFromBOM( &sheet, currentVariant ) ) )
++            {
+                 continue;
++            }
+ 
+             if( forBoard && ( sheet.GetExcludedFromBoard() || symbol->ResolveExcludedFromBoard() ) )
+                 continue;
+@@ -328,7 +338,7 @@ XNODE* NETLIST_EXPORTER_XML::makeSymbols( unsigned aCtl )
+             xcomps->AddChild( xcomp = node( wxT( "comp" ) ) );
+ 
+             xcomp->AddAttribute( wxT( "ref" ), symbol->GetRef( &sheet ) );
+-            addSymbolFields( xcomp, symbol, sheet, sheetList );
++            addSymbolFields( xcomp, symbol, sheet, sheetList, currentVariant );
+ 
+             XNODE*  xlibsource;
+             xcomp->AddChild( xlibsource = node( wxT( "libsource" ) ) );
+@@ -373,7 +383,7 @@ XNODE* NETLIST_EXPORTER_XML::makeSymbols( unsigned aCtl )
+                 xproperty->AddAttribute( wxT( "name" ), field.GetCanonicalName() );
+ 
+                 if( m_resolveTextVars )
+-                    xproperty->AddAttribute( wxT( "value" ), field.GetShownText( &sheet, false ) );
++                    xproperty->AddAttribute( wxT( "value" ), field.GetShownText( &sheet, false, 0, currentVariant ) );
+                 else
+                     xproperty->AddAttribute( wxT( "value" ), field.GetText() );
+             }
+@@ -391,25 +401,26 @@ XNODE* NETLIST_EXPORTER_XML::makeSymbols( unsigned aCtl )
+                     xproperty->AddAttribute( wxT( "value" ), sheetField.GetText() );
+             }
+ 
+-            if( symbol->ResolveExcludedFromBOM( &sheet ) || sheet.GetExcludedFromBOM() )
++            if( symbol->ResolveExcludedFromBOM( &sheet, currentVariant ) || sheet.GetExcludedFromBOM( currentVariant ) )
+             {
+                 xcomp->AddChild( xproperty = node( wxT( "property" ) ) );
+                 xproperty->AddAttribute( wxT( "name" ), wxT( "exclude_from_bom" ) );
+             }
+ 
+-            if( symbol->ResolveExcludedFromBoard( &sheet ) || sheet.GetExcludedFromBoard() )
++            if( symbol->ResolveExcludedFromBoard( &sheet, currentVariant )
++                || sheet.GetExcludedFromBoard( currentVariant ) )
+             {
+                 xcomp->AddChild( xproperty = node( wxT( "property" ) ) );
+                 xproperty->AddAttribute( wxT( "name" ), wxT( "exclude_from_board" ) );
+             }
+ 
+-            if( symbol->ResolveExcludedFromPosFiles( &sheet ) )
++            if( symbol->ResolveExcludedFromPosFiles( &sheet, currentVariant ) )
+             {
+                 xcomp->AddChild( xproperty = node( wxT( "property" ) ) );
+                 xproperty->AddAttribute( wxT( "name" ), wxT( "exclude_from_pos_files" ) );
+             }
+ 
+-            if( symbol->ResolveDNP( &sheet ) || sheet.GetDNP() )
++            if( symbol->ResolveDNP( &sheet, currentVariant ) || sheet.GetDNP( currentVariant ) )
+             {
+                 xcomp->AddChild( xproperty = node( wxT( "property" ) ) );
+                 xproperty->AddAttribute( wxT( "name" ), wxT( "dnp" ) );
+@@ -419,7 +430,8 @@ XNODE* NETLIST_EXPORTER_XML::makeSymbols( unsigned aCtl )
+             // because a sheet can have variant-specific attributes even if the symbol does not.
+             const std::set<wxString>& variantNames = m_schematic->GetVariantNames();
+ 
+-            if( !variantNames.empty() )
++            // Differences against the base design, which only the board netlist still reports.
++            if( ( aCtl & GNL_OPT_KICAD ) && !variantNames.empty() )
+             {
+                 const bool baseDnp = symbol->GetDNP( &sheet );
+                 const bool baseExcludedFromBOM = symbol->GetExcludedFromBOM( &sheet );
+@@ -1170,6 +1182,8 @@ XNODE* NETLIST_EXPORTER_XML::makeListOfNets( unsigned aCtl )
+     if( m_schematic )
+         netSettings = m_schematic->Project().GetProjectFile().NetSettings();
+ 
++    const wxString currentVariant = ( aCtl & GNL_OPT_KICAD ) ? wxString() : m_schematic->GetCurrentVariant();
++
+     for( const auto& [ key, subgraphs ] : m_schematic->ConnectionGraph()->GetNetMap() )
+     {
+         wxString    net_name = key.Name;
+@@ -1217,8 +1231,12 @@ XNODE* NETLIST_EXPORTER_XML::makeListOfNets( unsigned aCtl )
+                     if( !symbol )
+                         continue;
+ 
+-                    if( forBOM && ( sheet.GetExcludedFromBOM() || symbol->ResolveExcludedFromBOM() ) )
++                    if( forBOM
++                        && ( sheet.GetExcludedFromBOM( currentVariant )
++                             || symbol->ResolveExcludedFromBOM( &sheet, currentVariant ) ) )
++                    {
+                         continue;
++                    }
+ 
+                     if( forBoard && ( sheet.GetExcludedFromBoard() || symbol->ResolveExcludedFromBoard() ) )
+                         continue;
+diff --git a/eeschema/netlist_exporters/netlist_exporter_xml.h b/eeschema/netlist_exporters/netlist_exporter_xml.h
+index d74aecc55..ebdcc6f21 100644
+--- a/eeschema/netlist_exporters/netlist_exporter_xml.h
++++ b/eeschema/netlist_exporters/netlist_exporter_xml.h
+@@ -140,7 +140,7 @@ protected:
+     XNODE* makeLibraries();
+ 
+     void addSymbolFields( XNODE* aNode, SCH_SYMBOL* aSymbol, const SCH_SHEET_PATH& aSheet,
+-                          const SCH_SHEET_LIST& aSheetList);
++                          const SCH_SHEET_LIST& aSheetList, const wxString& aVariant );
+ 
+     /**
+      * Finds all component class names attached to any sub-unit of a given symbol
+-- 
+2.43.0
+

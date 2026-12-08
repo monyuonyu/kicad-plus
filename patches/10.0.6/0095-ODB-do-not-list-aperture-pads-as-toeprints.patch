@@ -1,0 +1,94 @@
+From c90572ef6251b3b8c143ec926de7f2bfe31458af Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 9 Dec 2026 07:16:57 +0900
+Subject: [PATCH] ODB++: do not list aperture pads as toeprints
+
+Every pad of a footprint became a package pin and a component toeprint,
+including copper-less pads without a hole, which only open the solder
+mask or paste (e.g. segmented paste on an exposed pad).  Viewers then
+show extra pins on the component.
+
+Skip these pads when the package pins and the toeprints are built,
+keeping the toeprint to pin index mapping consistent.  They have no
+subnet now, so add_pad() still plots their mask/paste features without
+the toeprint attributes instead of failing.  Pads with a hole (NPTH)
+are kept as before.
+
+Fixes https://gitlab.com/kicad/code/kicad/-/issues/26184
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pcbnew/pcb_io/odbpp/odb_eda_data.cpp | 5 +++++
+ pcbnew/pcb_io/odbpp/odb_entity.cpp   | 9 ++++++++-
+ pcbnew/pcb_io/odbpp/odb_feature.cpp  | 8 ++++++++
+ 3 files changed, 21 insertions(+), 1 deletion(-)
+
+diff --git a/pcbnew/pcb_io/odbpp/odb_eda_data.cpp b/pcbnew/pcb_io/odbpp/odb_eda_data.cpp
+index 4519cbe91..b3ec6c1b0 100644
+--- a/pcbnew/pcb_io/odbpp/odb_eda_data.cpp
++++ b/pcbnew/pcb_io/odbpp/odb_eda_data.cpp
+@@ -287,6 +287,11 @@ void EDA_DATA::AddPackage( const FOOTPRINT* aFp )
+     for( size_t i = 0; i < fp->Pads().size(); ++i )
+     {
+         const PAD* pad = fp->Pads()[i];
++
++        // Copper-less pads without a hole only open the mask or paste; they are not pins.
++        if( pad->IsAperturePad() && !pad->HasHole() )
++            continue;
++
+         pkg->AddPin( pad, i );
+     }
+ 
+diff --git a/pcbnew/pcb_io/odbpp/odb_entity.cpp b/pcbnew/pcb_io/odbpp/odb_entity.cpp
+index 43e7ed186..35fa166c6 100644
+--- a/pcbnew/pcb_io/odbpp/odb_entity.cpp
++++ b/pcbnew/pcb_io/odbpp/odb_entity.cpp
+@@ -1267,10 +1267,17 @@ void ODB_STEP_ENTITY::InitEdaData()
+             continue;
+ 
+         ODB_COMPONENT& comp = iter->second->InitComponentData( fp, eda_pkg );
++        size_t         pinIndex = 0;
+ 
+         for( int i = 0; i < (int) fp->Pads().size(); ++i )
+         {
+             PAD*  pad = fp->Pads()[i];
++
++            // Copper-less pads without a hole only open the mask or paste; they are not pins
++            // (see EDA_DATA::AddPackage()).
++            if( pad->IsAperturePad() && !pad->HasHole() )
++                continue;
++
+             auto& eda_net = m_edaData.GetNet( pad->GetNetCode() );
+ 
+             auto& subnet = eda_net.AddSubnet<EDA_DATA::SUB_NET_TOEPRINT>(
+@@ -1281,7 +1288,7 @@ void ODB_STEP_ENTITY::InitEdaData()
+ 
+             m_plugin->GetPadSubnetMap().emplace( pad, &subnet );
+ 
+-            const std::shared_ptr<EDA_DATA::PIN> pin = eda_pkg.GetEdaPkgPin( i );
++            const std::shared_ptr<EDA_DATA::PIN> pin = eda_pkg.GetEdaPkgPin( pinIndex++ );
+             const EDA_DATA::PIN&                 pin_ref = *pin;
+             auto&                                toep = comp.m_toeprints.emplace_back( pin_ref );
+ 
+diff --git a/pcbnew/pcb_io/odbpp/odb_feature.cpp b/pcbnew/pcb_io/odbpp/odb_feature.cpp
+index 783eb0839..6c50a0075 100644
+--- a/pcbnew/pcb_io/odbpp/odb_feature.cpp
++++ b/pcbnew/pcb_io/odbpp/odb_feature.cpp
+@@ -764,6 +764,14 @@ void FEATURES_MANAGER::InitFeatureList( PCB_LAYER_ID aLayer, std::vector<BOARD_I
+ 
+         if( iter == GetODBPlugin()->GetPadSubnetMap().end() )
+         {
++            // Copper-less pads without a hole are not toeprints, so they have no subnet; they
++            // still open the mask or paste.
++            if( pad->IsAperturePad() && !pad->HasHole() && aLayer != PCB_LAYER_ID::UNDEFINED_LAYER )
++            {
++                AddPadShape( *pad, aLayer );
++                return;
++            }
++
+             wxLogError( wxT( "Failed to get subnet top data" ) );
+             return;
+         }
+-- 
+2.43.0
+

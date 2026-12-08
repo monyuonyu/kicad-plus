@@ -1,0 +1,110 @@
+From aecebc5263d135c883a39784ea0227d3257141ae Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 9 Dec 2026 07:16:58 +0900
+Subject: [PATCH] P-CAD import: flip and place footprint texts with their
+ footprint
+
+PCAD_FOOTPRINT::Flip() flipped the lines, arcs, polygons, pads and vias of a
+bottom-side (isFlipped) footprint but not its texts, so pin-1 and polarity
+markers stayed on the top silkscreen. PCAD_TEXT::AddToBoard() also ignored
+the footprint it was given: the text was added to the board at its
+pattern-local coordinates, neither rotated nor moved to the footprint.
+
+Give PCAD_TEXT a Flip() like the other items (negate X, flip the layer,
+toggle mirroring) and include texts in PCAD_FOOTPRINT::Flip(). When a
+footprint is given, add the text to it and rotate and move it with the
+footprint, as PCAD_ARC and PCAD_POLYGON do.
+
+Fixes https://gitlab.com/kicad/code/kicad/-/issues/26229
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pcbnew/pcb_io/pcad/pcad_footprint.cpp |  3 ++-
+ pcbnew/pcb_io/pcad/pcad_text.cpp      | 30 +++++++++++++++++++++++++--
+ pcbnew/pcb_io/pcad/pcad_text.h        |  1 +
+ 3 files changed, 31 insertions(+), 3 deletions(-)
+
+diff --git a/pcbnew/pcb_io/pcad/pcad_footprint.cpp b/pcbnew/pcb_io/pcad/pcad_footprint.cpp
+index 9c47e9c51..283161124 100644
+--- a/pcbnew/pcb_io/pcad/pcad_footprint.cpp
++++ b/pcbnew/pcb_io/pcad/pcad_footprint.cpp
+@@ -701,7 +701,8 @@ void PCAD_FOOTPRINT::Flip()
+                 m_FootprintItems[i]->m_ObjType == wxT( 'A' ) || // arcs
+                 m_FootprintItems[i]->m_ObjType == wxT( 'Z' ) || // polygons
+                 m_FootprintItems[i]->m_ObjType == wxT( 'P' ) || // pads
+-                m_FootprintItems[i]->m_ObjType == wxT( 'V' ) )  // vias
++                m_FootprintItems[i]->m_ObjType == wxT( 'V' ) || // vias
++                m_FootprintItems[i]->m_ObjType == wxT( 'T' ) )  // texts
+             {
+                 m_FootprintItems[i]->Flip();
+             }
+diff --git a/pcbnew/pcb_io/pcad/pcad_text.cpp b/pcbnew/pcb_io/pcad/pcad_text.cpp
+index b38f1ceb0..62bd02037 100644
+--- a/pcbnew/pcb_io/pcad/pcad_text.cpp
++++ b/pcbnew/pcb_io/pcad/pcad_text.cpp
+@@ -27,6 +27,7 @@
+ 
+ #include <common.h>
+ #include <board.h>
++#include <footprint.h>
+ #include <pcb_text.h>
+ #include <xnode.h>
+ 
+@@ -98,8 +99,18 @@ void PCAD_TEXT::AddToBoard( FOOTPRINT* aFootprint )
+     m_Name.textPositionY = m_PositionY;
+     m_Name.textRotation = m_Rotation;
+ 
+-    ::PCB_TEXT* pcbtxt = new ::PCB_TEXT( m_board );
+-    m_board->Add( pcbtxt, ADD_MODE::APPEND );
++    ::PCB_TEXT* pcbtxt = nullptr;
++
++    if( aFootprint )
++    {
++        pcbtxt = new ::PCB_TEXT( aFootprint );
++        aFootprint->Add( pcbtxt );
++    }
++    else
++    {
++        pcbtxt = new ::PCB_TEXT( m_board );
++        m_board->Add( pcbtxt, ADD_MODE::APPEND );
++    }
+ 
+     pcbtxt->SetText( m_Name.text );
+ 
+@@ -122,6 +133,21 @@ void PCAD_TEXT::AddToBoard( FOOTPRINT* aFootprint )
+         pcbtxt->SetTextAngle( m_Name.textRotation );
+ 
+     pcbtxt->SetLayer( m_KiCadLayer );
++
++    if( aFootprint )
++    {
++        pcbtxt->Rotate( { 0, 0 }, aFootprint->GetOrientation() );
++        pcbtxt->Move( aFootprint->GetPosition() );
++    }
++}
++
++
++void PCAD_TEXT::Flip()
++{
++    PCAD_PCB_COMPONENT::Flip();
++
++    m_KiCadLayer = m_board->FlipLayer( m_KiCadLayer );
++    m_Name.mirror = !m_Name.mirror;
+ }
+ 
+ 
+diff --git a/pcbnew/pcb_io/pcad/pcad_text.h b/pcbnew/pcb_io/pcad/pcad_text.h
+index 9cffe635e..08cfbcf0b 100644
+--- a/pcbnew/pcb_io/pcad/pcad_text.h
++++ b/pcbnew/pcb_io/pcad/pcad_text.h
+@@ -46,6 +46,7 @@ public:
+                         const wxString& aActualConversion );
+ 
+     void AddToBoard( FOOTPRINT* aFootprint = nullptr ) override;
++    virtual void Flip() override;
+ 
+ // virtual void    SetPosOffset( int aX_offs, int aY_offs );
+ };
+-- 
+2.43.0
+

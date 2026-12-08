@@ -1,0 +1,41 @@
+From 34b892d7f34aa0def54b79bc38a309f57af8062b Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 9 Dec 2026 03:24:46 +0900
+Subject: [PATCH] Eeschema: escape quotes and curly braces in SPICE node names
+
+ngspice's numparam treats '...' and {...} as parameter expressions.  A net
+name containing a single quote or a curly brace (from a label or from a
+pin name used in an unnamed net) was written to the SPICE netlist as is,
+and ngspice failed with "Closing "}" not found".
+
+Replace ', { and } with '_' in ConvertToSpiceMarkup(), like the other
+characters ngspice cannot take in node names.  The function is also used
+to map nets to simulator vectors, so the names stay consistent.
+
+Fixes https://gitlab.com/kicad/code/kicad/-/issues/25640
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ eeschema/netlist_exporters/netlist_exporter_spice.cpp | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/eeschema/netlist_exporters/netlist_exporter_spice.cpp b/eeschema/netlist_exporters/netlist_exporter_spice.cpp
+index 715e05a8c..088bf227d 100644
+--- a/eeschema/netlist_exporters/netlist_exporter_spice.cpp
++++ b/eeschema/netlist_exporters/netlist_exporter_spice.cpp
+@@ -266,6 +266,12 @@ void NETLIST_EXPORTER_SPICE::ConvertToSpiceMarkup( wxString* aNetName )
+     aNetName->Replace( '~', '_' );
+     aNetName->Replace( ' ', '_' );
+ 
++    // ngspice treats '...' and {...} as parameter expressions (numparam), so a quote or a
++    // brace in a node name breaks the netlist.
++    aNetName->Replace( '\'', '_' );
++    aNetName->Replace( '{', '_' );
++    aNetName->Replace( '}', '_' );
++
+     // Make sure that SPICE zero should be zero anywhere, independent if it is local or not.
+     // Therefore any signal ending with '/0' is rewritten as '0' to be recognized by SPICE.
+     if( aNetName->EndsWith( wxS( "/0" ) ) && !aNetName->EndsWith( wxS( "//0" ) ) )
+-- 
+2.43.0
+

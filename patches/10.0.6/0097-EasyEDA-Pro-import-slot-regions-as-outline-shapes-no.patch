@@ -1,0 +1,54 @@
+From fc4e36ee6ed1053a18389ece2279cdf75e7c645f Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 9 Dec 2026 07:16:58 +0900
+Subject: [PATCH] EasyEDA Pro: import slot regions as outline shapes, not
+ Edge.Cuts zones
+
+A FILL on the board outline layer is a slot region (a cutout). The board
+parser turned every FILL into a filled zone regardless of its layer, so
+slot regions came in as zones on Edge.Cuts, which do not cut the board.
+
+When the FILL maps to Edge.Cuts, add each of its contours as an unfilled
+polygon on Edge.Cuts with the default Edge.Cuts line width instead.
+
+Fixes https://gitlab.com/kicad/code/kicad/-/issues/18665
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../easyedapro/pcb_io_easyedapro_parser.cpp   | 20 +++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/pcbnew/pcb_io/easyedapro/pcb_io_easyedapro_parser.cpp b/pcbnew/pcb_io/easyedapro/pcb_io_easyedapro_parser.cpp
+index 7323cef7f..da5e75962 100644
+--- a/pcbnew/pcb_io/easyedapro/pcb_io_easyedapro_parser.cpp
++++ b/pcbnew/pcb_io/easyedapro/pcb_io_easyedapro_parser.cpp
+@@ -1254,6 +1254,26 @@ void PCB_IO_EASYEDAPRO_PARSER::ParseBoard(
+                     contours.push_back( contour );
+                 }
+ 
++                if( klayer == Edge_Cuts )
++                {
++                    // A fill on the board outline layer is a slot region: import its contours as
++                    // outline shapes, not as a filled zone
++                    for( SHAPE_LINE_CHAIN& contour : contours )
++                    {
++                        std::unique_ptr<PCB_SHAPE> shape =
++                                std::make_unique<PCB_SHAPE>( aBoard, SHAPE_T::POLY );
++
++                        shape->SetFilled( false );
++                        shape->SetPolyShape( SHAPE_POLY_SET( contour ) );
++                        shape->SetLayer( klayer );
++                        shape->SetWidth( bds.GetLineThickness( klayer ) );
++
++                        aBoard->Add( shape.release(), ADD_MODE::APPEND );
++                    }
++
++                    continue;
++                }
++
+                 SHAPE_POLY_SET zoneFillPoly;
+ 
+                 for( SHAPE_LINE_CHAIN& contour : contours )
+-- 
+2.43.0
+

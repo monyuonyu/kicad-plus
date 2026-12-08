@@ -1,0 +1,48 @@
+From 98d85615f2e2e8a6f7ca6ea7911339933aba2a3c Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 9 Dec 2026 03:08:19 +0900
+Subject: [PATCH] DRC: skip the library parity test when there is no PGM
+
+pcbnew.WriteDRCReport() from a standalone Python script segfaulted: the
+library parity test asks PROJECT_PCB::FootprintLibAdapter() for the
+footprint libraries, which goes through Pgm().GetLibraryManager(), and a
+standalone script has no PGM.  Skip the test there with a note in the
+report, as is already done when no project is loaded.
+
+Fixes https://gitlab.com/kicad/code/kicad/-/issues/25755
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pcbnew/drc/drc_test_provider_library_parity.cpp | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/pcbnew/drc/drc_test_provider_library_parity.cpp b/pcbnew/drc/drc_test_provider_library_parity.cpp
+index baa2ec7a8..4a9378ea9 100644
+--- a/pcbnew/drc/drc_test_provider_library_parity.cpp
++++ b/pcbnew/drc/drc_test_provider_library_parity.cpp
+@@ -36,6 +36,7 @@
+ #include <drc/drc_engine.h>
+ #include <drc/drc_item.h>
+ #include <drc/drc_test_provider.h>
++#include <pgm_base.h>
+ #include <project_pcb.h>
+ #include <string_utils.h>
+ 
+@@ -1060,6 +1061,14 @@ bool DRC_TEST_PROVIDER_LIBRARY_PARITY::Run()
+         return true;    // Continue with other tests
+     }
+ 
++    // A standalone Python script (pcbnew.WriteDRCReport) has no PGM and so no library manager
++    // to find the footprint libraries with.
++    if( !PgmOrNull() )
++    {
++        REPORT_AUX( _( "No library manager (standalone scripting), skipping library parity tests." ) );
++        return true;    // Continue with other tests
++    }
++
+     if( !reportPhase( _( "Loading footprint library table..." ) ) )
+         return false;   // DRC cancelled
+ 
+-- 
+2.43.0
+

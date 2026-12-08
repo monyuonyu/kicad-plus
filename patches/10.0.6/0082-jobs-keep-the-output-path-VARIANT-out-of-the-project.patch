@@ -1,0 +1,120 @@
+From 62204752187ae6a104a6e7380383281e62c01390 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 9 Dec 2026 03:23:29 +0900
+Subject: [PATCH] jobs: keep the output-path VARIANT out of the project text
+ variables
+
+The previous commit (upstream e9ce3b8b52, the 10.0 cherry pick of
+b280ae385c) has two side effects that this commit removes:
+
+- It put VARIANT into the job's text variable overrides. The job
+  handlers copy those overrides into the project's text variables
+  (PROJECT::ApplyTextVars), so after a jobset run in the KiCad window a
+  later save could write a stray VARIANT into the user's .kicad_pro.
+  Keep the variant for the output path in its own member, which only
+  JOB::TextVarOverrideResolver() reads.
+- In `kicad-cli pcb export pdf` it removed SetVarOverrides(
+  m_argDefineVars ), so every --define-var was dropped. Upstream 10.0
+  and master still have this. Restore it; an explicit -D VARIANT=...
+  still wins in the output path.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ common/jobs/job.cpp                  | 6 ++++++
+ common/jobs/job.h                    | 8 ++++++++
+ common/jobs/job_export_pcb_plot.cpp  | 2 +-
+ common/jobs/job_export_sch_plot.cpp  | 2 +-
+ kicad/cli/command_pcb_export_pdf.cpp | 7 ++-----
+ 5 files changed, 18 insertions(+), 7 deletions(-)
+
+diff --git a/common/jobs/job.cpp b/common/jobs/job.cpp
+index 541ba3fb2..4cf985f49 100644
+--- a/common/jobs/job.cpp
++++ b/common/jobs/job.cpp
+@@ -186,6 +186,12 @@ bool JOB::TextVarOverrideResolver( wxString* aToken ) const
+         return true;
+     }
+ 
++    if( m_outputPathVariant && aToken->IsSameAs( wxT( "VARIANT" ) ) )
++    {
++        *aToken = *m_outputPathVariant;
++        return true;
++    }
++
+     return false;
+ }
+ 
+diff --git a/common/jobs/job.h b/common/jobs/job.h
+index 601f40ffc..a5ee414e5 100644
+--- a/common/jobs/job.h
++++ b/common/jobs/job.h
+@@ -25,6 +25,7 @@
+ #include <json_common.h>
+ #include <kicommon.h>
+ #include <map>
++#include <optional>
+ #include <settings/json_settings.h>
+ #include <lseq.h>
+ #include <lset.h>
+@@ -259,9 +260,16 @@ public:
+ 
+     bool TextVarOverrideResolver( wxString* aToken ) const;
+ 
++    /**
++     * Set the variant that ${VARIANT} stands for in the output path.  It is kept apart from the
++     * text variable overrides, which the job handlers write into the project's text variables.
++     */
++    void SetOutputPathVariant( const wxString& aVariant ) { m_outputPathVariant = aVariant; }
++
+ protected:
+     std::string                  m_type;
+     std::map<wxString, wxString> m_varOverrides;
++    std::optional<wxString>      m_outputPathVariant;
+     TITLE_BLOCK                  m_titleBlock;
+ 
+     wxString m_tempOutputDirectory;
+diff --git a/common/jobs/job_export_pcb_plot.cpp b/common/jobs/job_export_pcb_plot.cpp
+index 02abdfc9a..a5b95d93a 100644
+--- a/common/jobs/job_export_pcb_plot.cpp
++++ b/common/jobs/job_export_pcb_plot.cpp
+@@ -114,5 +114,5 @@ void JOB_EXPORT_PCB_PLOT::FromJson( const nlohmann::json& aJson )
+     JOB::FromJson( aJson );
+ 
+     if( aJson.contains( "variant" ) )
+-        m_varOverrides[wxString( "VARIANT" )] = wxString( aJson.at( "variant" ) );
++        SetOutputPathVariant( wxString( aJson.at( "variant" ) ) );
+ }
+diff --git a/common/jobs/job_export_sch_plot.cpp b/common/jobs/job_export_sch_plot.cpp
+index 17c59f723..8108c9e2b 100644
+--- a/common/jobs/job_export_sch_plot.cpp
++++ b/common/jobs/job_export_sch_plot.cpp
+@@ -107,7 +107,7 @@ void JOB_EXPORT_SCH_PLOT::FromJson( const nlohmann::json& aJson )
+     JOB::FromJson( aJson );
+ 
+     if( aJson.contains( "variant_name" ) )
+-        m_varOverrides[wxString( "VARIANT" )] = wxString( aJson.at( "variant_name" ) );
++        SetOutputPathVariant( wxString( aJson.at( "variant_name" ) ) );
+ }
+ 
+ 
+diff --git a/kicad/cli/command_pcb_export_pdf.cpp b/kicad/cli/command_pcb_export_pdf.cpp
+index 057bf6a8b..fc9fbbaab 100644
+--- a/kicad/cli/command_pcb_export_pdf.cpp
++++ b/kicad/cli/command_pcb_export_pdf.cpp
+@@ -144,11 +144,8 @@ int CLI::PCB_EXPORT_PDF_COMMAND::doPerform( KIWAY& aKiway )
+     if( !m_argVariantNames.empty() )
+         pdfJob->m_variant = m_argVariantNames.front();
+ 
+-    std::map<wxString, wxString> varOverrides = pdfJob->GetVarOverrides();
+-
+-    varOverrides[wxString( "VARIANT" )] = pdfJob->m_variant;
+-
+-    pdfJob->SetVarOverrides( varOverrides );
++    pdfJob->SetVarOverrides( m_argDefineVars );
++    pdfJob->SetOutputPathVariant( pdfJob->m_variant );
+ 
+     if( !wxFile::Exists( pdfJob->m_filename ) )
+     {
+-- 
+2.43.0
+

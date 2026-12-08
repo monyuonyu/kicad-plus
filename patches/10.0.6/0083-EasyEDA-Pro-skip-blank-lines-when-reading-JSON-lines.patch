@@ -1,0 +1,39 @@
+From d682822d54be90b3ce21f7f9303b3a0d5a988b15 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 9 Dec 2026 03:24:46 +0900
+Subject: [PATCH] EasyEDA Pro: skip blank lines when reading JSON lines
+
+ParseJsonLines() stored an empty line as a null JSON record. The footprint
+loader (and the .eblob/.ecop readers) call at( 0 ) on every record, so a
+.efoo file with a blank line, or one that ends with a newline read as an
+extra empty line, threw nlohmann::json::type_error ("cannot use at() with
+null") before the footprint was built.
+
+Skip empty lines. ParseJsonLinesWithSeparation(), which uses blank lines
+to separate blocks, is unchanged.
+
+Fixes https://gitlab.com/kicad/code/kicad/-/issues/25817
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ common/io/easyedapro/easyedapro_import_utils.cpp | 4 ----
+ 1 file changed, 4 deletions(-)
+
+diff --git a/common/io/easyedapro/easyedapro_import_utils.cpp b/common/io/easyedapro/easyedapro_import_utils.cpp
+index bab62ad71..feed17683 100644
+--- a/common/io/easyedapro/easyedapro_import_utils.cpp
++++ b/common/io/easyedapro/easyedapro_import_utils.cpp
+@@ -262,10 +262,6 @@ std::vector<nlohmann::json> EASYEDAPRO::ParseJsonLines( wxInputStream&  aInput,
+                 nlohmann::json js = nlohmann::json::parse( line );
+                 lines.emplace_back( js );
+             }
+-            else
+-            {
+-                lines.emplace_back( nlohmann::json() );
+-            }
+         }
+         catch( nlohmann::json::exception& e )
+         {
+-- 
+2.43.0
+

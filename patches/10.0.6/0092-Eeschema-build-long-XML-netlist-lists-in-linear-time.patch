@@ -1,0 +1,160 @@
+From 38497890dd58c7d079ba0572e295e383065a1ea8 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 9 Dec 2026 07:16:57 +0900
+Subject: [PATCH] Eeschema: build long XML netlist lists in linear time
+
+wxXmlNode::AddChild() walks the parent's whole child list to find its
+end, so appending the symbols, nets, the nodes of a net and the pins of
+a lib part one by one was quadratic.  With one net carrying most pins
+(GND on large designs) this dominated the XML netlist, kicadsexpr
+netlist and python BOM exports.
+
+Remember the last child of these lists and append with
+InsertChildAfter(), which is O(1).  The output is unchanged.
+
+Fixes https://gitlab.com/kicad/code/kicad/-/issues/26244
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../netlist_exporter_xml.cpp                  | 34 +++++++++++++++----
+ 1 file changed, 27 insertions(+), 7 deletions(-)
+
+diff --git a/eeschema/netlist_exporters/netlist_exporter_xml.cpp b/eeschema/netlist_exporters/netlist_exporter_xml.cpp
+index 77a06eba8..6bf7d5f4a 100644
+--- a/eeschema/netlist_exporters/netlist_exporter_xml.cpp
++++ b/eeschema/netlist_exporters/netlist_exporter_xml.cpp
+@@ -51,6 +51,20 @@
+ 
+ static bool sortPinsByNumber( SCH_PIN* aPin1, SCH_PIN* aPin2 );
+ 
++
++/**
++ * Append \a aChild to \a aParent after \a aLast, the parent's last child (nullptr if it has no
++ * children yet), and make it the new last child.
++ *
++ * wxXmlNode::AddChild() walks the whole child list to find its end, so building a long list
++ * (symbols, nets, nodes of a net) with it takes quadratic time.
++ */
++static void appendChild( XNODE* aParent, XNODE*& aLast, XNODE* aChild )
++{
++    aParent->InsertChildAfter( aChild, aLast );
++    aLast = aChild;
++}
++
+ bool NETLIST_EXPORTER_XML::WriteNetlist( const wxString& aOutFileName, unsigned aNetlistOptions,
+                                          REPORTER& aReporter )
+ {
+@@ -261,6 +275,7 @@ void NETLIST_EXPORTER_XML::addSymbolFields( XNODE* aNode, SCH_SYMBOL* aSymbol, c
+ XNODE* NETLIST_EXPORTER_XML::makeSymbols( unsigned aCtl )
+ {
+     XNODE* xcomps = node( wxT( "components" ) );
++    XNODE* lastComp = nullptr;
+ 
+     m_referencesAlreadyFound.Clear();
+     m_libParts.clear();
+@@ -335,7 +350,7 @@ XNODE* NETLIST_EXPORTER_XML::makeSymbols( unsigned aCtl )
+             // systems which do sequential searching within an element.
+ 
+             XNODE* xcomp;  // current symbol being constructed
+-            xcomps->AddChild( xcomp = node( wxT( "comp" ) ) );
++            appendChild( xcomps, lastComp, xcomp = node( wxT( "comp" ) ) );
+ 
+             xcomp->AddAttribute( wxT( "ref" ), symbol->GetRef( &sheet ) );
+             addSymbolFields( xcomp, symbol, sheet, sheetList, currentVariant );
+@@ -981,6 +996,7 @@ XNODE* NETLIST_EXPORTER_XML::makeDesignHeader()
+ XNODE* NETLIST_EXPORTER_XML::makeLibraries()
+ {
+     XNODE*            xlibs = node( wxT( "libraries" ) );     // auto_ptr
++    XNODE*            lastLib = nullptr;
+     LIBRARY_MANAGER& manager = Pgm().GetLibraryManager();
+ 
+     for( std::set<wxString>::iterator it = m_libraries.begin(); it!=m_libraries.end();  ++it )
+@@ -992,7 +1008,7 @@ XNODE* NETLIST_EXPORTER_XML::makeLibraries()
+ 
+         if( uri )
+         {
+-            xlibs->AddChild( xlibrary = node( wxT( "library" ) ) );
++            appendChild( xlibs, lastLib, xlibrary = node( wxT( "library" ) ) );
+             xlibrary->AddAttribute( wxT( "logical" ), libNickname );
+             xlibrary->AddChild( node( wxT( "uri" ), *uri  ) );
+         }
+@@ -1007,6 +1023,7 @@ XNODE* NETLIST_EXPORTER_XML::makeLibraries()
+ XNODE* NETLIST_EXPORTER_XML::makeLibParts()
+ {
+     XNODE*                  xlibparts = node( wxT( "libparts" ) );   // auto_ptr
++    XNODE*                  lastLibpart = nullptr;
+     std::vector<SCH_FIELD*> fieldList;
+ 
+     m_libraries.clear();
+@@ -1020,7 +1037,7 @@ XNODE* NETLIST_EXPORTER_XML::makeLibParts()
+             m_libraries.insert( libNickname );  // inserts symbol's library if unique
+ 
+         XNODE* xlibpart;
+-        xlibparts->AddChild( xlibpart = node( wxT( "libpart" ) ) );
++        appendChild( xlibparts, lastLibpart, xlibpart = node( wxT( "libpart" ) ) );
+         xlibpart->AddAttribute( wxT( "lib" ), libNickname );
+         xlibpart->AddAttribute( wxT( "part" ), lcomp->GetName()  );
+ 
+@@ -1089,6 +1106,7 @@ XNODE* NETLIST_EXPORTER_XML::makeLibParts()
+         if( pinList.size() )
+         {
+             XNODE*     pins;
++            XNODE*     lastPin = nullptr;
+ 
+             xlibpart->AddChild( pins = node( wxT( "pins" ) ) );
+ 
+@@ -1105,7 +1123,7 @@ XNODE* NETLIST_EXPORTER_XML::makeLibParts()
+                     for( const wxString& num : expandedNums )
+                     {
+                         XNODE* pin;
+-                        pins->AddChild( pin = node( wxT( "pin" ) ) );
++                        appendChild( pins, lastPin, pin = node( wxT( "pin" ) ) );
+                         pin->AddAttribute( wxT( "num" ), num );
+                         pin->AddAttribute( wxT( "name" ), basePin->GetShownName() );
+                         pin->AddAttribute( wxT( "type" ), basePin->GetCanonicalElectricalTypeName() );
+@@ -1118,7 +1136,7 @@ XNODE* NETLIST_EXPORTER_XML::makeLibParts()
+                 else
+                 {
+                     XNODE* pin;
+-                    pins->AddChild( pin = node( wxT( "pin" ) ) );
++                    appendChild( pins, lastPin, pin = node( wxT( "pin" ) ) );
+                     pin->AddAttribute( wxT( "num" ), basePin->GetShownNumber() );
+                     pin->AddAttribute( wxT( "name" ), basePin->GetShownName() );
+                     pin->AddAttribute( wxT( "type" ), basePin->GetCanonicalElectricalTypeName() );
+@@ -1143,6 +1161,7 @@ XNODE* NETLIST_EXPORTER_XML::makeListOfNets( unsigned aCtl )
+     wxString netCodeTxt;
+     XNODE*   xnets = node( wxT( "nets" ) ); // auto_ptr if exceptions ever get used.
+     XNODE*   xnet = nullptr;
++    XNODE*   lastNet = nullptr;
+ 
+     /*  output:
+         <net code="123" name="/cfcard.sch/WAIT#" class="signal">
+@@ -1259,6 +1278,7 @@ XNODE* NETLIST_EXPORTER_XML::makeListOfNets( unsigned aCtl )
+         NET_RECORD* net_record = nets[i];
+         bool        added = false;
+         XNODE*      xnode;
++        XNODE*      lastNode = nullptr;
+ 
+         // Netlist ordering: Net name, then ref des, then pin name
+         std::sort( net_record->m_Nodes.begin(), net_record->m_Nodes.end(),
+@@ -1314,7 +1334,7 @@ XNODE* NETLIST_EXPORTER_XML::makeListOfNets( unsigned aCtl )
+             {
+                 netCodeTxt.Printf( wxT( "%d" ), i + 1 );
+ 
+-                xnets->AddChild( xnet = node( wxT( "net" ) ) );
++                appendChild( xnets, lastNet, xnet = node( wxT( "net" ) ) );
+                 xnet->AddAttribute( wxT( "code" ), netCodeTxt );
+                 xnet->AddAttribute( wxT( "name" ), net_record->m_Name );
+                 xnet->AddAttribute( wxT( "class" ), net_record->m_Class );
+@@ -1333,7 +1353,7 @@ XNODE* NETLIST_EXPORTER_XML::makeListOfNets( unsigned aCtl )
+ 
+             for( const wxString& num : nums )
+             {
+-                xnet->AddChild( xnode = node( wxT( "node" ) ) );
++                appendChild( xnet, lastNode, xnode = node( wxT( "node" ) ) );
+                 xnode->AddAttribute( wxT( "ref" ), refText );
+                 xnode->AddAttribute( wxT( "pin" ), num );
+ 
+-- 
+2.43.0
+

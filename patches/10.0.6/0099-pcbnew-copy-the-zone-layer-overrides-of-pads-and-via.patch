@@ -1,0 +1,60 @@
+From 9af1a9cf1960f5f581d686d9da57b4e2b025ea39 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 9 Dec 2026 07:16:58 +0900
+Subject: [PATCH] pcbnew: copy the zone layer overrides of pads and vias on
+ assignment
+
+The zone fill records for each pad and via on which layers zone copper
+touches it (m_zoneLayerOverrides); it decides whether a pad set to
+"Connected layers only" is flashed on a layer. PAD::operator= and
+PCB_VIA::operator= did not copy it (only the via copy constructor did,
+and the pad copy constructor uses operator=). Undo and redo swap the
+item with its image through std::swap, so the restored pad or via came
+back without it until the next fill.
+
+Copy the member in both assignment operators; the via copy constructor
+gets it through operator= now.
+
+Fixes https://gitlab.com/kicad/code/kicad/-/issues/25879
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pcbnew/pad.cpp       | 1 +
+ pcbnew/pcb_track.cpp | 2 +-
+ 2 files changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/pcbnew/pad.cpp b/pcbnew/pad.cpp
+index 23cd81d4b..6c6b1505e 100644
+--- a/pcbnew/pad.cpp
++++ b/pcbnew/pad.cpp
+@@ -140,6 +140,7 @@ PAD& PAD::operator=( const PAD &aOther )
+     SetPinFunction( aOther.GetPinFunction() );
+     SetSubRatsnest( aOther.GetSubRatsnest() );
+     m_effectiveBoundingRadius = aOther.m_effectiveBoundingRadius;
++    m_zoneLayerOverrides = aOther.m_zoneLayerOverrides;
+ 
+     return *this;
+ }
+diff --git a/pcbnew/pcb_track.cpp b/pcbnew/pcb_track.cpp
+index 45fd98bc3..cf51870bc 100644
+--- a/pcbnew/pcb_track.cpp
++++ b/pcbnew/pcb_track.cpp
+@@ -136,7 +136,6 @@ PCB_VIA::PCB_VIA( const PCB_VIA& aOther ) :
+     PCB_VIA::operator=( aOther );
+ 
+     SetUuidDirect( aOther.m_Uuid );
+-    m_zoneLayerOverrides = aOther.m_zoneLayerOverrides;
+ }
+ 
+ 
+@@ -150,6 +149,7 @@ PCB_VIA& PCB_VIA::operator=( const PCB_VIA &aOther )
+     m_viaType = aOther.m_viaType;
+     m_padStack = aOther.m_padStack;
+     m_isFree = aOther.m_isFree;
++    m_zoneLayerOverrides = aOther.m_zoneLayerOverrides;
+ 
+     return *this;
+ }
+-- 
+2.43.0
+

@@ -1,0 +1,39 @@
+From cdcb40e7852e52e2306d475391e93d0c230bef28 Mon Sep 17 00:00:00 2001
+From: Damjan <damjan@kipro-pcb.com>
+Date: Thu, 29 Oct 2026 21:40:20 +0100
+Subject: [PATCH] pcbnew: keep variant and unit data when updating a footprint
+
+Updating a footprint from the library threw away the footprint's
+variant data and its unit assignments.
+
+The footprint now keeps both.
+
+(cherry picked from commit 5ce771499f on upstream master, for
+https://gitlab.com/kicad/code/kicad/-/issues/26239. In 10.0.6 the exchange
+lives in PCB_EDIT_FRAME::ExchangeFootprint(); the variants are copied with the
+existing FOOTPRINT::SetVariant() instead of a new SetVariants() in footprint.h,
+and the QA test is not taken because it needs BOARD::ExchangeFootprint().)
+---
+ pcbnew/pcb_edit_frame.cpp | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/pcbnew/pcb_edit_frame.cpp b/pcbnew/pcb_edit_frame.cpp
+index 6a605621a..a43e4c956 100644
+--- a/pcbnew/pcb_edit_frame.cpp
++++ b/pcbnew/pcb_edit_frame.cpp
+@@ -3068,6 +3068,12 @@ void PCB_EDIT_FRAME::ExchangeFootprint( FOOTPRINT* aExisting, FOOTPRINT* aNew,
+     aNew->SetFilters( aExisting->GetFilters() );
+     aNew->SetStaticComponentClass( aExisting->GetComponentClass() );
+ 
++    // A library footprint carries no variants and no unit assignments; keep the board's.
++    for( const auto& [name, variant] : aExisting->GetVariants() )
++        aNew->SetVariant( variant );
++
++    aNew->SetUnitInfo( aExisting->GetUnitInfo() );
++
+     if( *aUpdated == false )
+     {
+         // Check pad shapes, graphics, zones, etc. for changes
+-- 
+2.43.0
+

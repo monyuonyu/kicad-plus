@@ -1,0 +1,104 @@
+From 75fedbed8203033c9689b612af67ada5a70592ba Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 9 Dec 2026 07:16:56 +0900
+Subject: [PATCH] kimath: large-radius arc fallback must not take candidates on
+ the arc
+
+For arcs with a radius above INT_MAX / 2, SHAPE_ARC::Collide( SEG )
+approximates the arc by two chords and measures candidate points
+against the arc. Four of the candidates were points on the chords,
+which always lie on (or next to) the arc, so any segment that reached
+this path was reported as touching.
+
+Keep only candidates on the segment, and test a crossing of the segment
+and the chords directly.
+
+Fixes https://gitlab.com/kicad/code/kicad/-/issues/25803
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ libs/kimath/src/geometry/shape_arc.cpp        | 20 +++++++++---
+ .../libs/kimath/geometry/test_shape_arc.cpp   | 32 +++++++++++++++++++
+ 2 files changed, 48 insertions(+), 4 deletions(-)
+
+diff --git a/libs/kimath/src/geometry/shape_arc.cpp b/libs/kimath/src/geometry/shape_arc.cpp
+index 822d6b426..435223200 100644
+--- a/libs/kimath/src/geometry/shape_arc.cpp
++++ b/libs/kimath/src/geometry/shape_arc.cpp
+@@ -270,14 +270,26 @@ bool SHAPE_ARC::Collide( const SEG& aSeg, int aClearance, int* aActual, VECTOR2I
+         SEG arcSeg1( m_start, m_mid );
+         SEG arcSeg2( m_mid, m_end );
+ 
++        // The candidates must be points on aSeg: a point taken on the arc always collides with
++        // the arc.  A crossing has no candidate of its own, so test it directly.
++        for( const SEG& arcSeg : { arcSeg1, arcSeg2 } )
++        {
++            if( OPT_VECTOR2I crossing = aSeg.Intersect( arcSeg ) )
++            {
++                if( aActual )
++                    *aActual = 0;
++
++                if( aLocation )
++                    *aLocation = *crossing;
++
++                return true;
++            }
++        }
++
+         std::vector<VECTOR2I> candidatePts;
+         candidatePts.push_back( aSeg.NearestPoint( m_start ) );
+         candidatePts.push_back( aSeg.NearestPoint( m_mid ) );
+         candidatePts.push_back( aSeg.NearestPoint( m_end ) );
+-        candidatePts.push_back( arcSeg1.NearestPoint( aSeg.A ) );
+-        candidatePts.push_back( arcSeg1.NearestPoint( aSeg.B ) );
+-        candidatePts.push_back( arcSeg2.NearestPoint( aSeg.A ) );
+-        candidatePts.push_back( arcSeg2.NearestPoint( aSeg.B ) );
+         candidatePts.push_back( aSeg.A );
+         candidatePts.push_back( aSeg.B );
+ 
+diff --git a/qa/tests/libs/kimath/geometry/test_shape_arc.cpp b/qa/tests/libs/kimath/geometry/test_shape_arc.cpp
+index 19096ebcc..65e9f6cd4 100644
+--- a/qa/tests/libs/kimath/geometry/test_shape_arc.cpp
++++ b/qa/tests/libs/kimath/geometry/test_shape_arc.cpp
+@@ -1332,6 +1332,38 @@ BOOST_AUTO_TEST_CASE( CollideNearlyFlatArcDoesNotOverflow )
+ }
+ 
+ 
++/**
++ * Arcs with a radius above INT_MAX / 2 take a fallback path in Collide( SEG ).  It used to add
++ * candidate points taken on the arc itself, which always collide, so any segment that reached
++ * that path was reported as touching the arc.
++ * See https://gitlab.com/kicad/code/kicad/-/issues/25803
++ */
++BOOST_AUTO_TEST_CASE( LargeRadiusArcCollideSeg )
++{
++    // Chord 200 mm, sagitta 4 mm: radius about 1.25 m
++    SHAPE_ARC arc( VECTOR2I( 20000000, 100000000 ), VECTOR2I( 120000000, 96000000 ),
++                   VECTOR2I( 220000000, 100000000 ), 0 );
++
++    BOOST_REQUIRE_GT( arc.GetRadius(), std::numeric_limits<int>::max() / 2.0 );
++
++    // A short segment about 3.5 mm from the arc
++    SEG near( VECTOR2I( 120000000, 99500000 ), VECTOR2I( 121000000, 99500000 ) );
++    int actual = 0;
++
++    BOOST_CHECK( !arc.Collide( near, 1000000 ) );
++    BOOST_CHECK( arc.Collide( near, 4000000, &actual ) );
++    BOOST_CHECK_GT( actual, 3400000 );
++    BOOST_CHECK_LT( actual, 3600000 );
++
++    // A slanted segment crossing the arc, with both ends and all projections far from it
++    SEG crossing( VECTOR2I( 160000000, 88000000 ), VECTOR2I( 180000000, 108000000 ) );
++    actual = -1;
++
++    BOOST_CHECK( arc.Collide( crossing, 1000000, &actual ) );
++    BOOST_CHECK_EQUAL( actual, 0 );
++}
++
++
+ /**
+  * Three near-coincident points must not fabricate a multi-metre circumcircle.
+  *
+-- 
+2.43.0
+

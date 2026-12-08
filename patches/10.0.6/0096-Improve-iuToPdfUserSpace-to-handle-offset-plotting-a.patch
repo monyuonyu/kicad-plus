@@ -1,0 +1,41 @@
+From 1afe182648b7572c552bf6c3eb20e59f3f8b5e61 Mon Sep 17 00:00:00 2001
+From: Jeff Young <jeff@rokeby.ie>
+Date: Wed, 9 Dec 2026 07:16:57 +0900
+Subject: [PATCH] Improve iuToPdfUserSpace() to handle offset plotting and
+ scaled plotting.
+
+This was the original problem that we tried to address by
+moving to userToDeviceCoords(), but of course the device
+coords (used for page drawing) are a different space to
+the user coords (used for interactive elements).
+
+AIR 1933
+
+Fixes https://gitlab.com/kicad/code/kicad/-/issues/24453
+
+(cherry picked from commit 0c3cf23c1ef550171b6dbd81414360abaa113d47;
+only the change of the conversion itself: in 10.0.6 the lambda is
+already at the top of ClosePage() and used for links and menus)
+
+kicad-plus: prepared and applied with the help of Claude Opus 5.5.
+---
+ common/plotters/PDF_plotter.cpp | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/common/plotters/PDF_plotter.cpp b/common/plotters/PDF_plotter.cpp
+index 9e61c637a..66b8b95d0 100644
+--- a/common/plotters/PDF_plotter.cpp
++++ b/common/plotters/PDF_plotter.cpp
+@@ -968,7 +968,8 @@ void PDF_PLOTTER::ClosePage()
+     auto iuToPdfUserSpace =
+             [&]( const VECTOR2I& aCoord ) -> VECTOR2D
+             {
+-                VECTOR2D pos = VECTOR2D( aCoord ) * PTsPERMIL / ( m_IUsPerDecimil * 10 );
++                VECTOR2D pos = ( aCoord - m_plotOffset ) * m_plotScale;
++                pos *= PTsPERMIL / ( m_IUsPerDecimil * 10 );
+ 
+                 // PDF y=0 is at bottom of page, invert coordinate
+                 VECTOR2D retval( pos.x, psPaperSize.y - pos.y );
+-- 
+2.43.0
+

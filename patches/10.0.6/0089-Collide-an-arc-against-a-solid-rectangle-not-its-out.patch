@@ -1,0 +1,189 @@
+From c76319c0ecc0984c4c22aef48fe40dfccf83b904 Mon Sep 17 00:00:00 2001
+From: Damjan <damjan@kipro-pcb.com>
+Date: Wed, 9 Dec 2026 07:16:56 +0900
+Subject: [PATCH] Collide an arc against a solid rectangle, not its outline
+
+An arc was only measured against the rectangle's outline, so an arc that
+lay entirely inside one came back as far away and no collision was
+reported. A rectangle that contains the arc's start point now reports an
+overlap, and the pushout takes the rectangle clear of the whole arc.
+
+Half the arc's width is then added to the nearest point, which pushed that
+point past the rectangle. The distance is recomputed from it afterwards, so
+a deep overlap came back as a gap and was missed too. The point now stops
+at the rectangle.
+
+Fixes https://gitlab.com/kicad/code/kicad/-/issues/25806
+
+(cherry picked from commit 9959608ea0b20b671ec0bae193ddd2d0920a99e6; test_shape_arc.cpp hunks applied by hand)
+
+Also fixes https://gitlab.com/kicad/code/kicad/-/issues/25395
+
+kicad-plus: prepared and applied with the help of Claude Opus 5.5.
+---
+ libs/kimath/src/geometry/shape_arc.cpp        | 12 ++++--
+ libs/kimath/src/geometry/shape_collisions.cpp | 30 ++++++++++++++
+ .../libs/kimath/geometry/test_shape_arc.cpp   | 40 +++++++++++++++++++
+ .../geometry/test_shape_nearest_points.cpp    | 15 +++++++
+ 4 files changed, 93 insertions(+), 4 deletions(-)
+
+diff --git a/libs/kimath/src/geometry/shape_arc.cpp b/libs/kimath/src/geometry/shape_arc.cpp
+index 435223200..2c326dafc 100644
+--- a/libs/kimath/src/geometry/shape_arc.cpp
++++ b/libs/kimath/src/geometry/shape_arc.cpp
+@@ -635,14 +635,18 @@ bool SHAPE_ARC::NearestPoints( const SEG& aSeg, VECTOR2I& aPtA, VECTOR2I& aPtB,
+         }
+     }
+ 
+-    // Adjust point A by half the arc width towards point B
+-    VECTOR2I dir = ( aPtB - aPtA ).Resize( GetWidth() / 2 );
+-    aPtA += dir;
+-
++    // A point inside the stroke touches the arc, so do not push point A past it
+     if( aDistSq < SEG::Square( GetWidth() / 2 ) )
++    {
++        aPtA = aPtB;
+         aDistSq = 0;
++    }
+     else
++    {
++        // Adjust point A by half the arc width towards point B
++        aPtA += ( aPtB - aPtA ).Resize( GetWidth() / 2 );
+         aDistSq = aPtA.SquaredDistance( aPtB );
++    }
+ 
+     return true;
+ }
+diff --git a/libs/kimath/src/geometry/shape_collisions.cpp b/libs/kimath/src/geometry/shape_collisions.cpp
+index 230ef6f7b..540a4ba00 100644
+--- a/libs/kimath/src/geometry/shape_collisions.cpp
++++ b/libs/kimath/src/geometry/shape_collisions.cpp
+@@ -666,6 +666,21 @@ static inline bool Collide( const SHAPE_ARC& aA, const SHAPE_LINE_CHAIN& aB, int
+ }
+ 
+ 
++static inline VECTOR2I shortestEscape( const BOX2I& aMoving, const BOX2I& aFixed )
++{
++    const VECTOR2I escapes[] = { VECTOR2I( aFixed.GetRight() - aMoving.GetLeft(), 0 ),
++                                 VECTOR2I( aFixed.GetLeft() - aMoving.GetRight(), 0 ),
++                                 VECTOR2I( 0, aFixed.GetBottom() - aMoving.GetTop() ),
++                                 VECTOR2I( 0, aFixed.GetTop() - aMoving.GetBottom() ) };
++
++    return *std::min_element( std::begin( escapes ), std::end( escapes ),
++                              []( const VECTOR2I& aLhs, const VECTOR2I& aRhs )
++                              {
++                                  return aLhs.SquaredEuclideanNorm() < aRhs.SquaredEuclideanNorm();
++                              } );
++}
++
++
+ static inline bool Collide( const SHAPE_ARC& aA, const SHAPE_RECT& aB, int aClearance,
+                             int* aActual, VECTOR2I* aLocation, VECTOR2I* aMTV )
+ {
+@@ -683,6 +698,21 @@ static inline bool Collide( const SHAPE_ARC& aA, const SHAPE_RECT& aB, int aClea
+         return retval;
+     }
+ 
++    // The distance below is measured to the outline, which a contained arc never reaches
++    if( aB.BBox().Contains( aA.GetP0() ) )
++    {
++        if( aActual )
++            *aActual = 0;
++
++        if( aLocation )
++            *aLocation = aA.GetP0();
++
++        if( aMTV )
++            *aMTV = shortestEscape( aB.BBox(), aA.BBox( aClearance + 3 ) );
++
++        return true;
++    }
++
+     VECTOR2I ptA, ptB;
+     int64_t  dist_sq = std::numeric_limits<int64_t>::max();
+     aA.NearestPoints( aB, ptA, ptB, dist_sq );
+diff --git a/qa/tests/libs/kimath/geometry/test_shape_arc.cpp b/qa/tests/libs/kimath/geometry/test_shape_arc.cpp
+index 65e9f6cd4..66e382c47 100644
+--- a/qa/tests/libs/kimath/geometry/test_shape_arc.cpp
++++ b/qa/tests/libs/kimath/geometry/test_shape_arc.cpp
+@@ -30,6 +30,7 @@
+ #include <geometry/shape_arc.h>
+ #include <geometry/shape_circle.h>
+ #include <geometry/shape_line_chain.h>
++#include <geometry/shape_rect.h>
+ 
+ #include <qa_utils/geometry/geometry.h>
+ #include <qa_utils/numeric.h>
+@@ -1391,4 +1392,43 @@ BOOST_AUTO_TEST_CASE( DegenerateArcCoincidentPoints )
+ }
+ 
+ 
++// A rectangle that swallows the arc collides, however far away its outline is
++BOOST_AUTO_TEST_CASE( CollideArcInsideSolidRectangle )
++{
++    SHAPE_RECT      rect( VECTOR2I( -1000000, -1000000 ), 2000000, 2000000 );
++    const SHAPE_ARC arc( VECTOR2I( -250000, 0 ), VECTOR2I( 0, 250000 ), VECTOR2I( 250000, 0 ), 200000 );
++
++    int      actual = -1;
++    VECTOR2I location;
++
++    BOOST_REQUIRE( arc.SHAPE::Collide( &rect, 200000, &actual, &location ) );
++    BOOST_CHECK_EQUAL( actual, 0 );
++    BOOST_CHECK( rect.SHAPE::Collide( &arc, 200000 ) );
++
++    // The pushout has to clear the whole arc
++    VECTOR2I mtv;
++    BOOST_REQUIRE( arc.SHAPE::Collide( &rect, 200000, &mtv ) );
++    rect.Move( mtv );
++    BOOST_CHECK( !arc.SHAPE::Collide( &rect, 200000 ) );
++}
++
++
++// A rectangle buried in the arc's stroke overlaps it, even where the centerline misses
++BOOST_AUTO_TEST_CASE( CollideRectangleInsideArcStroke )
++{
++    const SHAPE_ARC arc( VECTOR2I( -250000, 0 ), VECTOR2I( 0, 250000 ), VECTOR2I( 250000, 0 ), 200000 );
++
++    // Stroke runs from radius 150000 to radius 350000, so both rectangles sit inside it
++    for( int radius : { 200000, 300000 } )
++    {
++        const SHAPE_RECT rect( VECTOR2I( -10000, radius - 10000 ), VECTOR2I( 10000, radius + 10000 ) );
++
++        int actual = -1;
++
++        BOOST_REQUIRE( arc.SHAPE::Collide( &rect, 0, &actual ) );
++        BOOST_CHECK_EQUAL( actual, 0 );
++        BOOST_CHECK( rect.SHAPE::Collide( &arc, 0 ) );
++    }
++}
++
+ BOOST_AUTO_TEST_SUITE_END()
+diff --git a/qa/tests/libs/kimath/geometry/test_shape_nearest_points.cpp b/qa/tests/libs/kimath/geometry/test_shape_nearest_points.cpp
+index 0a9ad084d..d87cc29bc 100644
+--- a/qa/tests/libs/kimath/geometry/test_shape_nearest_points.cpp
++++ b/qa/tests/libs/kimath/geometry/test_shape_nearest_points.cpp
+@@ -378,6 +378,21 @@ BOOST_AUTO_TEST_CASE( NearestPoints_ArcToRect )
+ 
+ }
+ 
++BOOST_AUTO_TEST_CASE( NearestPoints_ArcToRect_InsideStroke )
++{
++    SHAPE_ARC  arc( VECTOR2I( -250, 0 ), VECTOR2I( 0, 250 ), VECTOR2I( 250, 0 ), 200 );
++    SHAPE_RECT rect( VECTOR2I( -10, 190 ), VECTOR2I( 10, 210 ) );
++
++    VECTOR2I ptA, ptB;
++    int64_t  distSq;
++    bool     result = arc.NearestPoints( rect, ptA, ptB, distSq );
++
++    BOOST_CHECK( result );
++    // Inside the stroke the points meet instead of passing each other
++    BOOST_CHECK_EQUAL( distSq, 0 );
++    BOOST_CHECK_MESSAGE( ptA == ptB, "Expected: " << ptB << " Actual: " << ptA );
++}
++
+ BOOST_AUTO_TEST_CASE( NearestPoints_ArcToSegment )
+ {
+     SHAPE_ARC arc( VECTOR2I( 0, 0 ), VECTOR2I( 0, 10 ), VECTOR2I( 0, 20 ), 0 );  // Semicircle
+-- 
+2.43.0
+

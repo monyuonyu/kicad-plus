@@ -1,0 +1,53 @@
+From aa35826a55e87e530cc8e558f761050ad8e6e511 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 9 Dec 2026 03:25:13 +0900
+Subject: [PATCH] Drawing sheet: expand project text variables that refer to
+ other variables
+
+In DS_DRAW_ITEM_LIST::BuildFullText() a project text variable used directly
+in a drawing-sheet text was returned as it is, so COMPOUND = "${PART}-beta"
+showed "${PART}-beta".  The same variable used through ${TITLE} or
+${COMMENTn} expanded, because the title block path resolves its result
+again.
+
+Resolve the value of a project variable again with the project resolver,
+the same way 8a14a0ed4f does for the drawing sheet's own properties.
+ResolveTextVars() is depth limited, so self references cannot loop.
+
+Fixes https://gitlab.com/kicad/code/kicad/-/issues/25426
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ common/drawing_sheet/ds_painter.cpp | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/common/drawing_sheet/ds_painter.cpp b/common/drawing_sheet/ds_painter.cpp
+index af1429c46..17aa84f9d 100644
+--- a/common/drawing_sheet/ds_painter.cpp
++++ b/common/drawing_sheet/ds_painter.cpp
+@@ -211,7 +211,22 @@ wxString DS_DRAW_ITEM_LIST::BuildFullText( const wxString& aTextbase )
+                 }
+ 
+                 if( m_project && m_project->TextVarResolver( token ) )
++                {
++                    // A project text variable may itself refer to other text variables.
++                    if( token->Contains( wxT( "${" ) ) || token->Contains( wxT( "@{" ) ) )
++                    {
++                        std::function<bool( wxString* )> projectResolver =
++                                [&]( wxString* aToken ) -> bool
++                                {
++                                    return m_project->TextVarResolver( aToken );
++                                };
++
++                        int depth = 0;
++                        *token = ResolveTextVars( *token, &projectResolver, depth );
++                    }
++
+                     return true;
++                }
+ 
+                 return false;
+             };
+-- 
+2.43.0
+

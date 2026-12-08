@@ -1,0 +1,39 @@
+From b1d67f709264b84630c2429b662cf64cb86e63a0 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 9 Dec 2026 07:16:59 +0900
+Subject: [PATCH] Follow the project hop-over setting when plotting a schematic
+ job
+
+File > Plot draws hop-overs when the project's hop-over size is set, but
+the schematic plot job only looked at its own show_hop_over flag.  The
+job settings dialog has no control for that flag, so plots from a jobset
+never drew hop-overs.
+
+Draw hop-overs when either the job asks for them or the project's
+hop-over size is not "none", like the plot dialog does.
+
+Fixes https://gitlab.com/kicad/code/kicad/-/issues/25861
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ eeschema/eeschema_jobs_handler.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/eeschema/eeschema_jobs_handler.cpp b/eeschema/eeschema_jobs_handler.cpp
+index 4fe0ff0c8..7536e8eb7 100644
+--- a/eeschema/eeschema_jobs_handler.cpp
++++ b/eeschema/eeschema_jobs_handler.cpp
+@@ -388,7 +388,9 @@ int EESCHEMA_JOBS_HANDLER::JobExportPlot( JOB* aJob )
+     plotOpts.m_plotPages = aPlotJob->m_plotPages;
+     plotOpts.m_theme = aPlotJob->m_theme;
+     plotOpts.m_useBackgroundColor = aPlotJob->m_useBackgroundColor;
+-    plotOpts.m_plotHopOver = aPlotJob->m_show_hop_over;
++    // Like the plot dialog, follow the project's hop-over setting.  Jobs from a jobset have no
++    // control of their own for it, so the job flag can only switch hop-overs on.
++    plotOpts.m_plotHopOver = aPlotJob->m_show_hop_over || sch->Settings().GetHopOverScale() > 0.0;
+ 
+     if( !variantName.IsEmpty() )
+         plotOpts.m_variant = variantName;
+-- 
+2.43.0
+

@@ -1,0 +1,53 @@
+From da5730a083b7ab49888541de0397435bb5e1c23a Mon Sep 17 00:00:00 2001
+From: Alastair D'Silva <alastair@d-silva.org>
+Date: Wed, 4 Nov 2026 17:45:00 +1100
+Subject: [PATCH] pcbnew: update footprint KIGFX::VIEW bounding boxes after
+ Specctra session import
+
+When `DSN::ImportSpecctraSession` imports a Specctra `.ses` file containing
+a `(placement ...)` section, `SPECCTRA_DB::FromSESSION` updates each
+footprint's position and orientation directly via `footprint->SetPosition()`
+and `footprint->SetOrientation()`.
+
+In `PCB_EDIT_FRAME::ImportSpecctraSession` on the 10.0 branch, the
+`// Update footprint positions` block under `if( GetCanvas() )` was left
+unimplemented. As a result, `KIGFX::VIEW`'s R-tree retains the pre-import
+spatial bounding boxes for all moved footprints and their child pads/shapes,
+causing moved footprints to be culled (disappear from the canvas) whenever
+the viewport pans outside their original bounding box.
+
+Update each footprint and its recursive child items in `KIGFX::VIEW` after
+`DSN::ImportSpecctraSession` completes. (Note: `master` resolves this via
+`BOARD_COMMIT`; this is the minimal targeted fix for `10.0`.)
+
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+Assisted-by: Antigravity <antigravity@google.com>
+---
+ pcbnew/specctra_import_export/specctra_import.cpp | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/pcbnew/specctra_import_export/specctra_import.cpp b/pcbnew/specctra_import_export/specctra_import.cpp
+index c90598b66..0445b0483 100644
+--- a/pcbnew/specctra_import_export/specctra_import.cpp
++++ b/pcbnew/specctra_import_export/specctra_import.cpp
+@@ -84,6 +84,17 @@ bool PCB_EDIT_FRAME::ImportSpecctraSession( const wxString& fullFileName )
+     if( GetCanvas() )    // Update view:
+     {
+         // Update footprint positions
++        for( FOOTPRINT* footprint : GetBoard()->Footprints() )
++        {
++            footprint->RunOnChildren(
++                    [&]( BOARD_ITEM* aItem )
++                    {
++                        GetCanvas()->GetView()->Update( aItem );
++                    },
++                    RECURSE_MODE::RECURSE );
++
++            GetCanvas()->GetView()->Update( footprint );
++        }
+ 
+         // add imported tracks (previous tracks are removed, therefore all are new)
+         for( PCB_TRACK* track : GetBoard()->Tracks() )
+-- 
+2.43.0
+

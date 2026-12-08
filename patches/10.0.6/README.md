@@ -87,6 +87,49 @@
 
 見送ったもの: ゾーンの塗りつぶしや保存の順番が本家の KiCad と変わるもの（!2662、!2481）、レビューで問題を指摘されているもの（!2786、!2380、!2377 ほか）、ファイルの形式が変わるもの、大きな新機能。
 
+## 本家の issue の仕分けから直したもの（2026-12）
+
+本家で開いたままの issue 1,862 件と MR 36 件を読んで仕分けた（`docs/issue-triage/`）うち、10.0.6 で起きていて直せたもの。
+本家のコミットや MR から持ってきたものは作者の名前をパッチに残している。それぞれの再現（本家 10.0.8・直す前・直した後で走らせた）は `docs/issue-triage/repro/`。
+
+| パッチ | 内容 | issue・元 |
+|---|---|---|
+| 0072 | Specctra のセッション（.ses）を読み込んだ後、動いたフットプリントの表示の箱を更新する（画面を動かすと部品が消えた） | MR [!2904](https://gitlab.com/kicad/code/kicad/-/merge_requests/2904)（作者のまま） |
+| 0073 | DRC: skew と via_count の違反の印に、違反したつながりの要素が全部載る（最後の 1 本だけだった） | [#26240](https://gitlab.com/kicad/code/kicad/-/issues/26240) |
+| 0074 | IPC-2581: 欄の制御文字（データシートから貼った U+0002 など）を空白にする（XML として読めないファイルになった） | [#26218](https://gitlab.com/kicad/code/kicad/-/issues/26218) |
+| 0075 | KiCad の外の Python から `pcbnew.WriteDRCReport()` を呼ぶと落ちる（ライブラリとの照合の試験を、PGM が無いときは飛ばす） | [#25755](https://gitlab.com/kicad/code/kicad/-/issues/25755) |
+| 0076 | Linux の AppImage で API のプラグインの venv が作れない（PYTHONHOME/PYTHONPATH を外す） | MR [!2617](https://gitlab.com/kicad/code/kicad/-/merge_requests/2617)（作者のまま）、[#24484](https://gitlab.com/kicad/code/kicad/-/issues/24484) |
+| 0077 | STEP: 20 層以上の基板でバックドリルの範囲の層を誤る（層の番号を層の数と比べていた）。試験 StepExporterBackdrillSpanUsesCopperOrder | MR [!2774](https://gitlab.com/kicad/code/kicad/-/merge_requests/2774) の 2 本目だけ（作者のまま。64 層の本体は取り込まない） |
+| 0078 | ルーター: 置いている途中のビアにも穴と穴の間隔の規則を効かせる | 本家 master d1191971d1（作者のまま）、[#24142](https://gitlab.com/kicad/code/kicad/-/issues/24142) |
+| 0079 | `kicad-cli pcb export dxf --exclude-value` が逆に効く（値を出さない指定で値だけ出た） | 本家 master 81b87abba1（作者のまま） |
+| 0080 | 「ライブラリからフットプリントを更新」でバリアント（DNP など）とユニットの情報が消える | 本家 master 5ce771499f（作者のまま）、[#26239](https://gitlab.com/kicad/code/kicad/-/issues/26239) |
+| 0081・0082 | ジョブセットの出力名の `${VARIANT}` が置き換わらない。0082 はうちの直し: 本家の修正がジョブのバリアントをプロジェクトのテキスト変数に書き込む（画面で走らせた後に保存すると .kicad_pro に残りうる）のを別の入れ物にし、本家の修正で効かなくなった `pcb export pdf` の `--define-var` を戻した | 本家 10.0 e9ce3b8b52（作者のまま）、[#24373](https://gitlab.com/kicad/code/kicad/-/issues/24373) |
+| 0083 | EasyEDA Pro: 空行や最後の改行のあるファイルが読めない（空行を null のレコードにして例外で止まった） | [#25817](https://gitlab.com/kicad/code/kicad/-/issues/25817) |
+| 0084 | SPICE のネットリストのネット名の `'` `{` `}` を `_` にする（ngspice が式として読んで止まった） | [#25640](https://gitlab.com/kicad/code/kicad/-/issues/25640) |
+| 0085 | STEP: 先頭に長いコメントのあるメーカーの STEP を STEP と見分ける（3D モデルが読まれなかった） | [#25610](https://gitlab.com/kicad/code/kicad/-/issues/25610) |
+| 0086 | 図枠の文字でプロジェクトのテキスト変数が別の変数を含むとき、展開し直す | [#25426](https://gitlab.com/kicad/code/kicad/-/issues/25426) |
+| 0087 | 当たり判定: 中心が四角の中にある円の「実際の距離」を 0 にする（DRC の報告の値が誤った）。別のネットのこうした重なりは、DRC が clearance でなく shorting_items（ショート）として出すようになる | [#25805](https://gitlab.com/kicad/code/kicad/-/issues/25805) |
+| 0088 | 当たり判定: 半径のとても大きい円弧と線分で、遠い線分も接していると出る（DRC の偽の違反） | [#25803](https://gitlab.com/kicad/code/kicad/-/issues/25803) |
+| 0089 | 当たり判定: 円弧を四角の輪郭でなく中身と比べる（パッドの中で終わる円弧の線が未接続と出た） | 本家 master 9959608ea0（作者のまま）、[#25395](https://gitlab.com/kicad/code/kicad/-/issues/25395) |
+| 0090 | 同じサブシートを何度も使ってバスをつなぎ替えると、バスの鎖が切れる | 本家 10.0 fe98594f54（作者のまま、10.0.7 から入っている）、[#24931](https://gitlab.com/kicad/code/kicad/-/issues/24931) |
+| 0091・0106 | XML のネットリスト（旧来の BOM の道具の元）が、選んだバリアントに従う。0106 はうちの直し: 本家の修正は部品ごとの `<variants>`（基との違い）を BOM のネットリストから消すが、KiCad 10 の XML の形を変えないよう残した（バリアントを選ばないときの出力は前とバイト単位で同じ） | 本家 master c903f9aba6（作者のまま） |
+| 0092 | XML のネットリストが 1 つのネットのピンの数の 2 乗の時間になる（出力は同じ） | [#26244](https://gitlab.com/kicad/code/kicad/-/issues/26244) |
+| 0093 | `kicad-cli sch export python-bom --variant`（0091 が要る） | [#25180](https://gitlab.com/kicad/code/kicad/-/issues/25180) |
+| 0094 | 部品位置のファイル: 値や参照番号のタブと改行を空白にする（行が割れた） | [#26154](https://gitlab.com/kicad/code/kicad/-/issues/26154) |
+| 0095 | ODB++: マスクやペーストだけのパッド（銅も穴も無い）を部品のピン（toeprint）に入れない | [#26184](https://gitlab.com/kicad/code/kicad/-/issues/26184) |
+| 0096 | 倍率を付けた PDF の部品のリンクの範囲がずれる | 本家 master 0c3cf23c1e（作者のまま）、[#24453](https://gitlab.com/kicad/code/kicad/-/issues/24453) |
+| 0097 | EasyEDA Pro: 基板外形の層の塗り（スロットの領域）を Edge.Cuts の図形にする（ゾーンになって基板を切り抜かなかった） | [#18665](https://gitlab.com/kicad/code/kicad/-/issues/18665) |
+| 0098 | P-CAD: 裏面の部品の文字を裏返し、部品の位置へ動かす（表のシルクの、部品と別の所に残った） | [#26229](https://gitlab.com/kicad/code/kicad/-/issues/26229) |
+| 0099 | 元に戻す・やり直すで、パッドとビアの「ゾーンがつながる層」の記録が消える | [#25879](https://gitlab.com/kicad/code/kicad/-/issues/25879) |
+| 0100 | IPC API: 多角形を書き戻すと、繰り返した閉じの点が消える（ライブラリとの不一致が出た） | [#25889](https://gitlab.com/kicad/code/kicad/-/issues/25889) |
+| 0101 | プロジェクトのネットクラス Default に線の太さが無いと、接続点が置けない | 本家 master c8eab111b6（作者のまま）、[#25344](https://gitlab.com/kicad/code/kicad/-/issues/25344) |
+| 0102 | テンプレートから作るとき、保存先の途中のフォルダ名がテンプレートの名前と同じだと別の場所に書く | [#25250](https://gitlab.com/kicad/code/kicad/-/issues/25250) |
+| 0103 | ジョブセットの部品位置で両面を 1 つのファイルにすると、設定した名前に「-all」「-pos」が付く。**振る舞いの変化**: 1 つのファイルのジョブは、設定した名前どおり（`名前.pos`、前は `名前-all.pos`）に出る。名前を設定していないときと表裏を別にするときは前と同じ | [#22818](https://gitlab.com/kicad/code/kicad/-/issues/22818)・[#20634](https://gitlab.com/kicad/code/kicad/-/issues/20634) |
+| 0104 | ジョブセットの回路図のプロットが、プロジェクトの「交差の飛び越し」の設定に従う（プロットの画面と同じ）。**振る舞いの変化**: `kicad-cli sch export pdf/svg` なども、プロジェクトで飛び越しを設定していれば `--draw-hop-over` なしで描く | [#25861](https://gitlab.com/kicad/code/kicad/-/issues/25861) |
+| 0105 | 読めない（JSON が崩れた）設定のファイル（ジョブセットなど）を、既定の中身で上書き・削除しない | [#23141](https://gitlab.com/kicad/code/kicad/-/issues/23141) |
+
+直す下書きを作ったが取り込まなかったもの（理由は `docs/issue-triage/` の表）: #23729（壊れたフットプリントのファイルを黙って飛ばす。エラーが見えなくなる）、#19870（IPC API の未実装の応答を変えるだけ）、#26073（IPC API の RunAction。動いている PCB エディタで確かめていない）。
+
 ## 確かめたこと
 
 - `test/regress.sh`（配線の手順 5 つと道具の確認 15 個）が、画面なし（DISPLAY なし）で全部 OK（Ubuntu 24.04、2026-09-29）。

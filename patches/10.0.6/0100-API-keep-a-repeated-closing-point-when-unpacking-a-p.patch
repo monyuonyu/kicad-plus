@@ -1,0 +1,99 @@
+From 80682144136da7480082a1af10dee0c4b7ae0b75 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 9 Dec 2026 07:16:58 +0900
+Subject: [PATCH] API: keep a repeated closing point when unpacking a polyline
+
+UnpackPolyLine() appended all the nodes and then called SetClosed().
+SetClosed() merges a last point equal to the first one, so a closed
+polygon that repeats its first point at the end (the file parser keeps
+it, and e.g. the SOT-223-3_TabPin2 library footprint has one) lost that
+point when a client wrote the item back unchanged with UpdateItems. The
+footprint then no longer matched its library version
+(lib_footprint_mismatch).
+
+Close the chain before appending, as the file parser does. A closing
+arc that ends on the first point is still merged as before.
+
+Fixes https://gitlab.com/kicad/code/kicad/-/issues/25889
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ common/api/api_utils.cpp        | 12 +++++++++++-
+ qa/tests/api/test_api_proto.cpp | 25 +++++++++++++++++++++++++
+ 2 files changed, 36 insertions(+), 1 deletion(-)
+
+diff --git a/common/api/api_utils.cpp b/common/api/api_utils.cpp
+index 5df10b764..86c4d2f5e 100644
+--- a/common/api/api_utils.cpp
++++ b/common/api/api_utils.cpp
+@@ -150,6 +150,11 @@ KICOMMON_API SHAPE_LINE_CHAIN UnpackPolyLine( const types::PolyLine& aInput )
+ {
+     SHAPE_LINE_CHAIN slc;
+ 
++    // Close the chain before adding the points, as the file parser does. Closing it afterwards
++    // drops a last point equal to the first one, but a polygon may repeat its closing point (some
++    // library footprints do), and writing an unchanged item back must not change it.
++    slc.SetClosed( aInput.closed() );
++
+     for( const types::PolyLineNode& node : aInput.nodes() )
+     {
+         if( node.has_point() )
+@@ -165,7 +170,12 @@ KICOMMON_API SHAPE_LINE_CHAIN UnpackPolyLine( const types::PolyLine& aInput )
+         }
+     }
+ 
+-    slc.SetClosed( aInput.closed() );
++    // A closing arc that ends on the first point still shares that point
++    if( aInput.closed() && aInput.nodes_size() > 0
++            && aInput.nodes( aInput.nodes_size() - 1 ).has_arc() )
++    {
++        slc.SetClosed( true );
++    }
+ 
+     return slc;
+ }
+diff --git a/qa/tests/api/test_api_proto.cpp b/qa/tests/api/test_api_proto.cpp
+index 98f2c93d5..cd5f9f036 100644
+--- a/qa/tests/api/test_api_proto.cpp
++++ b/qa/tests/api/test_api_proto.cpp
+@@ -25,7 +25,9 @@
+ #include <pcbnew_utils/board_test_utils.h>
+ #include <settings/settings_manager.h>
+ 
++#include <api/api_utils.h>
+ #include <api/board/board_types.pb.h>
++#include <geometry/shape_line_chain.h>
+ 
+ #include <board.h>
+ #include <footprint.h>
+@@ -165,4 +167,27 @@ BOOST_FIXTURE_TEST_CASE( Padstacks, PROTO_TEST_FIXTURE )
+         testProtoFromKiCadObject<kiapi::board::types::FootprintInstance>( footprint, m_board.get() );
+ }
+ 
++
++// A closed polygon may repeat its first point at the end (the file parser keeps it, and some
++// library footprints have one); writing it back unchanged through the API must keep it, or the
++// footprint no longer matches its library version
++BOOST_AUTO_TEST_CASE( PolyLineKeepsRepeatedClosingPoint )
++{
++    SHAPE_LINE_CHAIN chain;
++    chain.SetClosed( true );
++    chain.Append( VECTOR2I( 0, 0 ) );
++    chain.Append( VECTOR2I( 1000000, 0 ) );
++    chain.Append( VECTOR2I( 0, 1000000 ) );
++    chain.Append( VECTOR2I( 0, 0 ) );
++    BOOST_REQUIRE_EQUAL( chain.PointCount(), 4 );
++
++    kiapi::common::types::PolyLine msg;
++    kiapi::common::PackPolyLine( msg, chain );
++    SHAPE_LINE_CHAIN back = kiapi::common::UnpackPolyLine( msg );
++
++    BOOST_CHECK( back.IsClosed() );
++    BOOST_CHECK_EQUAL( back.PointCount(), 4 );
++    BOOST_CHECK( back.CLastPoint() == VECTOR2I( 0, 0 ) );
++}
++
+ BOOST_AUTO_TEST_SUITE_END()
+-- 
+2.43.0
+

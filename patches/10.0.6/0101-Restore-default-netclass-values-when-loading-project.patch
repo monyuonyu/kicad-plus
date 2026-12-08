@@ -1,0 +1,35 @@
+From 533b75920077f492dfc5a77a451d51fb9e81f430 Mon Sep 17 00:00:00 2001
+From: Seth Hillbrand <seth@kipro-pcb.com>
+Date: Wed, 9 Dec 2026 07:16:58 +0900
+Subject: [PATCH] Restore default netclass values when loading project settings
+
+Initialize Default properties before applying overrides so wire bounds
+are still valid (they look for the defaults)
+
+(cherry picked from commit c8eab111b6668b374b8e7105b2f3da4593b79b4b; the
+QA check of the original commit is left out because the test it extends,
+LegacyHeadlessLoadUsesItsProjectLibraries, is not in this tree)
+
+Fixes https://gitlab.com/kicad/code/kicad/-/issues/25344
+
+kicad-plus: prepared and applied with the help of Claude Opus 5.5.
+---
+ common/project/net_settings.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/common/project/net_settings.cpp b/common/project/net_settings.cpp
+index 31ec1c090..95c9f7ff8 100644
+--- a/common/project/net_settings.cpp
++++ b/common/project/net_settings.cpp
+@@ -130,7 +130,7 @@ NET_SETTINGS::NET_SETTINGS( JSON_SETTINGS* aParent, const std::string& aPath ) :
+             {
+                 wxString name = entry["name"];
+ 
+-                std::shared_ptr<NETCLASS> nc = std::make_shared<NETCLASS>( name, false );
++                std::shared_ptr<NETCLASS> nc = std::make_shared<NETCLASS>( name, name == NETCLASS::Default );
+ 
+                 if( entry.contains( "priority" ) && entry["priority"].is_number() )
+                     nc->SetPriority( entry["priority"].get<int>() );
+-- 
+2.43.0
+

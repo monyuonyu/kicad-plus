@@ -1,0 +1,79 @@
+From ce702e36160a169a1b7f9775ab246b7f18ccbf6d Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 9 Dec 2026 07:16:57 +0900
+Subject: [PATCH] Position files: keep each footprint on one line
+
+The reference and the value were written into the position file as
+they are.  A tab or a line break in a value (or a reference) split the
+footprint's row over several lines or added columns, in both the ASCII
+and the CSV formats, which breaks pick and place importers.
+
+Replace each run of tabs and line breaks with a single space when the
+footprint list is collected (the ASCII format then turns it into "_"
+like any other space).
+
+Fixes https://gitlab.com/kicad/code/kicad/-/issues/26154
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pcbnew/exporters/place_file_exporter.cpp | 37 ++++++++++++++++++++++--
+ 1 file changed, 34 insertions(+), 3 deletions(-)
+
+diff --git a/pcbnew/exporters/place_file_exporter.cpp b/pcbnew/exporters/place_file_exporter.cpp
+index 9b32bd016..fc6035648 100644
+--- a/pcbnew/exporters/place_file_exporter.cpp
++++ b/pcbnew/exporters/place_file_exporter.cpp
+@@ -56,6 +56,37 @@ static const char unit_text_inch[] = "## Unit = inches, Angle = deg.\n";
+ static const double conv_unit_mm = 1.0 / pcbIUScale.IU_PER_MM;             // units = mm
+ static const char unit_text_mm[] = "## Unit = mm, Angle = deg.\n";
+ 
++/**
++ * Replace each run of tabs and line breaks in \a aText with a single space.
++ *
++ * Every footprint must stay on one line of the position file, and a tab would be taken as a
++ * column separator by many importers.
++ */
++static wxString singleLine( const wxString& aText )
++{
++    wxString result;
++    bool     inRun = false;
++
++    for( wxUniChar c : aText )
++    {
++        if( c == '\t' || c == '\r' || c == '\n' )
++        {
++            if( !inRun )
++                result += ' ';
++
++            inRun = true;
++        }
++        else
++        {
++            result += c;
++            inRun = false;
++        }
++    }
++
++    return result;
++}
++
++
+ // Sort function use by GenerefootprintsPosition()
+ // sort is made by side (layer) top layer first
+ // then by reference increasing order
+@@ -159,9 +190,9 @@ std::string PLACE_FILE_EXPORTER::GenPositionData()
+ 
+         LIST_MOD item;
+         item.m_Footprint = footprint;
+-        item.m_Reference = footprint->Reference().GetShownText( false );
+-        item.m_Value     = UnescapeString( footprint->GetFieldValueForVariant( m_variant,
+-                                                               GetCanonicalFieldName( FIELD_T::VALUE ) ) );
++        item.m_Reference = singleLine( footprint->Reference().GetShownText( false ) );
++        item.m_Value     = singleLine( UnescapeString( footprint->GetFieldValueForVariant( m_variant,
++                                                               GetCanonicalFieldName( FIELD_T::VALUE ) ) ) );
+         item.m_Layer     = footprint->GetLayer();
+ 
+         lenRefText = std::max( lenRefText, (int) item.m_Reference.length() );
+-- 
+2.43.0
+

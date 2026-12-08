@@ -1,0 +1,42 @@
+From 399d49d9b2bb948bfb4c724f1d25792d6d4bbd09 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 9 Dec 2026 07:16:59 +0900
+Subject: [PATCH] Keep the configured name of a single position file from a job
+
+A position-file job that writes one file (both sides in a single file, as
+jobsets always use) decorated the configured output name with "-all"
+(and "-pos" for CSV) because m_nakedFilename is only set by
+"kicad-cli pcb export pos".  The jobset dialog lets the user type the
+file name, so "placement.pos" came out as "placement-all.pos".
+
+Only decorate the name when it was made up from the board file name,
+i.e. no output name was configured.  Writing front and back to separate
+files still adds the side suffixes, since they are needed to tell the two
+files apart.
+
+Fixes https://gitlab.com/kicad/code/kicad/-/issues/22818
+Fixes https://gitlab.com/kicad/code/kicad/-/issues/20634
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pcbnew/pcbnew_jobs_handler.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/pcbnew/pcbnew_jobs_handler.cpp b/pcbnew/pcbnew_jobs_handler.cpp
+index e2723349f..4709c9ed7 100644
+--- a/pcbnew/pcbnew_jobs_handler.cpp
++++ b/pcbnew/pcbnew_jobs_handler.cpp
+@@ -1972,7 +1972,9 @@ int PCBNEW_JOBS_HANDLER::JobExportPos( JOB* aJob )
+             bool back = aPosJob->m_side == JOB_EXPORT_PCB_POS::SIDE::BACK
+                             || aPosJob->m_side == JOB_EXPORT_PCB_POS::SIDE::BOTH;
+ 
+-            if( !aPosJob->m_nakedFilename )
++            // A single file takes the name the user configured as is; only the name we made
++            // up from the board file gets the side decoration.
++            if( !aPosJob->m_nakedFilename && aPosJob->GetConfiguredOutputPath().IsEmpty() )
+             {
+                 fn.SetName( PLACE_FILE_EXPORTER::DecorateFilename( fn.GetName(), front, back ) );
+ 
+-- 
+2.43.0
+

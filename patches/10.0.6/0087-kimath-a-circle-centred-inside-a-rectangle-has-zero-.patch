@@ -1,0 +1,74 @@
+From c566cc4f2007b905a9b244d7edcae40f4fb69254 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 9 Dec 2026 07:16:56 +0900
+Subject: [PATCH] kimath: a circle centred inside a rectangle has zero actual
+ clearance
+
+Collide( SHAPE_RECT, SHAPE_CIRCLE ) reported the collision of a circle
+whose centre lies inside the rectangle, but returned the distance from
+the centre to the nearest side minus the radius as the actual
+clearance, a positive value for an overlap. Report 0 when the centre is
+inside.
+
+Fixes https://gitlab.com/kicad/code/kicad/-/issues/25805
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ libs/kimath/src/geometry/shape_collisions.cpp |  2 +-
+ .../geometry/test_shape_rect_corner.cpp       | 23 +++++++++++++++++++
+ 2 files changed, 24 insertions(+), 1 deletion(-)
+
+diff --git a/libs/kimath/src/geometry/shape_collisions.cpp b/libs/kimath/src/geometry/shape_collisions.cpp
+index 6ab303466..230ef6f7b 100644
+--- a/libs/kimath/src/geometry/shape_collisions.cpp
++++ b/libs/kimath/src/geometry/shape_collisions.cpp
+@@ -135,7 +135,7 @@ static inline bool Collide( const SHAPE_RECT& aA, const SHAPE_CIRCLE& aB, int aC
+             *aLocation = nearest;
+ 
+         if( aActual )
+-            *aActual = std::max( 0, (int) sqrt( nearest_side_dist_sq ) - r );
++            *aActual = inside ? 0 : std::max( 0, (int) sqrt( nearest_side_dist_sq ) - r );
+ 
+         if( aMTV )
+         {
+diff --git a/qa/tests/libs/kimath/geometry/test_shape_rect_corner.cpp b/qa/tests/libs/kimath/geometry/test_shape_rect_corner.cpp
+index 07e450fd9..20bbe0785 100644
+--- a/qa/tests/libs/kimath/geometry/test_shape_rect_corner.cpp
++++ b/qa/tests/libs/kimath/geometry/test_shape_rect_corner.cpp
+@@ -24,6 +24,7 @@
+ #include <qa_utils/wx_utils/unit_test_utils.h>
+ #include <boost/test/unit_test.hpp>
+ 
++#include <geometry/shape_circle.h>
+ #include <geometry/shape_rect.h>
+ 
+ BOOST_AUTO_TEST_CASE( ShapeRectCornerRadius )
+@@ -32,3 +33,25 @@ BOOST_AUTO_TEST_CASE( ShapeRectCornerRadius )
+     rect.SetRadius( 2 );
+     BOOST_CHECK_EQUAL( rect.GetRadius(), 2 );
+ }
++
++
++/**
++ * A circle whose centre is inside a solid rectangle overlaps it, so the actual clearance is 0,
++ * not the distance from the centre to the nearest side.
++ * See https://gitlab.com/kicad/code/kicad/-/issues/25805
++ */
++BOOST_AUTO_TEST_CASE( ShapeRectContainedCircleActual )
++{
++    SHAPE_RECT   rect( VECTOR2I( 0, 0 ), VECTOR2I( 4000000, 4000000 ) );
++    SHAPE_CIRCLE inside( VECTOR2I( 2000000, 2000000 ), 300000 );
++    SHAPE_CIRCLE outside( VECTOR2I( 5000000, 2000000 ), 300000 );
++    int          actual = -1;
++
++    BOOST_CHECK( rect.Collide( &inside, 200000, &actual ) );
++    BOOST_CHECK_EQUAL( actual, 0 );
++
++    // Outside the rectangle the gap to the nearest side is still reported
++    actual = -1;
++    BOOST_CHECK( rect.Collide( &outside, 1000000, &actual ) );
++    BOOST_CHECK_EQUAL( actual, 700000 );
++}
+-- 
+2.43.0
+

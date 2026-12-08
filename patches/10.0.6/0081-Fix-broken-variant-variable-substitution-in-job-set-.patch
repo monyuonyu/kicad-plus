@@ -1,0 +1,174 @@
+From 44c7a2f63ac0a6b627634e635f9816fc14faadec Mon Sep 17 00:00:00 2001
+From: Wayne Stambaugh <stambaughw@gmail.com>
+Date: Wed, 2 Dec 2026 15:57:28 -0500
+Subject: [PATCH] Fix broken variant variable substitution in job set paths.
+
+Manual cherry pick of commit b280ae385ce1fd13690f9f5e37723a108cb1ba7d.
+
+Fixes https://gitlab.com/kicad/code/kicad/-/work_items/26115
+---
+ common/jobs/job.cpp                  | 19 +++++++++++++++++++
+ common/jobs/job.h                    |  2 ++
+ common/jobs/job_export_pcb_plot.cpp  |  9 +++++++++
+ common/jobs/job_export_pcb_plot.h    |  2 ++
+ common/jobs/job_export_sch_plot.cpp  | 11 ++++++++++-
+ common/jobs/job_export_sch_plot.h    |  4 +++-
+ kicad/cli/command_pcb_export_pdf.cpp |  7 ++++++-
+ 7 files changed, 51 insertions(+), 3 deletions(-)
+
+diff --git a/common/jobs/job.cpp b/common/jobs/job.cpp
+index 1245f32f1..541ba3fb2 100644
+--- a/common/jobs/job.cpp
++++ b/common/jobs/job.cpp
+@@ -102,10 +102,15 @@ wxString JOB::ResolveOutputPath( const wxString& aPath, bool aPathIsDirectory, P
+     std::function<bool( wxString* )> textResolver =
+             [&]( wxString* token ) -> bool
+             {
++                if( TextVarOverrideResolver( token ) )
++                    return true;
++
+                 if( m_titleBlock.TextVarResolver( token, aProject ) )
+                     return true;
++
+                 if( aProject )
+                     return aProject->TextVarResolver( token );
++
+                 return false;
+             };
+ 
+@@ -171,6 +176,20 @@ void JOB::SetConfiguredOutputPath( const wxString& aPath )
+ }
+ 
+ 
++bool JOB::TextVarOverrideResolver( wxString* aToken ) const
++{
++    wxCHECK( aToken, false );
++
++    if( m_varOverrides.count( *aToken ) )
++    {
++        *aToken = m_varOverrides.at( *aToken );
++        return true;
++    }
++
++    return false;
++}
++
++
+ KICOMMON_API void to_json( nlohmann::json& j, const JOB& f )
+ {
+     f.ToJson( j );
+diff --git a/common/jobs/job.h b/common/jobs/job.h
+index b4f87c34b..601f40ffc 100644
+--- a/common/jobs/job.h
++++ b/common/jobs/job.h
+@@ -257,6 +257,8 @@ public:
+ 
+     bool GetOutputPathIsDirectory() const { return m_outputPathIsDirectory; }
+ 
++    bool TextVarOverrideResolver( wxString* aToken ) const;
++
+ protected:
+     std::string                  m_type;
+     std::map<wxString, wxString> m_varOverrides;
+diff --git a/common/jobs/job_export_pcb_plot.cpp b/common/jobs/job_export_pcb_plot.cpp
+index 678461bb1..02abdfc9a 100644
+--- a/common/jobs/job_export_pcb_plot.cpp
++++ b/common/jobs/job_export_pcb_plot.cpp
+@@ -107,3 +107,12 @@ JOB_EXPORT_PCB_PLOT::JOB_EXPORT_PCB_PLOT( PLOT_FORMAT aFormat, const std::string
+ 
+     m_params.emplace_back( new JOB_PARAM<wxString>( "variant", &m_variant, m_variant ) );
+ }
++
++
++void JOB_EXPORT_PCB_PLOT::FromJson( const nlohmann::json& aJson )
++{
++    JOB::FromJson( aJson );
++
++    if( aJson.contains( "variant" ) )
++        m_varOverrides[wxString( "VARIANT" )] = wxString( aJson.at( "variant" ) );
++}
+diff --git a/common/jobs/job_export_pcb_plot.h b/common/jobs/job_export_pcb_plot.h
+index dc73e5ed8..f0a13afab 100644
+--- a/common/jobs/job_export_pcb_plot.h
++++ b/common/jobs/job_export_pcb_plot.h
+@@ -41,6 +41,8 @@ public:
+ 
+     JOB_EXPORT_PCB_PLOT( PLOT_FORMAT aFormat, const std::string& aType, bool aOutputIsDirectory );
+ 
++    void FromJson( const nlohmann::json& aJson ) override;
++
+ public:
+     std::optional<wxString> m_argLayers;
+     std::optional<wxString> m_argCommonLayers;
+diff --git a/common/jobs/job_export_sch_plot.cpp b/common/jobs/job_export_sch_plot.cpp
+index de106883b..17c59f723 100644
+--- a/common/jobs/job_export_sch_plot.cpp
++++ b/common/jobs/job_export_sch_plot.cpp
+@@ -102,6 +102,15 @@ JOB_EXPORT_SCH_PLOT::JOB_EXPORT_SCH_PLOT( bool aOutputIsDirectory ) :
+ }
+ 
+ 
++void JOB_EXPORT_SCH_PLOT::FromJson( const nlohmann::json& aJson )
++{
++    JOB::FromJson( aJson );
++
++    if( aJson.contains( "variant_name" ) )
++        m_varOverrides[wxString( "VARIANT" )] = wxString( aJson.at( "variant_name" ) );
++}
++
++
+ JOB_EXPORT_SCH_PLOT_PDF::JOB_EXPORT_SCH_PLOT_PDF( bool aOutputIsDirectory ) :
+ 		JOB_EXPORT_SCH_PLOT( aOutputIsDirectory )
+ {
+@@ -200,4 +209,4 @@ REGISTER_JOB( sch_export_plot_ps, _HKI( "Schematic: Export Postscript" ), KIWAY:
+ REGISTER_JOB( sch_export_plot_dxf, _HKI( "Schematic: Export DXF" ), KIWAY::FACE_SCH,
+               JOB_EXPORT_SCH_PLOT_DXF );
+ REGISTER_JOB( sch_export_plot_pdf, _HKI( "Schematic: Export PDF" ), KIWAY::FACE_SCH,
+-              JOB_EXPORT_SCH_PLOT_PDF );
+\ No newline at end of file
++              JOB_EXPORT_SCH_PLOT_PDF );
+diff --git a/common/jobs/job_export_sch_plot.h b/common/jobs/job_export_sch_plot.h
+index 3dc9e482f..ea3e20f65 100644
+--- a/common/jobs/job_export_sch_plot.h
++++ b/common/jobs/job_export_sch_plot.h
+@@ -71,6 +71,8 @@ public:
+ 
+     // Variant names to export. Empty vector means default variant only.
+     std::vector<wxString> m_variantNames;
++
++    void FromJson( const nlohmann::json& aJson ) override;
+ };
+ 
+ 
+@@ -117,4 +119,4 @@ public:
+     wxString GetDefaultDescription() const override;
+ };
+ 
+-#endif
+\ No newline at end of file
++#endif
+diff --git a/kicad/cli/command_pcb_export_pdf.cpp b/kicad/cli/command_pcb_export_pdf.cpp
+index 0a4dff245..057bf6a8b 100644
+--- a/kicad/cli/command_pcb_export_pdf.cpp
++++ b/kicad/cli/command_pcb_export_pdf.cpp
+@@ -140,11 +140,16 @@ int CLI::PCB_EXPORT_PDF_COMMAND::doPerform( KIWAY& aKiway )
+     pdfJob->m_filename = m_argInput;
+     pdfJob->SetConfiguredOutputPath( m_argOutput );
+     pdfJob->m_drawingSheet = m_argDrawingSheet;
+-    pdfJob->SetVarOverrides( m_argDefineVars );
+ 
+     if( !m_argVariantNames.empty() )
+         pdfJob->m_variant = m_argVariantNames.front();
+ 
++    std::map<wxString, wxString> varOverrides = pdfJob->GetVarOverrides();
++
++    varOverrides[wxString( "VARIANT" )] = pdfJob->m_variant;
++
++    pdfJob->SetVarOverrides( varOverrides );
++
+     if( !wxFile::Exists( pdfJob->m_filename ) )
+     {
+         wxFprintf( stderr, _( "Board file does not exist or is not accessible\n" ) );
+-- 
+2.43.0
+

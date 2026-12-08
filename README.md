@@ -93,6 +93,7 @@ For each version, the change list gives the source (upstream commit or MR), the 
 
 - [10.0.6](patches/10.0.6/README.md): this repository's improvements (headless routing commands, location and layer in DRC JSON, rerouting around moved parts, Gerber comparison, etc.) and **11 upstream MRs** (errors in ODB++ and IPC-2581 fabrication output, variant support in the schematic parity check, a file for `--theme`, etc.)
 - [8.0.9](patches/8.0.9/README.md): 00–08 (19 router fixes, features backported from KiCad 9–11, etc.)
+- [Upstream issue and MR triage](docs/issue-triage/README.md) (in Japanese): every open upstream KiCad issue and MR, with whether it is fixed here and why (fixes come with a reproduction script)
 
 No feature that changes the file format is included.
 

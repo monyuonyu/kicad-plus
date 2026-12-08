@@ -1928,22 +1928,22 @@
   "batch_04": {
    "first": 25268,
    "last": 24899,
-   "done": false
+   "done": true
   },
   "batch_05": {
    "first": 24897,
    "last": 24386,
-   "done": false
+   "done": true
   },
   "batch_06": {
    "first": 24383,
    "last": 23688,
-   "done": false
+   "done": true
   },
   "batch_07": {
    "first": 23682,
    "last": 23157,
-   "done": false
+   "done": true
   },
   "batch_08": {
    "first": 23141,

@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kicad-plus — 画面なしで基板を扱える KiCad の改良版（非公式）</title>
+<meta name="description" content="kicad-plus is an unofficial enhanced KiCad (10.0.6 / 8.0.9) with headless tools for boards and schematics: DRC with a summary, routing and moving parts from a script, 3D rendering, fabrication output checks, circuit simulation. Files stay in the normal KiCad format.">
+<link rel="canonical" href="https://monyuonyu.github.io/kicad-plus/">
+<style>
+body{font-family:system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;max-width:760px;margin:2.5rem auto;padding:0 1.2rem;line-height:1.7;color:#222;background:#fff}
+h1{font-size:1.6rem;margin-bottom:.2rem}h2{font-size:1.15rem;margin-top:2rem;border-bottom:1px solid #ddd}
+.sub{color:#555;margin-top:0}code,pre{background:#f4f4f4;border-radius:4px}pre{padding:.8rem;overflow-x:auto;font-size:.9rem}
+a{color:#0a58ca}.note{color:#555;font-size:.9rem;margin-top:2.5rem;border-top:1px solid #ddd;padding-top:1rem}
+</style>
+</head>
+<body>
+<h1>kicad-plus</h1>
+<p class="sub">画面なしで基板と回路図を扱える、KiCad の改良版（非公式）<br>An unofficial enhanced KiCad that works on boards and schematics without a GUI</p>
+
+<p>KiCad 10.0.6（おすすめ）と 8.0.9 に、コマンドラインの道具と本家の修正を足した版です。保存形式は同じ版の KiCad と同じなので、編集したファイルはそのまま普通の KiCad で開けます。</p>
+<p><a href="https://github.com/monyuonyu/kicad-plus/releases/latest">ダウンロード（最新版）</a> ・ <a href="https://github.com/monyuonyu/kicad-plus">ソースと説明（GitHub）</a></p>
+
+<h2>できること</h2>
+<ul>
+<li>DRC・ERC の結果を種類ごとにまとめる。DRC が「違反 0」でも見逃す点も調べる</li>
+<li>部品の移動と配線を手順ファイルで（押しのけ配線ルーター、Freerouting での自動配線）</li>
+<li>3D の画像、STEP、製造データ（ガーバー・ドリル）を画面なしで作り、入稿用の zip にまとめる</li>
+<li>回路図の編集、基板への反映、部品表の確認、回路シミュレーション（ngspice）</li>
+<li>サーバー・CI・AI エージェントからそのまま動く（Linux 版は必要なライブラリを同梱）</li>
+</ul>
+<pre>kicad-plus drc board.kicad_pcb
+kicad-plus render board.kicad_pcb iso
+kicad-plus fab board.kicad_pcb -o board.zip</pre>
+
+<h2>English</h2>
+<p>KiCad 10.0.6 (recommended) and 8.0.9 with command-line tools and fixes taken from upstream merge requests: summarized DRC/ERC, scripted part moves and routing (push-and-shove router, Freerouting), 3D rendering, STEP and fabrication output without a GUI, schematic edits, BOM checks and ngspice simulation. Files keep the normal KiCad format of the same version. Builds for Windows and Linux (Ubuntu 24.04, libraries bundled for headless servers and CI).</p>
+<p><a href="https://github.com/monyuonyu/kicad-plus/releases/latest">Download</a> · <a href="https://github.com/monyuonyu/kicad-plus">Source and documentation</a></p>
+
+<p class="note">kicad-plus は個人による非公式の版で、KiCad の開発元とは関係がなく、その承認も受けていません。KiCad 本体は <a href="https://www.kicad.org/">kicad.org</a> へ。ライセンスは GPL-3.0-or-later（KiCad と同じ）。<br>
+kicad-plus is an unofficial build by an individual and is not affiliated with or endorsed by the KiCad project. For KiCad itself see <a href="https://www.kicad.org/">kicad.org</a>. License: GPL-3.0-or-later.</p>
+</body>
+</html>

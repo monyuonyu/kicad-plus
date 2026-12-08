@@ -1948,22 +1948,22 @@
   "batch_08": {
    "first": 23141,
    "last": 22469,
-   "done": false
+   "done": true
   },
   "batch_09": {
    "first": 22461,
    "last": 21705,
-   "done": false
+   "done": true
   },
   "batch_10": {
    "first": 21703,
    "last": 20681,
-   "done": false
+   "done": true
   },
   "batch_11": {
    "first": 20679,
    "last": 19476,
-   "done": false
+   "done": true
   },
   "batch_12": {
    "first": 19467,

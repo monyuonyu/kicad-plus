@@ -211,4 +211,6 @@ and also checks each tool individually.
 
 ## License
 
+kicad-plus is an unofficial build by an individual and is not affiliated with or endorsed by the KiCad project. For KiCad itself see [kicad.org](https://www.kicad.org/) and [its source](https://gitlab.com/kicad/code/kicad).
+
 GPL-3.0-or-later (same as KiCad). KiCad itself is by the KiCad developers, and the authors of changes taken from upstream are recorded in each patch.

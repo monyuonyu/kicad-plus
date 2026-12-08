@@ -204,4 +204,6 @@ KiCad 8.0.9 に付いてくるデモの基板（pic_programmer）と回路図（
 
 ## ライセンス
 
+kicad-plus は個人による非公式の版で、KiCad の開発元とは関係がなく、その承認も受けていません。KiCad 本体は [kicad.org](https://www.kicad.org/)・[ソース](https://gitlab.com/kicad/code/kicad) へ。
+
 GPL-3.0-or-later（KiCad と同じ）。KiCad 本体は KiCad の開発者によるもので、本家から取り込んだ変更の作者は各パッチに記録しています。

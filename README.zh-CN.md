@@ -203,4 +203,6 @@ kicad-plus test        # = test/regress.sh（几十秒）
 
 ## 许可证
 
+kicad-plus 是个人制作的非官方版本，与 KiCad 项目无关，也未获其认可。KiCad 本体请见 [kicad.org](https://www.kicad.org/) 和[源代码](https://gitlab.com/kicad/code/kicad)。
+
 GPL-3.0-or-later（与 KiCad 相同）。KiCad 本体由 KiCad 开发者编写，从上游引入的修改的作者记录在各个补丁中。

@@ -1988,17 +1988,17 @@
   "batch_16": {
    "first": 13310,
    "last": 9189,
-   "done": false
+   "done": true
   },
   "batch_17": {
    "first": 9165,
    "last": 4122,
-   "done": false
+   "done": true
   },
   "batch_18": {
    "first": 4091,
    "last": 1777,
-   "done": false
+   "done": true
   }
  },
  "mrs_done": false,

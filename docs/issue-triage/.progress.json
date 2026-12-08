@@ -1968,22 +1968,22 @@
   "batch_12": {
    "first": 19467,
    "last": 18358,
-   "done": false
+   "done": true
   },
   "batch_13": {
    "first": 18325,
    "last": 17191,
-   "done": false
+   "done": true
   },
   "batch_14": {
    "first": 17190,
    "last": 15770,
-   "done": false
+   "done": true
   },
   "batch_15": {
    "first": 15766,
    "last": 13311,
-   "done": false
+   "done": true
   },
   "batch_16": {
    "first": 13310,

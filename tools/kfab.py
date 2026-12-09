@@ -2,7 +2,7 @@
 """
 kfab: 発注前の確認と、基板屋への入稿データ(kicad-plus fab。2026-10-29)
 
-  kicad-plus fab <基板.kicad_pcb> [-o 入稿.zip] [--name brake] [--paste] [--assembly] [--jlcpcb]
+  kicad-plus fab <基板.kicad_pcb> [入稿.zip | -o 入稿.zip] [--name brake] [--paste] [--assembly] [--jlcpcb]
                  [--check-only] [--force] [--json]
 
   出力は zip ファイル 1 つ(フォルダではない)。既定は基板の隣の <基板名>_入稿.zip。
@@ -11,7 +11,8 @@ kfab: 発注前の確認と、基板屋への入稿データ(kicad-plus fab。20
      - 製造データの出力設定のドリルマーク(drillshape)が「なし」でない(穴の位置に印が入ったガーバーになる)
      - DRC の要確認(違反・未配線・回路図との不一致。kicad-plus drc と同じ数え方)
      - 基板の外形(Edge.Cuts)が無い
-  2. ガーバー(銅箔の全層・レジスト・シルク・外形。--paste でペースト。ドリルマークなし)と、ドリル(Excellon、mm、
+  2. ガーバー(銅箔の全層・レジスト・シルク・外形。--paste でペースト。ドリルマークは基板の出力設定にかかわらず
+     必ずなし)と、ドリル(Excellon、mm、
      めっき穴とめっき無しの穴を 1 つにまとめる)を書き、要る層がそろっているかを確かめて zip に
   中身は P板.com の入稿の形(ガーバー RS-274X ＋ Excellon のドリル 1 本、mm、ドリルマークなし)。ほかの基板屋も同じ形で受ける
   --name: zip の中のファイル名とガーバーの %TF.ProjectId に使う名前(英字。基板の名前が日本語だと、ファイル名が
@@ -213,6 +214,7 @@ def main():
     ap = argparse.ArgumentParser(prog="kicad-plus fab", description=__doc__.split("\n")[1],
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__.split("\n", 2)[2])
     ap.add_argument("board", metavar="基板.kicad_pcb")
+    ap.add_argument("out", nargs="?", metavar="入稿.zip", help="-o と同じ(kicad-plus fab 基板 入稿.zip の形)")
     ap.add_argument("-o", "--output", metavar="入稿.zip",
                     help="書き出す zip ファイル(フォルダではない。既定は基板の隣の <基板名>_入稿.zip)")
     ap.add_argument("--paste", action="store_true", help="ペースト層も入れる(メタルマスク用)")
@@ -223,6 +225,9 @@ def main():
     ap.add_argument("--jlcpcb", action="store_true", help="JLCPCB の形の部品表(BOM)と実装位置(CPL)も zip の隣に")
     ap.add_argument("--json", action="store_true", help="結果を JSON で(written が null なら zip は無い)")
     a = ap.parse_args()
+    if a.out and a.output and a.out != a.output:
+        ap.error(f"出力が 2 つ: {a.out} と -o {a.output}")
+    a.output = a.output or a.out
     board = Path(a.board)
     if not board.is_file() or board.suffix != ".kicad_pcb":
         print(f"基板(.kicad_pcb)がない: {board}", file=sys.stderr)

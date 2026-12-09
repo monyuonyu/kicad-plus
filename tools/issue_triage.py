@@ -123,6 +123,8 @@ def render():
         "",
         "本家への書き込み（コメント・MR・issue）はしていない。本家へ返す文面は本人が書く。",
         "",
+        "本家の issue が無い、うちで見つけた不具合の候補は [local-findings.md](local-findings.md)。",
+        "",
         "見た issue: %d 件 / 開いている %d 件（%s 時点）（%s）" % (seen_i, len(p.get("open_issues", [])), p.get("snapshot", "?"), counts(issues)),
         "",
         "見た MR: %d 件 / 開いている %d 件（%s）" % (seen_m, len(p.get("open_mrs", [])), counts(mrs)),

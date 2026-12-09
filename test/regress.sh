@@ -243,6 +243,20 @@ chk "kicad-plus bom export --check-urls の確かめ方(開ける・HEAD を受�
 chk "kicad-plus fab(確認で止まる。--force で外形とレジストのある zip、ドリル 1 本)" "rm -rf now/fab && mkdir -p now/fab && cp in.kicad_pcb in.kicad_pro now/fab/; kicad-plus fab now/fab/in.kicad_pcb --json > now/fab/check.json; test \$? -eq 3 && test ! -e now/fab/in_入稿.zip && python3 -c \"import json; d=json.load(open('now/fab/check.json')); assert {c['kind'] for c in d['checks']}=={'drill_marks','drc'}, d\" && kicad-plus fab now/fab/in.kicad_pcb --force > now/fab/force.log; test \$? -eq 1 && test -s now/fab/in_入稿.zip && grep -q '^→ 入稿の zip: now/fab/in_入稿.zip' now/fab/force.log && python3 -c \"import zipfile; n=zipfile.ZipFile('now/fab/in_入稿.zip').namelist(); assert any(x.endswith('.gm1') for x in n) and any(x.endswith('.gts') for x in n) and [x for x in n if x.endswith('.drl')]==['in.drl'], n\" && grep -q 'unit\\|METRIC' <(unzip -p now/fab/in_入稿.zip in.drl)"
 chk "kicad-plus fab --name(zip の中のファイル名とガーバーの ProjectId が英字の名前)" "kicad-plus fab now/fab/in.kicad_pcb --force --name brake -o now/fab/named.zip > /dev/null 2>&1; python3 -c \"import zipfile; z=zipfile.ZipFile('now/fab/named.zip'); n=z.namelist(); assert 'brake.drl' in n and all(x.startswith('brake') for x in n), n; g=[x for x in n if x.endswith('.gtl')][0]; assert b'%TF.ProjectId,brake,' in z.read(g)\""
 chk "kicad-plus fab -o に .zip が無ければ足す(終了コード 1 = 作った・引っかかりあり、JSON の zip の場所)" "kicad-plus fab now/fab/in.kicad_pcb --force -o now/fab/order --json > now/fab/order.json; test \$? -eq 1 && test -s now/fab/order.zip && test ! -e now/fab/order && python3 -c \"import json; d=json.load(open('now/fab/order.json')); assert d['written']['zip']=='now/fab/order.zip' and d['exit_code']==1, d\""
+# ドリルマーク: in.kicad_pcb の出力設定は drillshape 1。fab の zip の銅箔も、kicad-cli-plus の --board-plot-params も
+# 印なし（出力設定を使わない書き出しとガーバーの中身が同じ）。fab は 基板 入稿.zip の形でも書く
+gbody() { grep -v -e '^%TF.CreationDate' -e '^G04' -e '^%TF.GenerationSoftware' -e '^%TF.ProjectId' -e '^%TF.SameCoordinates' "$1"; }
+fab_marks() {
+  rm -rf now/fab/dm && mkdir -p now/fab/dm/plain now/fab/dm/params now/fab/dm/zip || return 1
+  kicad-plus fab now/fab/in.kicad_pcb now/fab/dm/pos.zip --force > /dev/null 2>&1; test $? -eq 1 && test -s now/fab/dm/pos.zip || return 1
+  python3 -c "import zipfile; zipfile.ZipFile('now/fab/dm/pos.zip').extractall('now/fab/dm/zip')" || return 1
+  kicad-cli-plus pcb export gerbers --layers F.Cu -o now/fab/dm/plain/ now/fab/in.kicad_pcb > /dev/null 2>&1 || return 1
+  kicad-cli-plus pcb export gerbers --board-plot-params -o now/fab/dm/params/ now/fab/in.kicad_pcb > /dev/null 2>&1 || return 1
+  grep -q '(drillshape 1)' now/fab/in.kicad_pcb || return 1
+  cmp -s <(gbody now/fab/dm/plain/in-top_layer.gtl) <(gbody now/fab/dm/zip/in-top_layer.gtl) || return 1
+  cmp -s <(gbody now/fab/dm/plain/in-top_layer.gtl) <(gbody now/fab/dm/params/in-top_layer.gtl)
+}
+chk "ドリルマーク: fab の zip（基板 入稿.zip の形）と --board-plot-params のガーバーに穴の印が入らない（出力設定は drillshape 1）" "fab_marks"
 # 実装用（現場のレポート 2026-12-09 の欲しい物 5）: --assembly で部品表と実装位置、--jlcpcb で JLCPCB の BOM と CPL。
 # C1 に欄 LCSC、R1 は実装しない（DNP）→ どちらの表にも R1 は無く、BOM の C1 に LCSC の品番、ガーバーの zip には入れない
 kicad-python - now/fab/in.kicad_pcb <<'PY' > /dev/null 2>&1

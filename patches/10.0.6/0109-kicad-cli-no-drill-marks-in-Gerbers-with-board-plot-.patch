@@ -1,0 +1,36 @@
+From f92978bdd4ced97775ab1488b2da2a25c8374341 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 9 Dec 2026 23:21:08 +0900
+Subject: [PATCH] kicad-cli: no drill marks in Gerbers with --board-plot-params
+
+The plot dialog forces drill marks off for Gerber, and pcb export gerbers
+without --board-plot-params does too, but with --board-plot-params the
+board's drill mark setting (often left at 'small' from a PDF plot) went into
+every copper and mask layer.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pcbnew/pcbnew_jobs_handler.cpp | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/pcbnew/pcbnew_jobs_handler.cpp b/pcbnew/pcbnew_jobs_handler.cpp
+index 4709c9ed7..f8b9e62ba 100644
+--- a/pcbnew/pcbnew_jobs_handler.cpp
++++ b/pcbnew/pcbnew_jobs_handler.cpp
+@@ -1404,7 +1404,13 @@ int PCBNEW_JOBS_HANDLER::JobExportGerbers( JOB* aJob )
+         PCB_PLOT_PARAMS plotOpts;
+ 
+         if( aGerberJob->m_useBoardPlotParams )
++        {
+             plotOpts = boardPlotOptions;
++            // Gerbers never get drill marks: the plot dialog forces "none" for Gerber, and the
++            // job path without --board-plot-params does the same. A board whose plot settings
++            // were last used for a PDF with drill marks must not put them in the copper layers.
++            plotOpts.SetDrillMarksType( DRILL_MARKS::NO_DRILL_SHAPE );
++        }
+         else
+             PCB_PLOTTER::PlotJobToPlotOpts( plotOpts, aGerberJob, *m_reporter );
+ 
+-- 
+2.43.0
+

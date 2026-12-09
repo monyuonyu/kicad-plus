@@ -143,10 +143,10 @@ def main():
         if a.out and not kwork.same_file(a.out, a.pcb):
             ap.error("--in-place と別の出力は一緒に使えない")
         a.out = a.pcb
+    elif a.out and kwork.same_file(a.out, a.pcb):
+        ap.error("出力が元の基板と同じ。上書きするなら --in-place(前の版は .kicad-plus/backup/ に控える)")
     if not a.out and not a.dry_run:
         ap.error("出力の基板(-o)を指定する(元の基板を上書きするなら --in-place。見るだけなら --dry-run)")
-    if a.out and Path(a.out).resolve() == Path(a.pcb).resolve():
-        ap.error("出力が元の基板と同じ。別の名前にする")
     for f in (a.sch, a.pcb):
         if not Path(f).is_file():
             ap.error(f"ファイルがない: {f}")

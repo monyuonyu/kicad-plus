@@ -85,6 +85,30 @@ def backup(board, step):
     return dst
 
 
+def unplaced(board):
+    """未配置の部品: 外形（Edge.Cuts）のある基板で、部品の中心が外形の外にあるもの（pcbsync などが基板の外に
+    仮置きした部品）。パッドの無い部品（ロゴなど）は数えない。[(部品番号, x, y)]。外形が無ければ空。
+    board は pcbnew の BOARD"""
+    import pcbnew
+    if not any(d.GetLayer() == pcbnew.Edge_Cuts for d in board.GetDrawings()):
+        return []
+    poly = pcbnew.SHAPE_POLY_SET()
+    try:
+        ok = board.GetBoardPolygonOutlines(poly, False)
+    except TypeError:   # 8.0.9 は引数の形が違う
+        ok = board.GetBoardPolygonOutlines(poly)
+    if not ok or poly.OutlineCount() == 0:
+        return []
+    out = []
+    for f in board.GetFootprints():
+        if len(f.Pads()) == 0:
+            continue
+        c = f.GetBoundingBox(False).Centre()
+        if not poly.Contains(c):
+            out.append((f.GetReference(), round(pcbnew.ToMM(f.GetPosition().x), 2), round(pcbnew.ToMM(f.GetPosition().y), 2)))
+    return sorted(out, key=lambda r: (re.sub(r"\d", "", r[0]), int(re.sub(r"\D", "", r[0]) or 0)))
+
+
 def note(board, saved):
     """上書きしたときの 1 行の案内"""
     return f"（上書き。前の版は {os.path.relpath(saved)} に控えた。戻すには kicad-plus undo {os.path.relpath(board)}）" if saved else ""

@@ -1,0 +1,448 @@
+From c315921e14e3a1c2abbdc0e7b4dd2534a7155c56 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 9 Dec 2026 23:16:46 +0900
+Subject: [PATCH] kicad_route: report unplaced parts, exit 1 on failure, place
+ <ref> auto
+
+- At the end, list footprints left outside the board outline (unplaced) and
+  exit 1 when any step failed or any part is unplaced (was 3 on failure and 0
+  with unplaced parts, so an automated flow went on to autorouting).
+- route and autoroute refuse endpoints on unplaced parts and warn once when
+  other parts are still outside.
+- findspace with no candidate is a failure.
+- place <ref> auto [step] [area]: place at the best findspace candidate,
+  preferring the current rotation, trying up to 8 candidates.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ qa/tools/pns/kicad_route_main.cpp | 310 ++++++++++++++++++++++++++++--
+ 1 file changed, 295 insertions(+), 15 deletions(-)
+
+diff --git a/qa/tools/pns/kicad_route_main.cpp b/qa/tools/pns/kicad_route_main.cpp
+index 233e70067..e111c3f6a 100644
+--- a/qa/tools/pns/kicad_route_main.cpp
++++ b/qa/tools/pns/kicad_route_main.cpp
+@@ -20,11 +20,13 @@
+  *   drag <部品番号> dx,dy                部品を dx,dy 動かし、ぶつかる配線は押しのける
+  *   place <部品番号> x,y [角度]          部品を絶対座標へ(配線は追従)。角度を変える場合は
+  *                                        配線がつながっていないこと
++ *   place <部品番号> auto [刻みmm] [x0,y0,x1,y1]   findspace のいちばん良い候補へ置く
+  *   findspace <部品番号> [刻みmm] [x0,y0,x1,y1]
+  *        部品を置ける場所(外形枠が重ならず、銅箔がクリアランスを満たす)を探し、
+- *        つながる端子までの距離が短い順に place 命令の形で表示する(基板は変えない)
++ *        つながる端子までの距離が短い順に place 命令の形で表示する(基板は変えない。候補 0 は NG)
+  *
+- * 最後に、まだつながっていない端子の組を一覧表示する。
++ * 最後に、まだつながっていない端子の組と、基板の外に残った部品(未配置)を一覧表示する。
++ * 終了コード: 0 = 全部できた、1 = できなかった操作か未配置の部品が残った、2 = 使い方の誤り
+  * 結果はこのビルドの KiCad の形式で保存する(10.0.6 なら KiCad 10 の形式。ベタは保存前に再計算)。
+  */
+ 
+@@ -82,6 +84,7 @@
+ #include <pcb_shape.h>
+ #include <pcb_text.h>
+ #include <algorithm>
++#include <string_utils.h>
+ #include <cmath>
+ #include <kiway.h>
+ #include <drc/drc_item.h>
+@@ -1508,16 +1511,18 @@ static double ratsnestMm( CTX& c, FOOTPRINT* aFp, const FP_AT_ROT& aShapes, cons
+ }
+ 
+ 
+-static bool doFindspace( CTX& c, const wxString& aRef, double aStepMm, const BOX2I* aArea )
++struct SPACE_CAND
+ {
+-    FOOTPRINT* fp = findFp( c.board, aRef );
++    double   cost;
++    VECTOR2I pos;
++    int      rot;
++};
+ 
+-    if( !fp )
+-    {
+-        msg( "  %d行: NG 部品 %s がない\n", aRef );
+-        return false;
+-    }
+ 
++// 置ける場所の候補(つながる端子までの距離が短い順)。aChecked に調べた数、aClearance にクリアランス
++static std::vector<SPACE_CAND> findCandidates( CTX& c, FOOTPRINT* fp, double aStepMm, const BOX2I* aArea,
++                                               long* aChecked = nullptr, int* aClearance = nullptr )
++{
+     BOX2I edge = c.board->GetBoardEdgesBoundingBox();
+     edge.Inflate( -pcbIUScale.mmToIU( 0.3 ) );
+     BOX2I area = aArea ? *aArea : edge;
+@@ -1525,7 +1530,7 @@ static bool doFindspace( CTX& c, const wxString& aRef, double aStepMm, const BOX
+     int   cl = clearanceOf( c.board );
+     std::vector<OBST> obs = collectObstacles( c.board, fp );
+ 
+-    struct CAND { double cost; VECTOR2I pos; int rot; };
++    typedef SPACE_CAND CAND;
+     std::vector<CAND> found;
+     long checked = 0;
+ 
+@@ -1546,7 +1551,41 @@ static bool doFindspace( CTX& c, const wxString& aRef, double aStepMm, const BOX
+         }
+     }
+ 
+-    std::sort( found.begin(), found.end(), []( const CAND& a, const CAND& b ) { return a.cost < b.cost; } );
++    std::stable_sort( found.begin(), found.end(), []( const CAND& a, const CAND& b ) { return a.cost < b.cost; } );
++
++    if( aChecked )
++        *aChecked = checked;
++
++    if( aClearance )
++        *aClearance = cl;
++
++    return found;
++}
++
++
++static bool doFindspace( CTX& c, const wxString& aRef, double aStepMm, const BOX2I* aArea )
++{
++    FOOTPRINT* fp = findFp( c.board, aRef );
++
++    if( !fp )
++    {
++        msg( "  %d行: NG 部品 %s がない\n", aRef );
++        return false;
++    }
++
++    typedef SPACE_CAND CAND;
++    long              checked = 0;
++    int               cl = 0;
++    std::vector<CAND> found = findCandidates( c, fp, aStepMm, aArea, &checked, &cl );
++
++    if( found.empty() )
++    {
++        // 候補が無いのは失敗(前は OK と数えたので、置けないまま次の段へ進んだ)
++        msg( "  %d行: NG %s\n", wxString::Format( "%s の置き場所: 0 か所(%ld 通り調べた、クリアランス %.2fmm)。"
++                                                 "空きが無い。刻みを細かくするか、範囲を広げるか、ほかの部品を動かす",
++                                                 aRef, checked, mm( cl ) ) );
++        return false;
++    }
+ 
+     msg( "  %d行: %s\n", wxString::Format( "%s の置き場所: %zu か所が候補(%ld 通り調べた、クリアランス %.2fmm)。つながる端子までの距離が短い順:",
+                                             aRef, found.size(), checked, mm( cl ) ) );
+@@ -1647,6 +1686,164 @@ static bool doPlace( CTX& c, const wxString& aRef, const VECTOR2I& aPos, std::op
+ }
+ 
+ 
++static bool doPlace( CTX& c, const wxString& aRef, const VECTOR2I& aPos, std::optional<double> aRot );
++
++
++// place <部品> auto [刻みmm] [x0,y0,x1,y1]: findspace のいちばん良い候補へ置く(置けなければ次の候補を試す)
++static bool doPlaceAuto( CTX& c, const wxString& aRef, double aStepMm, const BOX2I* aArea )
++{
++    FOOTPRINT* fp = findFp( c.board, aRef );
++
++    if( !fp )
++    {
++        msg( "  %d行: NG 部品 %s がない\n", aRef );
++        return false;
++    }
++
++    long                    checked = 0;
++    int                     cl = 0;
++    std::vector<SPACE_CAND> found = findCandidates( c, fp, aStepMm, aArea, &checked, &cl );
++
++    // 距離が同じ(つながる相手が無い部品など)なら、今の向きのままの候補を先に(わけもなく回さない)
++    int curRot = KiROUND( fp->GetOrientation().Normalize().AsDegrees() ) % 360;
++    std::stable_sort( found.begin(), found.end(),
++                      [curRot]( const SPACE_CAND& a, const SPACE_CAND& b )
++                      {
++                          if( std::abs( a.cost - b.cost ) > 1e-6 )
++                              return a.cost < b.cost;
++
++                          return ( a.rot == curRot ) > ( b.rot == curRot );
++                      } );
++
++    if( found.empty() )
++    {
++        msg( "  %d行: NG %s\n", wxString::Format( "%s を置ける空きが無い(%ld 通り調べた、クリアランス %.2fmm)。"
++                                                 "部品は元の場所(%.2f, %.2f)のまま",
++                                                 aRef, checked, mm( cl ), mm( fp->GetPosition().x ),
++                                                 mm( fp->GetPosition().y ) ) );
++        return false;
++    }
++
++    int tries = 0;
++
++    for( const SPACE_CAND& cd : found )
++    {
++        if( ++tries > 8 )
++            break;
++
++        bool quiet = g_quiet;
++        g_quiet = true;   // 試しの失敗は出さない(最後にまとめて言う)
++        bool ok = doPlace( c, aRef, cd.pos, (double) cd.rot );
++        g_quiet = quiet;
++
++        if( ok )
++        {
++            msg( "  %d行: %s\n", wxString::Format( "%s を候補 %d 番目の (%.2f, %.2f) %d° へ置いた"
++                                                    "(つながる端子までの距離 計 %.1fmm)",
++                                                    aRef, tries, mm( cd.pos.x ), mm( cd.pos.y ), cd.rot, cd.cost ) );
++            return true;
++        }
++    }
++
++    msg( "  %d行: NG %s\n", wxString::Format( "%s: 候補 %d か所のどこにも動かせなかった(配線を押しのけられない"
++                                             "などで)。部品は元の場所のまま", aRef, std::min( tries, 8 ) ) );
++    return false;
++}
++
++
++// 未配置の部品: 外形(Edge.Cuts)のある基板で、部品の中心が外形の外にあるもの(pcbsync などが外に仮置きした部品)。
++// パッドの無い部品(ロゴなど)は数えない。外形が無ければ空
++static std::vector<FOOTPRINT*> unplacedFootprints( BOARD* aBoard )
++{
++    std::vector<FOOTPRINT*> out;
++    SHAPE_POLY_SET          outline;
++
++    if( !aBoard->GetBoardPolygonOutlines( outline, false ) || outline.OutlineCount() == 0 )
++        return out;
++
++    bool hasEdge = false;
++
++    for( BOARD_ITEM* d : aBoard->Drawings() )
++        if( d->GetLayer() == Edge_Cuts )
++            hasEdge = true;
++
++    if( !hasEdge )
++        return out;
++
++    for( FOOTPRINT* fp : aBoard->Footprints() )
++    {
++        if( fp->Pads().empty() )
++            continue;
++
++        VECTOR2I ctr = fp->GetBoundingBox( false ).Centre();
++
++        if( !outline.Contains( ctr ) )
++            out.push_back( fp );
++    }
++
++    return out;
++}
++
++
++static wxString refList( const std::vector<FOOTPRINT*>& aFps, bool aWithPos )
++{
++    std::vector<FOOTPRINT*> v = aFps;
++    std::sort( v.begin(), v.end(),
++               []( FOOTPRINT* a, FOOTPRINT* b ) { return StrNumCmp( a->GetReference(), b->GetReference() ) < 0; } );
++    wxString s;
++
++    for( FOOTPRINT* fp : v )
++    {
++        if( !s.IsEmpty() )
++            s += aWithPos ? wxS( "\n" ) : wxS( ", " );
++
++        if( aWithPos )
++            s += wxString::Format( "    %s  (%.2f, %.2f)  %s", fp->GetReference(), mm( fp->GetPosition().x ),
++                                   mm( fp->GetPosition().y ), fp->GetFPID().GetUniStringLibItemName() );
++        else
++            s += fp->GetReference();
++    }
++
++    return s;
++}
++
++
++// 配線の段の前に: 端点が未配置の部品なら止める(基板の外の部品へ線を引かない)。
++// それ以外でも未配置の部品があれば、最初の配線の段で大きく警告する
++static bool routingBlockedByUnplaced( BOARD* aBoard, const std::vector<std::string>& aToks, bool& aWarned )
++{
++    std::vector<FOOTPRINT*> un = unplacedFootprints( aBoard );
++
++    if( un.empty() )
++        return false;
++
++    for( const std::string& t : aToks )
++    {
++        PAD* pad = findPad( aBoard, t );
++
++        if( pad && std::find( un.begin(), un.end(), pad->GetParentFootprint() ) != un.end() )
++        {
++            msg( "  %d行: NG %s\n", wxString::Format( "%s はまだ基板の外(未配置)。先に place %s auto か place %s x,y で置く",
++                                                     pad->GetParentFootprint()->GetReference(),
++                                                     pad->GetParentFootprint()->GetReference(),
++                                                     pad->GetParentFootprint()->GetReference() ) );
++            return true;
++        }
++    }
++
++    if( !aWarned )
++    {
++        aWarned = true;
++        printf( "  !!!! 警告: 未配置の部品が %zu 個ある(基板の外): %s\n"
++                "  !!!! このまま配線すると、置いたあとに引き直しになる。先に place で置く\n",
++                un.size(), (const char*) refList( un, false ).utf8_str() );
++        fflush( stdout );
++    }
++
++    return false;
++}
++
++
+ static void listUnconnected( BOARD* aBoard )
+ {
+     std::set<wxString> lines;
+@@ -1708,11 +1905,18 @@ static void printHelp()
+   unroute <部品.端子|ネット名>     そのネットの配線とビアをすべて消す
+   drag <部品番号> dx,dy            部品を動かす。つながった線は迂回して引き直す
+   place <部品番号> x,y [角度]      部品を絶対座標へ(角度を変えるのは配線がないときだけ)
++  place <部品番号> auto [刻みmm] [x0,y0,x1,y1]
++                                  findspace のいちばん良い候補へ置く(だめなら次の候補。8 か所まで)
+   silk <部品番号>                  部品番号の文字が重なっていれば近くの空きへ移す
+                                   (place/drag の後は自動。移動で押し出された周りの部品の文字も
+                                    その部品の近くの空きへ移す。移動前からの重なりには触らない)
+   findspace <部品番号> [刻みmm] [x0,y0,x1,y1]
+                                   置ける場所を探し、つながる端子に近い順に place 命令で表示
++                                  (候補が無ければ NG)
++
++終わりに、まだつながっていない端子の組と、基板の外に残った部品(未配置)を表示する。
++外形のある基板で未配置の部品があるとき、route・autoroute はその部品の端子へは引かない(NG)。
++終了コード: 0 = 全部できた、1 = できなかった操作か未配置の部品が残った、2 = 使い方の誤り
+ 
+ 例:
+   kicad-route rev.kicad_pcb out.kicad_pcb - --instructions 手順.md <<'EOF'
+@@ -2140,6 +2344,7 @@ int main( int argc, char** argv )
+ 
+     std::string line;
+     int         ok = 0, ng = 0;
++    bool        warnedUnplaced = false;
+ 
+     while( std::getline( in, line ) )
+     {
+@@ -2217,8 +2422,21 @@ int main( int argc, char** argv )
+                 pts.emplace_back( p, -1 );
+             }
+ 
++            std::vector<std::string> ends;
++            {
++                std::istringstream es( line );
++                std::string        e0, e1, et;
++                es >> e0 >> e1;
++
++                while( es >> et )
++                    if( et.rfind( "via:", 0 ) != 0 )
++                        ends.push_back( et );
++            }
++
+             if( bad )
+                 ;
++            else if( routingBlockedByUnplaced( board.get(), ends, warnedUnplaced ) )
++                ;
+             else if( layer < 0 || pts.size() < 2 )
+                 msg( "  %d行: NG route の書式: %s\n", wline );
+             else
+@@ -2236,7 +2454,10 @@ int main( int argc, char** argv )
+                 why = padProblem( board.get(), tb );
+ 
+             if( parsePt( board.get(), ta, a ) && parsePt( board.get(), tb, b ) )
+-                r = doAutoroute( c, a, b, opt == "shove" );
++            {
++                if( !routingBlockedByUnplaced( board.get(), { ta, tb }, warnedUnplaced ) )
++                    r = doAutoroute( c, a, b, opt == "shove" );
++            }
+             else if( !why.IsEmpty() )
+                 msg( "  %d行: NG %s\n", why );
+             else
+@@ -2298,10 +2519,40 @@ int main( int argc, char** argv )
+             is >> ref >> p;
+             std::optional<double> optRot;
+ 
+-            if( is >> rot )
++            if( p == "auto" )
++            {
++                // place <部品> auto [刻みmm] [x0,y0,x1,y1]: findspace のいちばん良い候補へ
++                double      step = 0.5;
++                BOX2I       area;
++                bool        hasArea = false;
++                std::string t;
++
++                while( is >> t )
++                {
++                    double x0, y0, x1, y1;
++                    char   c1, c2, c3;
++                    std::istringstream ts( t );
++
++                    if( ( ts >> x0 >> c1 >> y0 >> c2 >> x1 >> c3 >> y1 ) && c1 == ',' )
++                    {
++                        area = BOX2I( VECTOR2I( pcbIUScale.mmToIU( x0 ), pcbIUScale.mmToIU( y0 ) ),
++                                      VECTOR2I( pcbIUScale.mmToIU( x1 - x0 ), pcbIUScale.mmToIU( y1 - y0 ) ) );
++                        hasArea = true;
++                    }
++                    else
++                    {
++                        step = std::stod( t );
++                    }
++                }
++
++                r = doPlaceAuto( c, wxString::FromUTF8( ref ), step, hasArea ? &area : nullptr );
++            }
++            else if( is >> rot )
+                 optRot = rot;
+ 
+-            if( parsePt( board.get(), p, pos ) )
++            if( p == "auto" )
++                ;
++            else if( parsePt( board.get(), p, pos ) )
+                 r = doPlace( c, wxString::FromUTF8( ref ), pos, optRot );
+             else
+                 msg( "  %d行: NG place の書式(部品 x,y [角度]): %s\n", wline );
+@@ -2427,6 +2678,23 @@ int main( int argc, char** argv )
+             pos[1] == "-" ? "(保存なし)" : "" );
+     listUnconnected( board.get() );
+ 
++    std::vector<FOOTPRINT*> unplaced = unplacedFootprints( board.get() );
++
++    if( !unplaced.empty() )
++    {
++        printf( "\n!!!! 未配置の部品が %zu 個(基板の外に残っている。配線・ベタ・発注の前に置く):\n%s\n"
++                "!!!! 置き方: place <部品> auto(空きのいちばん良い所へ)か place <部品> x,y [角度]\n",
++                unplaced.size(), (const char*) refList( unplaced, true ).utf8_str() );
++    }
++
++    if( ng )
++    {
++        printf( "\n!!!! できなかった操作 %d 件:\n", ng );
++
++        for( const wxString& f : failed )
++            printf( "    %s\n", (const char*) f.utf8_str() );
++    }
++
+     if( !instructionsPath.empty() )
+     {
+         wxString md;
+@@ -2445,6 +2713,16 @@ int main( int argc, char** argv )
+             md += wxS( "\n" );
+         }
+ 
++        if( !unplaced.empty() )
++        {
++            md += wxS( "## 未配置の部品(基板の外)\n\n" );
++
++            for( FOOTPRINT* fp : unplaced )
++                md += wxString::Format( "- %s %s\n", fp->GetReference(), fmtXY( fp->GetPosition() ) );
++
++            md += wxS( "\n" );
++        }
++
+         if( !failed.empty() )
+         {
+             md += wxS( "## できなかった操作\n\n" );
+@@ -2470,5 +2748,7 @@ int main( int argc, char** argv )
+ 
+     fflush( stdout );
+     fflush( stderr );
+-    std::_Exit( ng ? 3 : 0 );
++    // 終了コード: 0 = 全部できて未配置の部品も無い、1 = できなかった操作か未配置の部品が残った
++    // (前は失敗が 3 で、未配置の部品は 0 のままだった。自動の流れが気づかずに配線へ進んだ)
++    std::_Exit( ( ng || !unplaced.empty() ) ? 1 : 0 );
+ }
+-- 
+2.43.0
+

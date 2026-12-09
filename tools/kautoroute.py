@@ -11,6 +11,8 @@
 流れ: 元の基板の未配線を数える → DSN に書き出す → Freerouting（画面なし）→ SES を取り込む →
       ベタを塗り直す → 片端がどこにもつながらない配線の切れ端を消す → 出力に保存（入力は変えない）→ 出力を DRC にかけ、未配線と新しく増えた違反を出す。
 
+  基板の外に残った部品（未配置。外形のある基板で、部品の中心が外形の外）があれば配線せずに一覧を出して終了コード 1
+  （--allow-unplaced で構わず配線する）
   --rip-up   既存の配線とビアを剥がしてから配線し直す（既定は、今ある配線を残して足りない所だけ）
   --keep-stubs  切れ端を消さない（既定は消す。Freerouting はパッドの手前で止まった短い配線を残すことがある）
   --jar      Freerouting の jar（既定: 環境変数 FREEROUTING_JAR → 配布版に同梱の <build>/freerouting/freerouting.jar
@@ -129,6 +131,7 @@ def main():
     ap.add_argument("--keep-stubs", action="store_true")
     ap.add_argument("--jar")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--allow-unplaced", action="store_true", help="基板の外に部品が残っていても配線する")
     a = ap.parse_args()
     inplace = kwork.in_place(a.input, a.output)
     src = Path(a.input)
@@ -136,6 +139,16 @@ def main():
     if not src.is_file():
         sys.stderr.write(f"基板がない: {src}\n")
         return 2
+    board = pcbnew.LoadBoard(str(src))
+    # 基板の外に残った部品（未配置）があるまま配線しない（現場で 7 個に気づかず自動配線へ進んだ）
+    un = kwork.unplaced(board)
+    if un and not a.allow_unplaced:
+        sys.stderr.write(f"未配置の部品が {len(un)} 個ある（基板の外）。先に置く（kicad-plus route <基板> - で place <部品> auto）:\n"
+                         + "".join(f"    {r}  ({x}, {y})\n" for r, x, y in un)
+                         + "このまま配線するなら --allow-unplaced\n")
+        if a.json:
+            print(json.dumps({"ok": False, "unplaced": [r for r, _, _ in un]}, ensure_ascii=False))
+        return 1
     jar = find_jar(a.jar)
     if jar is None:
         sys.stderr.write("Freerouting の jar が見つからない。--jar か FREEROUTING_JAR で指定する\n"
@@ -155,7 +168,6 @@ def main():
         work.mkdir(exist_ok=True)
     else:
         work = Path(tempfile.mkdtemp(prefix="kautoroute_"))
-    board = pcbnew.LoadBoard(str(src))
     ripped = 0
     if a.rip_up:
         for t in list(board.GetTracks()):

@@ -78,6 +78,12 @@ kicad-plus: 改良した KiCad の道具をまとめた入口
   kicad-plus mech export <基板> [-o 基板.mech.json] [--step [基板.step]] [--placeholder-boxes] [--min-height 3]
                                                 機構(箱・FreeCAD)へ: 外形・取付穴(位置・径・めっき)・背の高い部品
                                                 (外形の箱と高さ)・コネクタの位置を JSON に。--step で同じ原点の STEP も
+                                                高さは欄 Height → 3D モデル(STEP・VRML の代わりの STEP・VRML の座標)
+                                                → --placeholder-boxes なら --height。出どころは height_from。
+                                                コネクタには差し込み空間(mating_space。おおよそ。欄 MatingSpace か mech.toml)
+  kicad-plus mech check-models <基板> [--all] [--tol 0.5] [--json]
+                                                3D モデルの外形と中庭の外形の辺ごとのずれ(3dmodels.toml の offset・rotate の
+                                                確かめ。ずれ・回し忘れらしい物に印、あれば終了コード 1)
   kicad-plus mech import <機構.json> [-o 出力] [--board 元の基板] [--keep-outline]
                                                 機構から: JSON の外形と穴(位置・径)で基板の外形と取付穴を作る
                                                 (形は docs/mech-bridge.md)

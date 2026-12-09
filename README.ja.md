@@ -37,7 +37,8 @@ kicad-plus render 基板.kicad_pcb top,bottom,iso-hq   # 視点をカンマで�
 kicad-plus step 基板.kicad_pcb --placeholder-boxes   # STEP。3D モデルの無い部品を一覧にし、外形の箱（高さは欄 Height）で代用（取付穴などは箱にしない）。
                                                     # VRML(.wrl)は同じ名前の STEP に差し替えるか箱に。書けたら終了コード 0（--strict で抜けがあれば 1）
 kicad-plus models 基板.kicad_pcb --all    # 部品ごとの 3D モデル（あり・割り当て・見つからない・なし）。基板の隣の 3dmodels.toml でメーカーの STEP を割り当て、render・step はそれを先に使う
-kicad-plus mech export 基板.kicad_pcb --step   # 箱（FreeCAD など）へ: 外形・取付穴・背の高い部品・コネクタを JSON に、同じ原点の STEP も（docs/mech-bridge.md）
+kicad-plus mech export 基板.kicad_pcb --step   # 箱（FreeCAD など）へ: 外形・取付穴・背の高い部品（高さは 3D モデルから）・コネクタ（差し込み空間つき）を JSON に、同じ原点の STEP も（docs/mech-bridge.md）
+kicad-plus mech check-models 基板.kicad_pcb   # 3D モデルの外形と中庭の外形のずれ（3dmodels.toml の offset・rotate の確かめ）
 kicad-plus mech import 穴.json --board 基板.kicad_pcb   # 箱から: JSON の外形と穴の位置・径で、基板の外形と取付穴を作る
 kicad-plus stats 基板.kicad_pcb           # 部品数・穴径など
 kicad-plus netlist 回路図.kicad_sch --json   # ネットリストを JSON に（部品・欄・端子の番号/名前/種類、ネットと端子）。基板ならパッドのネットから

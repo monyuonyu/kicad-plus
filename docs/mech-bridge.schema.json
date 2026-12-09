@@ -44,7 +44,22 @@
     "side": {"enum": ["top", "bottom"]}, "rotation": {"type": "number"},
     "x": {"type": "number"}, "y": {"type": "number"}, "bbox": {"$ref": "#/$defs/box"},
     "height": {"type": ["number", "null"]}, "height_source": {"type": ["string", "null"]},
-    "z": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}
+    "height_from": {"enum": ["field", "model", "vrml", "default", null]},
+    "z": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+    "mating_space": {"oneOf": [{"$ref": "#/$defs/mating"}, {"type": "null"}]}
+   }
+  },
+  "mating": {
+   "type": "object",
+   "required": ["direction", "bbox", "z", "length", "bend"],
+   "properties": {
+    "family": {"type": ["string", "null"]},
+    "direction": {"enum": ["+x", "-x", "+y", "-y", "+z", "-z"]},
+    "length": {"type": "number"}, "bend": {"type": "number"},
+    "bbox": {"$ref": "#/$defs/box"},
+    "z": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+    "source": {"type": "string"}, "reference": {"type": ["string", "null"]},
+    "confirmed": {"type": ["boolean", "null"]}, "approximate": {"const": true}
    }
   }
  },
@@ -78,6 +93,9 @@
   "min_height": {"type": "number"},
   "connectors": {"type": "array", "items": {"$ref": "#/$defs/component"}},
   "unknown_height": {"type": "array", "items": {"type": "string"}},
+  "no_body": {"type": "array", "items": {"type": "object", "properties": {"ref": {"type": "string"},
+              "kind": {"enum": ["mounting_hole", "fiducial", "test_point", "net_tie", "logo"]}}}},
+  "mating_space_note": {"type": "string"},
   "step": {"type": "object", "properties": {"file": {"type": "string"}, "origin": {"type": "string"}, "z0": {"type": "string"}}}
  }
 }

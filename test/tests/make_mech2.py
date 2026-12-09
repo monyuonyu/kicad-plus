@@ -19,7 +19,7 @@
     LOGO1 ロゴ（パッドなし・基板のみ）→ どれも箱にしない
     J1   JST XH 縦（B2B-XH-A）、モデル 3d/xh.step（高さ 7.0）
     J2   ピンヘッダ 1x04 縦、欄 MatingSpace = "12+5"
-    J3   JST PH 横（S2B-PH-K）、本体はパッドから +y（下）へ。差し込みは +y の向き
+    J3   JST PH 横（S2B-PH-K）、本体はパッドから KiCad の +y（画面の下）へ。差し込みは機構の座標で -y
 """
 import math
 import sys
@@ -138,7 +138,7 @@ def fp(ref, fpid, x, y, pads, crt=None, model=None, fields=None, attrs=None, rot
 k3d.step_box(d / "3d" / "r1.step", -2, -1, 2, 1, 1.2, "r1")
 k3d.step_box(d / "3d" / "sub.step", -2.5, -2, 2.5, 2, 3.5, "sub")
 k3d.step_box(d / "lib10" / "Fake.3dshapes" / "part.step", -1.5, -1.5, 1.5, 1.5, 4.2, "part")
-k3d.step_box(d / "3d" / "xh.step", -2.45, -2.35, 4.95, 3.4, 7.0, "xh")
+k3d.step_box(d / "3d" / "xh.step", -2.45, -3.4, 4.95, 2.35, 7.0, "xh")   # モデルの y は上向き
 k3d.step_box(d / "3d" / "u5.step", -5, -2, 5, 2, 2.5, "u5")
 
 

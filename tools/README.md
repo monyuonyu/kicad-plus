@@ -11,7 +11,7 @@
 | pcbsync.py | `kicad-plus pcbsync 回路図 基板 出力 [--swap] [--dry-run] [--json]`、別名 `kicad-plus pcb update-from-schematic` | 回路図の変更を基板へ(値・欄・部品追加・ネット更新・フットプリント差し替え・古い配線の削除)。部品表から除く・DNP も記号に合わせる。ネット名は KiCad の書き方（{slash}）。書いたあと照合と DRC の --schematic-parity |
 | k3d.py / krender.py | `kicad-plus models 基板 [--all] [--assign]` / `step 基板 [--placeholder-boxes]` / `render 基板 視点` | 3D モデルの部品ごとの有無、割り当て表(3dmodels.toml)でメーカーの STEP、無いモデルを F.Fab/F.CrtYd の外形の箱(高さは欄 Height)で代用した STEP・3D 画像。STEP では VRML を同じ名前の STEP に差し替えるか箱に。取付穴などの胴体の無い部品は箱にしない |
 | kwork.py | `kicad-plus history / undo / clean` | 段ごとの上書きの控え(`.kicad-plus/backup/`)と作業用フォルダ。finish・autoroute・route・silkfix・pcbsync・models --assign・mech import が使う |
-| kmech.py | `kicad-plus mech export / import` | 機構との受け渡し(外形・穴・背の高い部品・コネクタの JSON と STEP。形は `docs/mech-bridge.md`) |
+| kmech.py | `kicad-plus mech export / import / check-models` | 機構との受け渡し(外形・穴・背の高い部品とその高さの出どころ・コネクタと差し込み空間の JSON と STEP。形は `docs/mech-bridge.md`)、3D モデルの置き方の確かめ |
 | kbomx.py / xlsxw.py | `kicad-plus bom export [--format jlcpcb]` | 部品の欄から部品表(xlsx・CSV。JLCPCB の BOM も)。xlsx は openpyxl なしで書く |
 | kfab.py | `kicad-plus fab 基板 [入稿.zip] [--assembly] [--jlcpcb]` | 発注前の確認と入稿の zip。実装用の部品表・実装位置、JLCPCB の BOM・CPL |
 | knetlist.py | `kicad-plus netlist 回路図|基板 [--json]` | ネットリストを JSON に(回路図は kicadxml から、基板はパッドのネットから) |

@@ -39,7 +39,8 @@ kicad-plus render 基板.kicad_pcb top,bottom,iso-hq   # several views in one ca
 kicad-plus step 基板.kicad_pcb --placeholder-boxes   # STEP; lists parts with no 3D model and substitutes an outline box (height from the Height field; not for mounting holes etc.)
                                                     # VRML (.wrl) models are swapped for a same-named STEP or boxed; exit 0 when written (--strict: 1 if bodies are missing)
 kicad-plus models 基板.kicad_pcb --all    # 3D model per part (present / mapped / file not found / none); a 3dmodels.toml next to the board maps vendor STEP files, and render / step use them first
-kicad-plus mech export 基板.kicad_pcb --step   # to the enclosure (FreeCAD etc.): outline, mounting holes, tall parts and connectors as JSON, plus a STEP with the same origin (docs/mech-bridge.md)
+kicad-plus mech export 基板.kicad_pcb --step   # to the enclosure (FreeCAD etc.): outline, mounting holes, tall parts (height from the 3D models) and connectors (with an approximate mating space) as JSON, plus a STEP with the same origin (docs/mech-bridge.md)
+kicad-plus mech check-models 基板.kicad_pcb   # how far each 3D model sits from its courtyard, per side (checks 3dmodels.toml offset/rotate)
 kicad-plus mech import holes.json --board 基板.kicad_pcb   # from the enclosure: board outline and mounting holes from the JSON positions and diameters
 kicad-plus stats 基板.kicad_pcb           # part count, hole sizes, etc.
 kicad-plus netlist 回路図.kicad_sch --json   # netlist as JSON (parts, fields, pin number/name/type, nets and their nodes); for a board, from the pad nets

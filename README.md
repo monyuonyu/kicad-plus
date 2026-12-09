@@ -19,6 +19,7 @@ What was added:
 - Features and fixes from KiCad 9–11 and from upstream MRs
 
 **The file format is the same as upstream KiCad of the same version**, so files you edit open as-is in regular KiCad (10 or 8).
+Files are always written in the format of the build's own KiCad version: rewriting a KiCad 8 file with the 10.0.6 build turns it into KiCad 10 format, which KiCad 8 cannot open (keep KiCad 8 files with the 8.0.9 build; `pcb update-from-schematic` stops before writing an older-format board, and writes it with the 8.0.9 build if the `KICAD_PLUS_BUILD_8` environment variable points to that build's `build` folder).
 
 ## Download
 
@@ -73,6 +74,7 @@ kicad-plus sch noconnect 回路図.kicad_sch A1.1,A1.D1/TX   # no-connect marker
 kicad-plus sch set 回路図.kicad_sch H1,H2,H3,H4 --exclude-from-bom   # symbol attributes (--exclude-from-board, --dnp; --include-in-bom etc. to undo)
 kicad-plus pcbsync 回路図 基板 出力                # push schematic changes to the board
 kicad-plus pcb update-from-schematic --dry-run --json 基板.kicad_pcb   # the same, kicad-cli style; --dry-run only reports changes, a real run ends with a DRC parity check
+                                                  # (an older-format board is not written, exit 3: set KICAD_PLUS_BUILD_8 or pass --allow-format-upgrade)
 kicad-plus fab board.kicad_pcb order.zip         # pre-order checks, then the zip file for the fab (-o order.zip also works; never any drill marks,
                                                  # whatever the plot settings; exit 0/1: zip written, 3: stopped by the checks, 4: failed)
 kicad-plus fab board.kicad_pcb --assembly --jlcpcb   # also the assembly BOM and positions, and the JLCPCB-style BOM and CPL, next to the zip

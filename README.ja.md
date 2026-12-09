@@ -17,6 +17,7 @@ KiCad に、次のものを足したものです。版は 2 つあります。
 - KiCad 9〜11 や本家の MR からの機能と修正
 
 **保存形式は、それぞれの版の本家の KiCad と同じ**なので、直したファイルはふつうの KiCad（10 または 8）でそのまま開けます。
+ただし書き出す形式は土台の版のものです。10.0.6 版で KiCad 8 のファイルを書き直すと KiCad 10 の形式になり、KiCad 8 では開けなくなります（KiCad 8 のまま使うなら 8.0.9 版で。`pcb update-from-schematic` は古い形式の基板を書く前に止まり、環境変数 `KICAD_PLUS_BUILD_8` に 8.0.9 版の `build` フォルダがあればそちらで書きます）。
 
 ## ダウンロード
 
@@ -68,6 +69,7 @@ kicad-plus sch noconnect 回路図.kicad_sch A1.1,A1.D1/TX   # 使わない端�
 kicad-plus sch set 回路図.kicad_sch H1,H2,H3,H4 --exclude-from-bom   # 記号の属性（--exclude-from-board・--dnp、--include-in-bom などで戻す）
 kicad-plus pcbsync 回路図 基板 出力                # 回路図の変更を基板へ
 kicad-plus pcb update-from-schematic --dry-run --json 基板.kicad_pcb   # 同じことを kicad-cli 風に。--dry-run は変わる所だけ、書いたら DRC の照合まで
+                                                  # （古い版の形式の基板は書かずに終了コード 3。KICAD_PLUS_BUILD_8 か --allow-format-upgrade）
 kicad-plus fab 基板.kicad_pcb 入稿.zip         # 発注前の確認のあと、入稿の zip ファイル（-o 入稿.zip でも。ドリルマークは出力設定にかかわらず無し。
                                               # 終了コード 0/1 は zip あり、3 は確認で止めた、4 は失敗）
 kicad-plus fab 基板.kicad_pcb --assembly --jlcpcb   # 実装用の部品表・実装位置と、JLCPCB の形の BOM・CPL も zip の隣に

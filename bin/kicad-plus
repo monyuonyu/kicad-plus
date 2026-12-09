@@ -1,5 +1,5 @@
 #!/bin/bash
-# kicad-plus: 改良した KiCad(10.0.6 か 8.0.9 をビルドしたもの)の入口。ファイル形式は元の版のまま。
+# kicad-plus: 改良した KiCad(10.0.6 か 8.0.9 をビルドしたもの)の入口。書くファイルの形式は土台の KiCad の版のもの。
 # 変更一覧: patches/README.md
 # このリポジトリの場所(道具と試験を探す)と、修正版 KiCad をビルドした場所
 KICAD_LOCAL_HOME=${KICAD_LOCAL_HOME:-$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)}
@@ -16,7 +16,10 @@ PATCHES=$KICAD_LOCAL_HOME/patches
 
 usage() {
 cat <<'HELP'
-kicad-plus: 改良した KiCad の道具をまとめた入口(保存形式は元の版のまま。本家の同じ版で開ける)
+kicad-plus: 改良した KiCad の道具をまとめた入口
+保存形式: 書くファイルは土台の KiCad の版の形式(10.0.6 版は KiCad 10、8.0.9 版は KiCad 8。本家の同じ版で開ける)。
+  古い版のファイルも読めるが、書き直すと土台の版の形式になる。KiCad 8 の形式のまま使うなら 8.0.9 版で
+  (pcb update-from-schematic は古い形式の基板を書く前に止まる。KICAD_PLUS_BUILD_8 に 8.0.9 版の build があればそれで書く)
 
 よく使う:
   kicad-plus drc <基板.kicad_pcb> [--refill] [--strict] [--json]
@@ -103,11 +106,14 @@ kicad-plus: 改良した KiCad の道具をまとめた入口(保存形式は元
                                                 --include-in-bom・--include-on-board・--no-dnp)。欄なら <部品> <欄> <値>
                                                 (どちらも上書きして前の版を .kicad-plus/backup/ に。-o で別の名前)
   kicad-plus pcbsync <回路図> <基板> <出力> [--swap] [--delete] [--at x,y] [--dry-run] [--in-place] [--json]
-  kicad-plus pcb update-from-schematic [--schematic 回路図] -o 出力 <基板> [--dry-run] [--json]
+  kicad-plus pcb update-from-schematic [--schematic 回路図] -o 出力 <基板> [--dry-run] [--json] [--allow-format-upgrade]
                                                 回路図の変更を基板へ(画面の「回路図から基板を更新」F8)。値・欄・部品の追加・
                                                 ネットの更新・つながりの変わった配線の削除。--swap でフットプリント差し替え、
                                                 --delete で基板にだけある部品を消す。書いたあと回路図と照合(残りがあれば
                                                 終了コード 1)。--dry-run は書かずに変わる所だけ(--json で機械が読む形)
+                                                基板の形式の版は変えない: 土台より古い版(KiCad 8 など)の基板は、
+                                                KICAD_PLUS_BUILD_8 などにその版の kicad-plus の build があればそれで書き、
+                                                無ければ書かずに終了コード 3(--allow-format-upgrade で新しい形式で書く)
   kicad-plus silkfix <入力> <出力> 部品番号 ... [--r 10]
                                                 部品番号の文字を重ならない所へ(route の silk より広く探す)
 シミュレーション(回路図から自動で組み立て、ngspice):

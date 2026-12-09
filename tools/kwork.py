@@ -113,6 +113,39 @@ def unplaced(board):
     return sorted(out, key=lambda r: (re.sub(r"\d", "", r[0]), int(re.sub(r"\D", "", r[0]) or 0)))
 
 
+# 基板のファイル形式の版（(version N)）と KiCad の版。N はその版で最後に変わった日付。おおよその対応
+# （6.0 = 20211014、7.0 = 20221018、8.0 = 20240108、9.0 = 20241229、10.0 = 2026…）
+_BOARD_VERSIONS = ((20211014, 6), (20221018, 7), (20240108, 8), (20241229, 9))
+
+
+def file_version(path):
+    """基板（.kicad_pcb）の (version N) → N。読めなければ None"""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(4096).decode("utf-8", "replace")
+    except OSError:
+        return None
+    m = re.search(r"\(version\s+(\d+)\)", head)
+    return int(m.group(1)) if m else None
+
+
+def kicad_major(version):
+    """ファイル形式の版 → それを書く KiCad の版（6〜10。おおよそ）"""
+    for v, major in _BOARD_VERSIONS:
+        if version <= v:
+            return major
+    return 10
+
+
+def other_build(major):
+    """ほかの版の kicad-plus のビルド（環境変数 KICAD_PLUS_BUILD_<版>。例 KICAD_PLUS_BUILD_8=/opt/kicad-plus-8.0.9/build）。
+    pcbnew の Python モジュールがあれば、その道筋"""
+    d = os.environ.get(f"KICAD_PLUS_BUILD_{major}")
+    if d and list(Path(d).glob("pcbnew/_pcbnew*.so")):
+        return d
+    return None
+
+
 def note(board, saved):
     """上書きしたときの 1 行の案内"""
     return f"（上書き。前の版は {os.path.relpath(saved)} に控えた。戻すには kicad-plus undo {os.path.relpath(board)}）" if saved else ""

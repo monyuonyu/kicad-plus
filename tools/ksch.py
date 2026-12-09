@@ -664,7 +664,8 @@ class Sch:
         飛ばす（ほかの端子とつながる端子に × を付けると ERC の誤りになる）。ラベルでほかの端子とつながる端子も
         飛ばす（ネットリストで、そのネットの端子が 2 つ以上）。その端子だけのラベル（生成元が「つながない」とした
         ネット名など）は妨げない（× を付けると ERC の isolated_pin_label が消える）"""
-        done, already, connected = [], [], []
+        done, already, connected, dup = [], [], [], []
+        seen = set()    # 同じ端子を番号と名前で 2 回指定されても 1 回に数える（前は「印がもうある」が 2 回出た）
         have = {(r3(at[1]), r3(at[2])) for at in (sx.one(x, "at") for x in sx.find(self.root, "no_connect")) if at}
         others = {}
         for s in self.symbols():
@@ -674,6 +675,11 @@ class Sch:
             n, (pos, _, name) = self.find_pin(pin.strip())
             ref = pin.strip().split(".", 1)[0]
             shown = f"{ref}.{n}" + (f"({name})" if name and name != n else "")
+            if (ref, n) in seen:
+                if shown not in dup:
+                    dup.append(shown)
+                continue
+            seen.add((ref, n))
             if pos in have:
                 already.append(shown)
                 continue
@@ -685,6 +691,8 @@ class Sch:
             self.root.append(["no_connect", ["at", num(pos[0]), num(pos[1])], ["uuid", U()]])
             have.add(pos)
             done.append(shown)
+        if dup:
+            print(f"noconnect: 同じ端子を 2 回以上指定した（番号と名前など。1 回に数えた）: {', '.join(dup)}")
         if already:
             print(f"noconnect: 印がもうある（そのまま）: {', '.join(already)}")
         if connected:
@@ -692,8 +700,8 @@ class Sch:
         if done:
             self.log.append("、".join(done) + " に未接続の印（×）を付ける")
             print(f"noconnect {', '.join(done)}")
-        self.result.setdefault("noconnect", {"added": [], "already": [], "connected": []})
-        for k, v in (("added", done), ("already", already), ("connected", connected)):
+        self.result.setdefault("noconnect", {"added": [], "already": [], "connected": [], "duplicate": []})
+        for k, v in (("added", done), ("already", already), ("connected", connected), ("duplicate", dup)):
             self.result["noconnect"][k] += v
 
     def cmd_text(self, a):

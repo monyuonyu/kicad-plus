@@ -17,10 +17,16 @@ pcbsync: 回路図の変更を基板に反映する(画面の「回路図から�
   - 書いたあと回路図ともう一度照合し(部品の有無・値・フットプリント・端子のネット)、さらに本物の DRC の
     --schematic-parity でも照合する(--no-drc で省く)。残りがあれば終了コード 1
   - --dry-run は書かずに変わる所だけ、--json で機械が読む形
+  - ファイル形式: 書く基板はこの kicad-plus の土台の KiCad の形式（10.0.6 版なら KiCad 10 の形式）。古い版（KiCad 8
+    など）の基板は、その版の kicad-plus のビルドが環境変数 KICAD_PLUS_BUILD_<版>（例 KICAD_PLUS_BUILD_8=
+    <8.0.9 版の build のフォルダ>）にあればそれで書き（形式はそのまま）、無ければ書かずに終了コード 3。
+    新しい形式で書いてよければ --allow-format-upgrade
+  終了コード: 0 = 書いた（照合も一致）・--dry-run、1 = 書いたが照合の残りがある、2 = 使い方の誤り、
+              3 = 古い版の形式の基板なので書かなかった
   部品は部品番号で対応させる(画面の F8 の既定は回路図の記号の UUID。番号を振り直した直後は画面で)。
   あとは kicad-plus route で置いて配線する(findspace / place / autoroute)。
 """
-import argparse, json, re, subprocess, sys, tempfile
+import argparse, json, os, re, subprocess, sys, tempfile
 try:
     import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
 except ImportError:
@@ -133,6 +139,8 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="基板を書かず、変わる所だけを表示")
     ap.add_argument("--in-place", action="store_true",
                     help="基板を上書きする(前の版は .kicad-plus/backup/ に。kicad-plus undo で戻す)。出力に基板と同じ名前を渡しても同じ")
+    ap.add_argument("--allow-format-upgrade", action="store_true",
+                    help="古い版(KiCad 8 など)の基板を、この kicad-plus の版の形式で書いてよい(既定は書かずに終了コード 3)")
     ap.add_argument("--json", action="store_true", help="結果を JSON で(変更・引き直しのネット・照合の残り)")
     a = ap.parse_args()
     fs = list(a.files)
@@ -157,6 +165,31 @@ def main():
     for f in (a.sch, a.pcb):
         if not Path(f).is_file():
             ap.error(f"ファイルがない: {f}")
+    # ファイル形式: このビルドの pcbnew は自分の版の形式でしか書けない（KiCad 10 の pcbnew は KiCad 8 の形式を書けない）。
+    # 古い版の基板をそのまま書くと、その版の KiCad では開けなくなる（試用のレポート: 20240108 → 20260206）。
+    # その版の kicad-plus のビルド（KICAD_PLUS_BUILD_<版>）があればそれで流し直し、無ければ書かずに止める
+    # （--allow-format-upgrade で新しい形式で書く）。書いたあとの文字の置き換えで古い形式に戻すのは、
+    # 形式の違い（層の名前・欄・属性の書き方）を全部は戻せないので、しない
+    fv, wv = kwork.file_version(a.pcb), int(getattr(pcbnew, "SEXPR_BOARD_FILE_VERSION", 0) or 0)
+    upgrade = None
+    if fv and wv and fv < wv and not a.dry_run:
+        major, mine = kwork.kicad_major(fv), kwork.kicad_major(wv)
+        alt = kwork.other_build(major)
+        if alt and not os.environ.get("KICAD_PLUS_REEXEC"):
+            env = dict(os.environ, KICAD_LOCAL_BUILD=alt, KICAD_PLUS_REEXEC="1")
+            env.pop("PYTHONPATH", None)
+            print(f"基板は KiCad {major} の形式（{fv}）なので、KiCad {major} の kicad-plus（{alt}）で書く", file=sys.stderr)
+            sys.stdout.flush()
+            os.execvpe("kicad-python", ["kicad-python", str(Path(__file__).resolve()), *sys.argv[1:]], env)
+        if not a.allow_format_upgrade:
+            print(f"書かなかった: 基板 {a.pcb} は KiCad {major} の形式（version {fv}）。この kicad-plus は KiCad {mine} の上に"
+                  f"作ったもので、書くと KiCad {mine} の形式（version {wv}）になり、KiCad {major} では開けなくなる。\n"
+                  f"  KiCad {major} の形式のまま書くには: KiCad {major} の kicad-plus（8.0.9 版など）を入れ、"
+                  f"環境変数 KICAD_PLUS_BUILD_{major} にその build のフォルダを指定する（自動でそちらで書く）。\n"
+                  f"  KiCad {mine} の形式にしてよければ --allow-format-upgrade。変わる所を見るだけなら --dry-run（書かない）",
+                  file=sys.stderr)
+            return 3
+        upgrade = {"from": fv, "to": wv, "from_kicad": major, "to_kicad": mine}
     rep = {"added": [], "values": [], "fields": [], "footprints": [], "swapped": [], "pad_nets": [],
            "extra": [], "deleted": [], "missing_library": [], "redo_nets": [], "tracks_removed": 0}
     say = (lambda *x, **k: None) if a.json else print
@@ -337,6 +370,10 @@ def main():
     rep["redo_nets"] = [{"net": show(n), "nodes": sorted(after.get(n, set()))} for n in sorted(redo)]
     rep["tracks_removed"] = removed
     rep["dry_run"] = a.dry_run
+    rep["file_format"] = {"input": fv, "output": None if a.dry_run else wv, "upgraded": upgrade}
+    if upgrade:
+        say(f"  注意: KiCad {upgrade['from_kicad']} の形式（{fv}）の基板を KiCad {upgrade['to_kicad']} の形式（{wv}）で書く"
+            f"（--allow-format-upgrade）。KiCad {upgrade['from_kicad']} では開けなくなる")
     if a.dry_run:
         rc = 0
     else:

@@ -2,7 +2,8 @@
 """
 kfab: 発注前の確認と、基板屋への入稿データ(kicad-plus fab。2026-10-29)
 
-  kicad-plus fab <基板.kicad_pcb> [-o 入稿.zip] [--name brake] [--paste] [--check-only] [--force] [--json]
+  kicad-plus fab <基板.kicad_pcb> [-o 入稿.zip] [--name brake] [--paste] [--assembly] [--jlcpcb]
+                 [--check-only] [--force] [--json]
 
   出力は zip ファイル 1 つ(フォルダではない)。既定は基板の隣の <基板名>_入稿.zip。
   -o に .zip で終わらない名前を渡すと .zip を足す。既にあるフォルダを渡すと、その中に <基板名>_入稿.zip
@@ -17,6 +18,14 @@ kfab: 発注前の確認と、基板屋への入稿データ(kicad-plus fab。20
           日本語になり ProjectId は「____」に化ける。基板屋のアップローダーや CAM には日本語を嫌うところがある)
   --paste: メタルマスク用にペースト層も入れる
   --check-only: 確認だけ(zip を作らない)
+  --assembly: 実装用に、部品表(<名前>_部品表.xlsx・.csv。部品の欄から。kicad-plus bom export と同じ)と
+          実装位置(<名前>_実装位置.csv。KiCad の形、mm、両面、実装しない部品は除く)も zip の隣に書く(P板.com などの実装)
+  --jlcpcb: JLCPCB の実装の形の部品表(<名前>_BOM_JLCPCB.csv: Comment, Designator, Footprint, LCSC Part #)と
+          実装位置(<名前>_CPL_JLCPCB.csv: Designator, Mid X, Mid Y, Layer, Rotation)も zip の隣に書く。
+          LCSC の品番は部品の欄(LCSC・LCSC Part など)から。回転は KiCad の角度のまま(JLCPCB の部品の向きと
+          ずれることがあるので、発注画面の確認で直す)
+  部品表・実装位置は基板の部品から作る(回路図の欄は「回路図から基板を更新」で基板に写る)。
+  ガーバーの zip には入れない(基板屋のアップローダーはガーバーとドリルだけを読む。部品表・実装位置は別に上げる)
 
 終了コード(zip ができたかどうかで分ける。0 と 1 のときだけ zip がある):
   0 = zip を作った(確認に引っかかりなし)。--check-only なら、確認に引っかかりなし(zip は作らない)
@@ -25,7 +34,7 @@ kfab: 発注前の確認と、基板屋への入稿データ(kicad-plus fab。20
   3 = 確認に引っかかったので zip を作らなかった(--check-only で引っかかりがあったときも 3)
   4 = 書き出しに失敗した(kicad-cli の失敗・要る層が出ない)。zip は作らない
 """
-import argparse, json, os, re, shutil, subprocess, sys, tempfile, zipfile
+import argparse, csv, json, os, re, shutil, subprocess, sys, tempfile, zipfile
 try:
     import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
 except ImportError:
@@ -129,6 +138,63 @@ def make(board, out, paste=False, name=None):
                 "drill_origin": "plot" if aux else "absolute"}
 
 
+def kicad_python():
+    paths = os.environ.get("PATH", "").split(os.pathsep)
+    return "kicad-python" if any((Path(p) / "kicad-python").exists() for p in paths) else sys.executable
+
+
+def assembly(board, out, name, aux, generic, jlc):
+    """実装用の部品表と実装位置を zip の隣に書く → {"files": [...], "notes": [...]}"""
+    stem = name or board.stem
+    d = out.parent
+    files, notes = [], []
+    with tempfile.TemporaryDirectory() as t:
+        pos = Path(t) / "pos.csv"
+        run([cli(), "pcb", "export", "pos", "--format", "csv", "--units", "mm", "--side", "both", "--exclude-dnp",
+             *(["--use-drill-file-origin"] if aux else []), "-o", str(pos), str(board)])
+        rows = list(csv.reader(pos.read_text(encoding="utf-8").splitlines()))
+    head, body = rows[0], rows[1:]
+    if not body:
+        notes.append("実装位置に部品が 1 つも無い(部品の属性「実装位置ファイルから除外」を確かめる)")
+    if generic:
+        p = d / f"{stem}_実装位置.csv"
+        with open(p, "w", encoding="utf-8-sig", newline="") as f:
+            csv.writer(f).writerows([head] + body)
+        files.append(str(p))
+        r = subprocess.run([kicad_python(), str(HERE / "kbom.py"), "export", str(board), "-o", str(d / f"{stem}_部品表.xlsx"),
+                            "-o", str(d / f"{stem}_部品表.csv"), "--json"], capture_output=True, text=True)
+        try:
+            bj = json.loads(r.stdout)
+        except ValueError:
+            raise MakeError(f"部品表を書けなかった: {(r.stderr or r.stdout).strip()[-600:]}")
+        files += bj["written"]
+        miss = [f"{label} {len(refs)}" for label, refs in bj["missing"].items() if refs]
+        if miss:
+            notes.append(f"部品表: 欄の無い行 {'・'.join(miss)}(部品の欄に書くと埋まる。一覧は kicad-plus bom export)")
+    if jlc:
+        idx = {k: i for i, k in enumerate(head)}
+        p = d / f"{stem}_CPL_JLCPCB.csv"
+        with open(p, "w", encoding="utf-8", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["Designator", "Mid X", "Mid Y", "Layer", "Rotation"])
+            for r in body:
+                side = r[idx["Side"]].strip().lower()
+                w.writerow([r[idx["Ref"]], f"{float(r[idx['PosX']]):.4f}mm", f"{float(r[idx['PosY']]):.4f}mm",
+                            "Bottom" if side.startswith("b") else "Top", f"{float(r[idx['Rot']]) % 360:g}"])
+        files.append(str(p))
+        r = subprocess.run([kicad_python(), str(HERE / "kbom.py"), "export", str(board), "--format", "jlcpcb",
+                            "-o", str(d / f"{stem}_BOM_JLCPCB.csv"), "--json"], capture_output=True, text=True)
+        try:
+            bj = json.loads(r.stdout)
+        except ValueError:
+            raise MakeError(f"JLCPCB の部品表を書けなかった: {(r.stderr or r.stdout).strip()[-600:]}")
+        files += bj["written"]
+        if bj["no_lcsc"]:
+            notes.append(f"JLCPCB: LCSC の品番が無い部品 {len(bj['no_lcsc'])} 個(" + ", ".join(bj["no_lcsc"][:10])
+                         + (" …" if len(bj["no_lcsc"]) > 10 else "") + ")")
+    return {"files": files, "notes": notes, "parts": len(body)}
+
+
 def output_path(board, opt):
     """-o の解釈: 省略 → 基板の隣の <基板名>_入稿.zip、既にあるフォルダ(か / で終わる)→ その中、
     .zip で終わらない → .zip を足す。(path, 注記) を返す"""
@@ -153,6 +219,8 @@ def main():
     ap.add_argument("--name", help="zip の中のファイル名・ProjectId に使う英字の名前")
     ap.add_argument("--check-only", action="store_true", help="確認だけ(zip を作らない)")
     ap.add_argument("--force", action="store_true", help="確認に引っかかっても作る(終了コード 1)")
+    ap.add_argument("--assembly", action="store_true", help="実装用の部品表と実装位置も zip の隣に(P板.com などの実装)")
+    ap.add_argument("--jlcpcb", action="store_true", help="JLCPCB の形の部品表(BOM)と実装位置(CPL)も zip の隣に")
     ap.add_argument("--json", action="store_true", help="結果を JSON で(written が null なら zip は無い)")
     a = ap.parse_args()
     board = Path(a.board)
@@ -169,6 +237,8 @@ def main():
     if not a.check_only and (not found or a.force):
         try:
             result["written"] = make(board, out, a.paste, a.name)
+            if a.assembly or a.jlcpcb:
+                result["assembly"] = assembly(board, out, a.name, result["written"]["drill_origin"] == "plot", a.assembly, a.jlcpcb)
         except MakeError as e:
             error = result["error"] = str(e)
     if error:
@@ -195,6 +265,13 @@ def main():
             if out_note:
                 print(f"  注記: {out_note}")
             print(f"→ 入稿の zip: {w['zip']}" + ("(確認の引っかかりを残したまま --force で作った。終了コード 1)" if found else ""))
+            asm = result.get("assembly")
+            if asm:
+                print(f"実装用(zip の隣。実装する部品 {asm['parts']} 個):")
+                for f in asm["files"]:
+                    print(f"  → {f}")
+                for n in asm["notes"]:
+                    print(f"  注意: {n}")
         elif error:
             print(f"入稿データを書き出せなかった(終了コード 4): {error}", file=sys.stderr)
         elif found and not a.check_only:

@@ -3,6 +3,7 @@
 kbomx: 部品の欄から部品表を書き出す（kicad-plus bom export。2026-12-09）
 
   kicad-plus bom export <回路図|基板> [-o 部品表.xlsx] [-o 部品表.csv] [--check-urls] [--strict] [--json]
+  kicad-plus bom export <回路図|基板> --format jlcpcb [-o BOM.csv]
 
 回路図の部品の欄（型番・購入先・URL・単価など）から、同じ部品をまとめた部品表を xlsx と CSV に書く。
 購入先の情報を別の JSON に持たなくてよい（二重管理をなくす。現場のレポート 2026-12-09 の KiCad 4）。
@@ -21,6 +22,8 @@ kbomx: 部品の欄から部品表を書き出す（kicad-plus bom export。2026
 除くもの: 電源の記号（#PWR など）、「部品表から除外」「実装しない（DNP）」の部品（数は表示する）。
 まとめ方: 値・フットプリント・型番・メーカー・購入先・購入先の品番・URL・単価が同じ部品を 1 行に。
 足りない欄（型番・購入先・URL・単価）は行の「足りない欄」と最後の一覧に出す（--strict で終了コード 1）。
+--format jlcpcb: JLCPCB の実装の部品表（Comment, Designator, Footprint, LCSC Part #）。LCSC の品番は欄 LCSC・
+  LCSC Part・JLCPCB Part など、無ければ購入先が LCSC・JLCPCB のときの購入先の品番。無い部品は一覧に出す。
 """
 import argparse
 try:
@@ -53,6 +56,7 @@ FIELDS = {
     "qty": ("数量", "Qty", "Quantity", "個数"),
 }
 NEED = (("mpn", "型番"), ("supplier", "購入先"), ("url", "URL"), ("price", "単価"))
+LCSC_FIELDS = ("LCSC", "LCSC Part", "LCSC Part #", "LCSC_Part", "LCSC Part Number", "LCSC_PN", "JLCPCB Part", "JLC", "JLCPCB")
 HEAD = ["No", "部品番号", "数量", "値", "フットプリント", "型番", "メーカー", "購入先", "購入先の品番", "URL", "単価", "通貨", "小計", "足りない欄"]
 
 
@@ -222,11 +226,66 @@ def write_outputs(bom, outs, url_status=None):
     return written
 
 
+def lcsc(fields):
+    low = {k.strip().lower(): v.strip() for k, v in fields.items() if v and v.strip() not in ("", "~")}
+    for n in LCSC_FIELDS:
+        if low.get(n.lower()):
+            return low[n.lower()]
+    # 購入先が LCSC・JLCPCB なら、購入先の品番を使う
+    if re.search(r"lcsc|jlc", field(fields, "supplier"), re.I):
+        return field(fields, "supplier_pn")
+    return ""
+
+
+def jlcpcb_rows(data):
+    """JLCPCB の部品表（Comment, Designator, Footprint, LCSC Part #）。値・フットプリント・LCSC の品番が同じ部品を 1 行に"""
+    groups, no_lcsc = {}, []
+    for c in data["components"]:
+        props = c.get("properties") or {}
+        if c["ref"].startswith("#") or "dnp" in props or "exclude_from_bom" in props:
+            continue
+        f = c.get("fields") or {}
+        fp = (c.get("footprint") or f.get("Footprint", "")).split(":")[-1]
+        code = lcsc(f)
+        if not code:
+            no_lcsc.append(c["ref"])
+        groups.setdefault((c.get("value", ""), fp, code), []).append(c["ref"])
+    rows = [["Comment", "Designator", "Footprint", "LCSC Part #"]]
+    for (val, fp, code), refs in sorted(groups.items(), key=lambda kv: ref_key(sorted(kv[1], key=ref_key)[0])):
+        rows.append([val, ",".join(sorted(refs, key=ref_key)), fp, code])
+    return rows, sorted(no_lcsc, key=ref_key)
+
+
+def run_jlcpcb(a, design, data):
+    rows, no_lcsc = jlcpcb_rows(data)
+    outs = a.output or [str(design.with_name(design.stem + "_BOM_JLCPCB.csv"))]
+    for o in outs:
+        o = Path(o)
+        if o.suffix.lower() == ".xlsx":
+            xlsxw.write(o, rows, sheet="BOM", widths=[18, 40, 30, 14])
+        else:
+            with open(o, "w", encoding="utf-8", newline="") as f:
+                csv.writer(f).writerows(rows)
+    res = {"design": str(design), "format": "jlcpcb", "lines": len(rows) - 1, "no_lcsc": no_lcsc, "written": outs}
+    if a.json:
+        print(json.dumps(res, ensure_ascii=False, indent=1))
+    else:
+        print(f"JLCPCB の部品表: {len(rows) - 1} 行")
+        if no_lcsc:
+            print(f"  LCSC の品番（欄 LCSC など）が無い部品 {len(no_lcsc)} 個: " + collapse(no_lcsc)
+                  + "（JLCPCB の発注画面で選ぶか、欄に書く）")
+        for w in outs:
+            print(f"→ {w}")
+    return 1 if a.strict and no_lcsc else 0
+
+
 def run(a):
     design = Path(a.design)
     if not design.is_file():
         print(f"回路図・基板がない: {design}", file=sys.stderr)
         return 2
+    if a.format == "jlcpcb":
+        return run_jlcpcb(a, design, load(design))
     outs = a.output or [str(design.with_name(design.stem + "_部品表.xlsx")), str(design.with_name(design.stem + "_部品表.csv"))]
     bad = [o for o in outs if Path(o).suffix.lower() not in (".xlsx", ".csv")]
     if bad:
@@ -276,5 +335,7 @@ def add_parser(sub):
     e.add_argument("--check-urls", action="store_true", help="URL が開けるかを確かめる（ネットにつなぐ。既定はしない）")
     e.add_argument("--currency", default="JPY", help="単価に通貨の印が無いときの通貨（既定 JPY）")
     e.add_argument("--strict", action="store_true", help="足りない欄があれば終了コード 1")
+    e.add_argument("--format", choices=["default", "jlcpcb"], default="default",
+                   help="jlcpcb: JLCPCB の実装の部品表(Comment, Designator, Footprint, LCSC Part #。既定 <名前>_BOM_JLCPCB.csv)")
     e.add_argument("--json", action="store_true")
     return e

@@ -114,10 +114,12 @@ kicad-plus: 改良した KiCad の道具をまとめた入口(保存形式は元
                                                 シミュレーション(定格チェックつき)を 1 回で → 出力/報告.md
                                                 (版はフォルダか .kicad_pro/.kicad_sch/.kicad_pcb)
 発注:
-  kicad-plus fab <基板> [-o 入稿.zip] [--name brake] [--paste] [--check-only] [--force] [--json]
+  kicad-plus fab <基板> [-o 入稿.zip] [--name brake] [--paste] [--assembly] [--jlcpcb] [--check-only] [--force] [--json]
                                                 発注前の確認(ドリルマークの設定・DRC・外形)のあと、入稿の zip ファイル
                                                 (ガーバー＋mm で 1 本にまとめたドリル、ドリルマークなし。P板.com の形)。
                                                 -o は zip ファイルの名前(.zip が無ければ足す。既定 <基板名>_入稿.zip)
+                                                --assembly で実装用の部品表(xlsx・CSV)と実装位置(CSV)、--jlcpcb で
+                                                JLCPCB の形の BOM と CPL も zip の隣に
                                                 終了コード: 0 = 作った(引っかかりなし)、1 = 作った(引っかかりを残して
                                                 --force)、2 = 使い方の誤り、3 = 引っかかったので作らなかった、
                                                 4 = 書き出しに失敗。zip があるのは 0 と 1 のときだけ

@@ -9,6 +9,7 @@ kicad-plus sch: 画面なしで回路図を直す(ローカル道具、2026-09-2
   info R28                                 部品の値・欄・端子(位置とネット)
   set R1,R2,R5 Value 4.7kΩ                 欄を変える(部品は , 区切り / R* のような指定 / R1-R5 の範囲)
   set R* Tolerance ±1%                     無い欄は追加(隠す)
+  set H1-H4 --exclude-from-bom             属性(--include-in-bom・--exclude-from-board・--dnp・--no-dnp など。下に一覧)
   rename R12 R40                           部品番号を変える
   symbol C2,C4 Device:C_Polarized          記号を差し替える(端子の番号と位置が同じものだけ)
   delete J2 1=+24V 2=GND 3=GND 4=+12V
@@ -23,9 +24,23 @@ kicad-plus sch: 画面なしで回路図を直す(ローカル道具、2026-09-2
   add "#FLG03" PWR_FLAG power:PWR_FLAG at 20.32,30.48 1=+24V
                                            電源記号(部品番号が # で始まる)は部品表に入れない
   label +3V3 at A1.17                      端子に短い線とラベルを付ける
-  noconnect J1.A6,J1.B6                    使わない端子に未接続の印(×)を付ける(線やラベルがある端子は飛ばす)
+  noconnect J1.A6,J1.B6,A1.D1/TX          使わない端子に未接続の印(×)を付ける(端子は番号か名前。印がもう
+                                           ある端子と、線・ラベル・ほかの端子がつながる端子は飛ばす)
   text "注記の文" at 45.72,198.12          注記
   title rev="B" date=2026-09-25            表題欄(title / date / rev / company)
+
+手順ファイルなしで 1 つだけ（既定は上書き。前の版は <フォルダ>/.kicad-plus/backup/ に控え、kicad-plus undo <回路図> で戻せる）:
+  kicad-plus sch noconnect <回路図> A1.1,A1.D1/TX,...   未接続の印を端子の接続点に（端子は番号か名前。何度流しても同じ）
+  kicad-plus sch set <回路図> H1,H2,H3,H4 --exclude-from-bom
+                                           属性: --exclude-from-bom / --include-in-bom、--exclude-from-board /
+                                           --include-on-board、--dnp / --no-dnp、--exclude-from-sim / --include-in-sim、
+                                           --exclude-from-pos-files / --include-in-pos-files（--no-exclude-from-… も）
+  kicad-plus sch set <回路図> R1,R2 Value 4.7kΩ   欄
+  kicad-plus sch info <回路図> A1              部品の値・欄・端子
+  （-o 出力 で別の名前に、--json で結果を機械が読む形に、--no-check で ERC などを省く）
+  取付穴（H1〜H4）の footprint_symbol_mismatch「Exclude from bill of materials」は、記号を --exclude-from-bom に
+  してから kicad-plus pcb update-from-schematic --in-place <基板> で直る（--exclude-from-board は使わない。
+  基板から除くと取付穴が「回路図に無い部品」になる）
 
 保存後に必ず: 元の回路図との「接続の差」「部品表の差」と ERC の結果を表示する(意図どおりか確かめる)。
 基板への反映(部品の追加・形状の変更)は KiCad の画面の「回路図から基板を更新」で行う。
@@ -77,6 +92,7 @@ class Sch:
         self.project = self.path.stem
         self.log = []      # 指示書(画面で同じことをする手順)
         self.new_syms = [] # 新しく置いた記号(最後に文字の置き場所を決める)
+        self.result = {}   # 直接の形（sch noconnect・sch set）の結果
 
     # ---------------------------------------------------------------- 参照
     def symbols(self):
@@ -144,20 +160,32 @@ class Sch:
         sx.one(self.root, "lib_symbols").append(s)
         return s
 
-    def lib_pins(self, lib_id):
-        """記号の端子: [(番号, 名前, x, y, 向き)](記号の座標、y は上が正)"""
+    def lib_pins(self, lib_id, unit=None, style=None):
+        """記号の端子: [(番号, 名前, x, y, 向き)](記号の座標、y は上が正)。
+        unit・style を渡すと、その単位（と共通の 0）・その表し方（と共通の 0）の端子だけ（複数単位の部品で、
+        ほかの単位の端子をこの単位の位置で数えないように）"""
         pins = []
+
+        def keep(sub):
+            m = re.search(r'_(\d+)_(\d+)$', str(sub))
+            if not m:
+                return True
+            u, st = int(m.group(1)), int(m.group(2))
+            return (unit is None or u in (0, unit)) and (style is None or st in (0, style))
 
         def walk(x):
             for e in x:
                 if isinstance(e, list):
                     if e and e[0] == "pin":
                         at = sx.one(e, "at")
-                        pins.append((sx.one(e, "number")[1], sx.one(e, "name")[1], float(at[1]), float(at[2]),
+                        nm = sx.one(e, "name")
+                        pins.append((sx.one(e, "number")[1], nm[1] if nm else "", float(at[1]), float(at[2]),
                                      float(at[3]) if len(at) > 3 else 0.0))
+                    elif e and e[0] == "symbol" and not keep(e[1]):
+                        continue
                     else:
                         walk(e)
-        walk(self.libsym(lib_id))
+        walk(self.libsym(lib_id) or [])
         return pins
 
     @staticmethod
@@ -177,12 +205,14 @@ class Sch:
 
     def pins(self, s):
         """配置済みの部品の端子: {番号: ((x, y), 外向き(dx, dy), 名前)}"""
-        lib_id = sx.one(s, "lib_id")[1]
+        ln = sx.one(s, "lib_name")   # 回路図の中で記号を書き換えたとき、写しの名前は lib_name
+        lib_id = ln[1] if ln else sx.one(s, "lib_id")[1]
         at = sx.one(s, "at")
         mir = sx.one(s, "mirror")
         mir = mir[1] if mir else None
+        u, st = sx.one(s, "unit"), sx.one(s, "body_style") or sx.one(s, "convert")
         out = {}
-        for n, name, px, py, ang in self.lib_pins(lib_id):
+        for n, name, px, py, ang in self.lib_pins(lib_id, int(u[1]) if u else None, int(st[1]) if st else None):
             p0 = self.xform(at, mir, px, py)
             a = math.radians(ang)
             p1 = self.xform(at, mir, px + round(math.cos(a)), py + round(math.sin(a)))
@@ -190,11 +220,34 @@ class Sch:
         return out
 
     def pinpos(self, pinref):
-        ref, n = pinref.rsplit(".", 1)
-        p = self.pins(self.sym(ref))
-        if n not in p:
-            raise SystemExit(f"{ref} に端子 {n} が無い(端子: {', '.join(p)})")
-        return p[n]
+        """部品.端子（端子は番号か名前。D1/TX のような名前もそのまま）→ ((x, y), 外向き, 名前)"""
+        return self.find_pin(pinref)[1]
+
+    def find_pin(self, pinref):
+        """部品.端子 → (端子の番号, ((x, y), 外向き, 名前))。番号を先に、無ければ名前で探す。
+        名前が複数の端子に当たる（GND など）と誤り。複数単位の部品はどの単位の記号でも探す"""
+        if "." not in pinref:
+            raise SystemExit(f"端子の指定は 部品.端子（番号か名前）: {pinref}")
+        ref, n = pinref.split(".", 1)   # 部品番号に「.」は無い。端子名には有りうる
+        P = {}
+        for s in self.symbols():
+            if self.ref(s) == ref:
+                for k, v in self.pins(s).items():
+                    P.setdefault(k, v)
+        if not P:
+            raise SystemExit(f"部品 {ref} が無い")
+        if n in P:
+            return n, P[n]
+        norm = lambda t: str(t).replace("{slash}", "/").strip()
+        hit = [k for k, v in P.items() if norm(v[2]) == norm(n)] or \
+              [k for k, v in P.items() if norm(v[2]).lower() == norm(n).lower()]
+        if len(hit) == 1:
+            return hit[0], P[hit[0]]
+        if len(hit) > 1:
+            raise SystemExit(f"{ref} の端子名 {n} は {len(hit)} 本ある（番号 {', '.join(hit)}）。番号で指定して")
+        raise SystemExit(f"{ref} に端子 {n} が無い(端子: " + ", ".join(f"{k}={v[2]}" if v[2] and v[2] != k else k for k, v in P.items()) + ")")
+
+
 
     def wires(self):
         out = []
@@ -380,7 +433,42 @@ class Sch:
                 ws = len(self.wires_at(pos))
                 print(f"  端子 {n}({name}) {pos} 配線 {ws} 本 ネット {self.netname.get((ref, n), '—')}")
 
+    # 記号の属性（kicad_sch の (in_bom yes) など）: 指定の名前 → (トークン, その値で付く yes/no)
+    ATTRS = {
+        "--exclude-from-bom": ("in_bom", "no"), "--include-in-bom": ("in_bom", "yes"), "--no-exclude-from-bom": ("in_bom", "yes"),
+        "--exclude-from-board": ("on_board", "no"), "--include-on-board": ("on_board", "yes"),
+        "--no-exclude-from-board": ("on_board", "yes"),
+        "--dnp": ("dnp", "yes"), "--no-dnp": ("dnp", "no"),
+        "--exclude-from-sim": ("exclude_from_sim", "yes"), "--include-in-sim": ("exclude_from_sim", "no"),
+        "--no-exclude-from-sim": ("exclude_from_sim", "no"),
+        "--exclude-from-pos-files": ("in_pos_files", "no"), "--include-in-pos-files": ("in_pos_files", "yes"),
+        "--no-exclude-from-pos-files": ("in_pos_files", "yes"),
+    }
+    ATTR_ORDER = ("unit", "body_style", "convert", "exclude_from_sim", "in_bom", "on_board", "in_pos_files", "dnp")
+    ATTR_JA = {"in_bom": ("部品表に入れる", "部品表から除く"), "on_board": ("基板に置く", "基板から除く"),
+               "dnp": ("実装しない(DNP)を外す", "実装しない(DNP)"), "exclude_from_sim": ("シミュレーションに入れる", "シミュレーションから除く"),
+               "in_pos_files": ("実装位置ファイルに入れる", "実装位置ファイルから除く")}
+
+    def set_attr(self, s, tok, val):
+        """記号の属性 (tok yes|no) を val に。無ければ KiCad の並び順の所に足す。前の値を返す"""
+        e = sx.one(s, tok)
+        if e:
+            old = e[1]
+            e[1] = val
+            return old
+        idx = 0
+        for i, x in enumerate(s):
+            if isinstance(x, list) and x and x[0] in self.ATTR_ORDER and \
+                    self.ATTR_ORDER.index(x[0]) < self.ATTR_ORDER.index(tok):
+                idx = i + 1
+        if not idx:
+            idx = next(i for i, x in enumerate(s) if isinstance(x, list) and x and x[0] == "at") + 1
+        s.insert(idx, [tok, val])
+        return None
+
     def cmd_set(self, a):
+        if len(a) >= 2 and all(x.startswith("--") for x in a[1:]):
+            return self.set_attrs(self.select(a[0]), a[1:])
         refs, key, val = self.select(a[0]), a[1], a[2]
         import review
         olds = {}
@@ -391,6 +479,35 @@ class Sch:
             self.log.append(f"{review.refs_text(rs)} の「{key}」を {'「' + old + '」から' if old else '(新しい欄)'}「{val}」に変える"
                             + ("(「シンボル フィールド テーブル」で一括が楽)" if len(rs) > 3 else ""))
         print(f"set {','.join(sorted(refs, key=lambda r: (re.sub(r'[0-9]', '', r), int(re.sub(r'[^0-9]', '', r) or 0))))} {key} = {val}")
+
+    def set_attrs(self, refs, flags):
+        """set H1,H2 --exclude-from-bom --dnp ...: 記号の属性。複数単位の部品は全部の単位の記号に"""
+        bad = [f for f in flags if f not in self.ATTRS]
+        if bad:
+            raise SystemExit(f"属性の指定が違う: {' '.join(bad)}（使えるもの: {' '.join(self.ATTRS)}）")
+        changes = []
+        for ref in refs:
+            for s in [x for x in self.symbols() if self.ref(x) == ref]:
+                for f in flags:
+                    tok, val = self.ATTRS[f]
+                    old = self.set_attr(s, tok, val)
+                    if old != val:
+                        changes.append((ref, tok, val))
+        seen = []
+        for ref, tok, val in changes:
+            if (ref, tok, val) not in seen:
+                seen.append((ref, tok, val))
+        by = {}
+        for ref, tok, val in seen:
+            by.setdefault((tok, val), []).append(ref)
+        import review
+        for (tok, val), rs in by.items():
+            ja = self.ATTR_JA[tok][1 if (val == "no") != (tok in ("dnp", "exclude_from_sim")) else 0]
+            self.log.append(f"{review.refs_text(rs)} の属性を「{ja}」にする（記号のプロパティ → 属性）")
+            print(f"set {','.join(rs)} {tok}={val}（{ja}）")
+        if not seen:
+            print(f"set {','.join(refs)}: 属性はもうその値（変えない）")
+        self.result.setdefault("set", []).extend({"ref": r, "attribute": t, "value": v} for r, t, v in seen)
 
     def cmd_rename(self, a):
         s = self.sym(a[0])
@@ -542,20 +659,40 @@ class Sch:
         print(f"label {name} at {pin}")
 
     def cmd_noconnect(self, a):
-        """noconnect J1.A6,J1.B6: 使わない端子に「未接続」の印（× の印）を付ける。線やラベルがある端子は飛ばす"""
-        done = []
-        have = {(r3(n[1][1]), r3(n[1][2])) for n in sx.find(self.root, "no_connect") if sx.one(n, "at")}
-        for pin in a[0].split(","):
-            pos, _, _ = self.pinpos(pin)
-            if self.wires_at(pos) or pos in have:
-                print(f"noconnect {pin}: 線か印がもうあるので飛ばした")
+        """noconnect J1.A6,J1.B6,A1.D1/TX: 使わない端子に「未接続」の印（× の印）を、端子の接続点に付ける。
+        端子は番号か名前。印がもうある端子は飛ばす（何度流しても同じ）。線・ラベル・ほかの端子がつながっている
+        端子も飛ばす（つながっている端子に × を付けると ERC の誤りになる）"""
+        done, already, connected = [], [], []
+        have = {(r3(at[1]), r3(at[2])) for at in (sx.one(x, "at") for x in sx.find(self.root, "no_connect")) if at}
+        labels = {(r3(sx.one(lb, "at")[1]), r3(sx.one(lb, "at")[2]))
+                  for k in ("label", "global_label", "hierarchical_label") for lb in sx.find(self.root, k)}
+        others = {}
+        for s in self.symbols():
+            for k, (pos, _, _) in self.pins(s).items():
+                others.setdefault(pos, []).append((self.ref(s), k))
+        for pin in [x for x in a[0].split(",") if x.strip()]:
+            n, (pos, _, name) = self.find_pin(pin.strip())
+            ref = pin.strip().split(".", 1)[0]
+            shown = f"{ref}.{n}" + (f"({name})" if name and name != n else "")
+            if pos in have:
+                already.append(shown)
+                continue
+            if self.wires_at(pos) or pos in labels or [o for o in others.get(pos, []) if o != (ref, n)]:
+                connected.append(shown)
                 continue
             self.root.append(["no_connect", ["at", num(pos[0]), num(pos[1])], ["uuid", U()]])
             have.add(pos)
-            done.append(pin)
+            done.append(shown)
+        if already:
+            print(f"noconnect: 印がもうある（そのまま）: {', '.join(already)}")
+        if connected:
+            print(f"noconnect: 線・ラベル・ほかの端子がつながっているので付けない: {', '.join(connected)}")
         if done:
             self.log.append("、".join(done) + " に未接続の印（×）を付ける")
             print(f"noconnect {', '.join(done)}")
+        self.result.setdefault("noconnect", {"added": [], "already": [], "connected": []})
+        for k, v in (("added", done), ("already", already), ("connected", connected)):
+            self.result["noconnect"][k] += v
 
     def cmd_text(self, a):
         x, y = (float(v) for v in a[2].split(","))
@@ -594,7 +731,89 @@ def load_nets(sch):
     return {(r, p): name for name, nodes in nets.items() for r, p, _ in nodes}, (comps, nets)
 
 
+DIRECT = ("noconnect", "set", "info")
+
+
+def direct(argv):
+    """kicad-plus sch noconnect|set|info <回路図> ...: 手順ファイルなしで 1 つの命令を回路図に（既定は上書き。
+    前の版は .kicad-plus/backup/ に控える。変わらなければ書かない）"""
+    cmd = argv[0]
+    ap = argparse.ArgumentParser(prog=f"kicad-plus sch {cmd}", formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 description={"noconnect": "使わない端子に未接続の印（×）を、端子の接続点に付ける",
+                                              "set": "部品の欄か属性（部品表から除く・基板から除く・DNP など）を変える",
+                                              "info": "部品の値・欄・端子（位置とネット）"}[cmd], epilog=__doc__)
+    ap.add_argument("schematic")
+    ap.add_argument("target", help="noconnect は 部品.端子 の並び（A1.1,A1.D1/TX。端子は番号か名前）、set・info は部品（H1,H2 / H* / H1-H4）")
+    if cmd == "set":
+        ap.add_argument("field", nargs="*", help="欄の名前と値（例: Value 10k）。属性なら下の --… を使う")
+    ap.add_argument("-o", "--output", help="別の名前で書く（省くと上書き）")
+    ap.add_argument("--no-check", action="store_true", help="書いたあとの接続・部品表の差と ERC を省く")
+    ap.add_argument("--json", action="store_true", help="結果を JSON で")
+    known = list(Sch.ATTRS) if cmd == "set" else []
+    flags = [x for x in argv[1:] if x in known]
+    a = ap.parse_args([x for x in argv[1:] if x not in known])
+    if not Path(a.schematic).is_file():
+        ap.error(f"回路図が無い: {a.schematic}")
+    sch = Sch(a.schematic)
+    if cmd == "info":
+        sch.netname, _ = load_nets(a.schematic)
+        sch.cmd_info([a.target])
+        return 0
+    import contextlib
+    with contextlib.redirect_stdout(sys.stderr if a.json else sys.stdout):   # --json のときは標準出力を JSON だけに
+        _direct_edit(sch, cmd, a, flags, ap)
+    return _direct_save(sch, cmd, a)
+
+
+def _direct_edit(sch, cmd, a, flags, ap):
+    if cmd == "set":
+        if flags and a.field:
+            ap.error("欄（名前 値）と属性（--exclude-from-bom など）は別々に")
+        if not flags and len(a.field) != 2:
+            ap.error("set <回路図> <部品> <欄> <値> か、set <回路図> <部品> --exclude-from-bom などの属性")
+        sch.cmd_set([a.target] + (flags or a.field))
+    else:
+        sch.cmd_noconnect([a.target])
+
+
+def _direct_save(sch, cmd, a):
+    import kwork
+    out = Path(a.output) if a.output else Path(a.schematic)
+    changed = bool(sch.log)
+    saved = None
+    if changed:
+        before = load_nets(a.schematic)[1] if not a.no_check else None
+        if kwork.same_file(out, a.schematic):
+            saved = kwork.backup(a.schematic, f"sch-{cmd}")
+        sch.save(out)
+    elif not kwork.same_file(out, a.schematic):
+        import shutil
+        shutil.copy(a.schematic, out)
+    res = dict(sch.result, schematic=str(out), changed=changed, backup=str(saved) if saved else None)
+    if changed and not a.no_check:
+        import review
+        _, after = load_nets(out)
+        rows, n = review.bom_diff(before, after)
+        res["net_diff"] = review.net_diff(before, after)
+        s_, lines, k = review.erc(out, Path(tempfile.mkdtemp()))
+        res["erc"] = s_
+        if not a.json:
+            print(f"--- 部品表の差({n} 個)\n" + ("\n".join(rows) or "なし"))
+            print(f"--- 接続の差({len(res['net_diff'])} ネット)\n" + ("\n".join(res["net_diff"]) or "なし"))
+            print(f"--- ERC: {s_}")
+    if a.json:
+        import json
+        print(json.dumps(res, ensure_ascii=False, indent=1))
+    elif changed:
+        print(f"→ {out}" + kwork.note(out, saved))
+    else:
+        print(f"変わる所は無かった（{out} はそのまま）")
+    return 0
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] in DIRECT:
+        return direct(sys.argv[1:])
     ap = argparse.ArgumentParser(description="画面なしで回路図を直す", formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog=__doc__)
     ap.add_argument("input")

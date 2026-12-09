@@ -55,7 +55,7 @@ def in_place(inp, out):
     return out is None or out == "" or same_file(inp, out)
 
 
-_NAME = re.compile(r"^(?P<stem>.+)\.(?P<n>\d{3})-(?P<step>[\w.-]+)\.kicad_pcb$")
+_NAME = re.compile(r"^(?P<stem>.+)\.(?P<n>\d{3})-(?P<step>[\w.-]+)(?P<ext>\.kicad_(?:pcb|sch))$")
 
 
 def backups(board):
@@ -66,7 +66,7 @@ def backups(board):
     if d.is_dir():
         for p in d.iterdir():
             m = _NAME.match(p.name)
-            if m and m.group("stem") == board.stem:
+            if m and m.group("stem") == board.stem and m.group("ext") == (board.suffix or ".kicad_pcb"):
                 out.append((int(m.group("n")), m.group("step"), p))
     return sorted(out)
 
@@ -80,7 +80,7 @@ def backup(board, step):
     d.mkdir(exist_ok=True)
     n = max((b[0] for b in backups(board)), default=0) + 1
     step = re.sub(r"[^\w.-]", "_", step) or "step"
-    dst = d / f"{board.stem}.{n:03d}-{step}.kicad_pcb"
+    dst = d / f"{board.stem}.{n:03d}-{step}{board.suffix or '.kicad_pcb'}"
     shutil.copy2(board, dst)
     return dst
 
@@ -117,7 +117,7 @@ def cmd_undo(a):
         # 戻す前の版は番号の列の外（backup/undone/）に置く（列に入れると、次の undo がそれに「戻して」しまう）
         ud = src.parent / "undone"
         ud.mkdir(exist_ok=True)
-        cur = ud / f"{board.stem}.{time.strftime('%Y%m%d-%H%M%S')}.kicad_pcb"
+        cur = ud / f"{board.stem}.{time.strftime('%Y%m%d-%H%M%S')}{board.suffix or '.kicad_pcb'}"
         shutil.copy2(board, cur)
     shutil.copy2(src, board)
     # 戻した控えは消す（続けて undo すると、もう 1 つ前に戻る）。それより後の控えは undone/ へ

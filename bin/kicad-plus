@@ -93,6 +93,12 @@ kicad-plus: 改良した KiCad の道具をまとめた入口(保存形式は元
                                                 画面なしで回路図を直す(値・欄・記号の差し替え・削除・直列挿入・
                                                 部品追加・ラベル)。保存後に接続と部品表の差・ERC を表示
                                                 (命令は kicad-plus sch --help)
+  kicad-plus sch noconnect <回路図> A1.1,A1.D1/TX,...
+                                                使わない端子に未接続の印(端子は番号か名前。接続点に。何度流しても同じ)
+  kicad-plus sch set <回路図> H1,H2,H3,H4 --exclude-from-bom
+                                                記号の属性(--exclude-from-bom・--exclude-from-board・--dnp と、
+                                                --include-in-bom・--include-on-board・--no-dnp)。欄なら <部品> <欄> <値>
+                                                (どちらも上書きして前の版を .kicad-plus/backup/ に。-o で別の名前)
   kicad-plus pcbsync <回路図> <基板> <出力> [--swap] [--delete] [--at x,y] [--dry-run] [--in-place] [--json]
   kicad-plus pcb update-from-schematic [--schematic 回路図] -o 出力 <基板> [--dry-run] [--json]
                                                 回路図の変更を基板へ(画面の「回路図から基板を更新」F8)。値・欄・部品の追加・

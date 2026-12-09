@@ -325,6 +325,10 @@ def human(d, strict, note, lib):
     show("DRC 違反", d.get("violations", []))
     show("未配線", d.get("unconnected_items", []))
     show("回路図との不一致", d.get("schematic_parity", []))
+    if any(v["type"] == "footprint_symbol_mismatch" for v in d.get("schematic_parity", [])):
+        print("  （footprint_symbol_mismatch: 記号と基板の属性（部品表から除く・DNP など）の違い。正しい側に合わせる。"
+              "取付穴なら回路図を kicad-plus sch set <回路図> H1,H2 --exclude-from-bom にして、"
+              "kicad-plus pcb update-from-schematic --in-place <基板> で基板へ）")
     if any(v["type"] == SPELLING for v in d.get("schematic_parity", [])):
         print(f"  （{SPELLING}: {SPELLING_NOTE}）")
     if lib:

@@ -71,7 +71,7 @@ chk_lib() {  # $1 名前 $2 試験 $3 ライブラリの何を使うか
 [ -n "$have_libs" ] || echo "  （本家の KiCad の部品ライブラリが無い: それを使う試験は -- で飛ばす。全部を確かめるには同じ系列の本家の KiCad を入れる）"
 chk "SWIG 修正(部品・配線の Remove 後も一覧が使える)" "kicad-python tests/swigfix_test.py | grep -q 保存OK"
 chk "kicad-cli-plus pcb drc(JSON に位置)" "kicad-cli-plus pcb drc --format json -o now/t.json in.kicad_pcb && grep -q '\"pos\"' now/t.json"
-chk "kicad-cli-plus pcb export stats" "kicad-cli-plus pcb export stats -o now/s.txt in.kicad_pcb && grep -q 'Through hole: 238' now/s.txt"
+chk "kicad-cli-plus pcb export stats" "kicad-cli-plus pcb export stats -o now/s.txt in.kicad_pcb && grep -q -E '(Through hole|スルーホール): 238' now/s.txt"
 chk "kicad-cli-plus pcb render" "kicad-cli-plus pcb render --rotate -45,0,45 -w 400 -h 300 -o now/r.png in.kicad_pcb && test -s now/r.png"
 chk "kicad-gerber diff(同じファイルは差なし)" "mkdir -p now/g && kicad-cli-plus pcb export gerbers --layers F.Cu -o now/g/ in.kicad_pcb && kicad-gerber diff now/g/in-top_layer.gtl now/g/in-top_layer.gtl"
 chk "kicad-plus review(基板だけでも ERC/DRC/3D のまとめが出る)" "kicad-plus review in.kicad_pcb --out now/review >/dev/null; grep -q '| DRC |' now/review/報告.md"

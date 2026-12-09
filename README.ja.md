@@ -34,7 +34,8 @@ kicad-plus erc 回路図.kicad_sch
 kicad-plus lint 回路図.kicad_sch          # 設計の定石からの外れ（外部の線の保護・ベース抵抗・電源のコンデンサ…）
 kicad-plus render 基板.kicad_pcb iso      # 画面なしで 3D 画像
 kicad-plus render 基板.kicad_pcb top,bottom,iso-hq   # 視点をカンマで並べて 1 回で（<基板名>_<視点>.png、視点ごとの時間）
-kicad-plus step 基板.kicad_pcb --placeholder-boxes   # STEP。3D モデルの無い部品を一覧にし、外形の箱（高さは欄 Height）で代用
+kicad-plus step 基板.kicad_pcb --placeholder-boxes   # STEP。3D モデルの無い部品を一覧にし、外形の箱（高さは欄 Height）で代用（取付穴などは箱にしない）。
+                                                    # VRML(.wrl)は同じ名前の STEP に差し替えるか箱に。書けたら終了コード 0（--strict で抜けがあれば 1）
 kicad-plus models 基板.kicad_pcb --all    # 部品ごとの 3D モデル（あり・割り当て・見つからない・なし）。基板の隣の 3dmodels.toml でメーカーの STEP を割り当て、render・step はそれを先に使う
 kicad-plus mech export 基板.kicad_pcb --step   # 箱（FreeCAD など）へ: 外形・取付穴・背の高い部品・コネクタを JSON に、同じ原点の STEP も（docs/mech-bridge.md）
 kicad-plus mech import 穴.json --board 基板.kicad_pcb   # 箱から: JSON の外形と穴の位置・径で、基板の外形と取付穴を作る

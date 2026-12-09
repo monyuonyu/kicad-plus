@@ -36,7 +36,8 @@ kicad-plus erc 回路図.kicad_sch
 kicad-plus lint 回路図.kicad_sch          # departures from common design practice (protection on external lines, base resistors, supply capacitors...)
 kicad-plus render 基板.kicad_pcb iso      # 3D image without a GUI
 kicad-plus render 基板.kicad_pcb top,bottom,iso-hq   # several views in one call (<board>_<view>.png, time per view)
-kicad-plus step 基板.kicad_pcb --placeholder-boxes   # STEP; lists parts with no 3D model and substitutes an outline box (height from the Height field)
+kicad-plus step 基板.kicad_pcb --placeholder-boxes   # STEP; lists parts with no 3D model and substitutes an outline box (height from the Height field; not for mounting holes etc.)
+                                                    # VRML (.wrl) models are swapped for a same-named STEP or boxed; exit 0 when written (--strict: 1 if bodies are missing)
 kicad-plus models 基板.kicad_pcb --all    # 3D model per part (present / mapped / file not found / none); a 3dmodels.toml next to the board maps vendor STEP files, and render / step use them first
 kicad-plus mech export 基板.kicad_pcb --step   # to the enclosure (FreeCAD etc.): outline, mounting holes, tall parts and connectors as JSON, plus a STEP with the same origin (docs/mech-bridge.md)
 kicad-plus mech import holes.json --board 基板.kicad_pcb   # from the enclosure: board outline and mounting holes from the JSON positions and diameters

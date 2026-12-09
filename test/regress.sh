@@ -165,6 +165,15 @@ chk_lib "kicad-plus lint --pcb(部品ごとの 3D モデルの一覧)" "kicad-pl
 chk_lib "kicad-plus step(割り当て表の STEP を先に使う。--placeholder-boxes の箱は作らない)" "kicad-plus step now/vhmap/vh.kicad_pcb now/vhmap/vh.step --placeholder-boxes > now/vhmap/step.log 2>&1 && grep -q vendor_j1 now/vhmap/vh.step && grep -q vendor_j2 now/vhmap/vh.step && ! grep -q '箱 J' now/vhmap/step.log"
 chk_lib "kicad-plus models --assign -o(基板に \${KIPRJMOD}/3d/… で書く)" "kicad-plus models now/vhmap/vh.kicad_pcb --assign -o now/vhmap/assigned.kicad_pcb > /dev/null && grep -q 'KIPRJMOD}/3d/B2PS-VH_3D.step' now/vhmap/assigned.kicad_pcb && grep -q 'KIPRJMOD}/3d/j2.step' now/vhmap/assigned.kicad_pcb"
 chk_lib "kicad-plus models: 割り当て表のファイルが無いと「見つからない」、終了コード 1" "printf '[ref]\\nJ2 = \"3d/nope.step\"\\n' > now/vhmap/3dmodels.toml; kicad-plus models now/vhmap/vh.kicad_pcb --all > now/vhmap/nf.txt; test \$? -eq 1 && grep -q '見つからない J2' now/vhmap/nf.txt"
+# 合成の基板（tests/make_mech2.py。部品ライブラリを使わない）: 試用のレポートの step・mech・3dmodels.toml・差し込み空間
+# U1 は .wrl だけ、U2 は隣に同じ名前の .step、U3 は ${KICAD8_3DMODEL_DIR} の .wrl で KICAD10_3DMODEL_DIR に .step、
+# H1 取付穴・FID1・TP1・NT1・LOGO1 は胴体なし、J1〜J3 はコネクタ、U5 は割り当て表でわざと回して・ずらした
+rm -rf now/m2 && kicad-python tests/make_mech2.py now/m2 > /dev/null 2>&1
+M2ENV="env -u KICAD8_3DMODEL_DIR -u KISYS3DMOD KICAD10_3DMODEL_DIR=$PWD/now/m2/lib10"
+chk "kicad-plus step: VRML を同じ名前の STEP（同じフォルダ・3D モデルのフォルダ）に差し替え、無ければ箱。書けたら終了コード 0" "$M2ENV kicad-plus step now/m2/m.kicad_pcb now/m2/a.step > now/m2/a.log 2>&1 && test \$(grep -c MANIFOLD_SOLID_BREP now/m2/a.step) -eq 7 && grep -q 'VRML の代わりに STEP: U2 .*同じフォルダ' now/m2/a.log && grep -q 'VRML の代わりに STEP: U3 .*3D モデルのフォルダ' now/m2/a.log && grep -q 'VRML だけ.*箱: U1 .*6.0×6.0×2.0 mm' now/m2/a.log && grep -q '胴体が抜けた: U4' now/m2/a.log"
+chk "kicad-plus step --strict: 胴体の抜けた部品（U4・J2・J3）があれば書いたうえで終了コード 1" "$M2ENV kicad-plus step now/m2/m.kicad_pcb now/m2/s.step --strict > now/m2/s.log 2>&1; test \$? -eq 1 && test -s now/m2/s.step"
+chk "kicad-plus step --placeholder-boxes: 取付穴・フィデューシャル・テストポイント・ネットタイは箱にしない（一覧に出す）" "$M2ENV kicad-plus step now/m2/m.kicad_pcb now/m2/b.step --placeholder-boxes > now/m2/b.log 2>&1 && test \$(grep -c MANIFOLD_SOLID_BREP now/m2/b.step) -eq 10 && grep -q '箱にしない.*H1 取付穴' now/m2/b.log && grep -q 'FID1 フィデューシャル' now/m2/b.log && grep -q 'TP1 テストポイント' now/m2/b.log && grep -q 'NT1 ネットタイ' now/m2/b.log && ! grep -q '箱: H1' now/m2/b.log && grep -q '箱: U4 .*×6.0 mm' now/m2/b.log"
+chk "kicad-plus models --all: U1 は VRML だけ、H1 は胴体なし（取付穴）で「なし」に数えない" "$M2ENV kicad-plus models now/m2/m.kicad_pcb --all --json > now/m2/models.json; python3 -c \"import json; d={r['ref']:r for r in json.load(open('now/m2/models.json'))['components']}; assert d['U1']['vrml_only'] and not d['U2']['vrml_only'] and d['H1']['no_body']=='mounting_hole' and d['H1']['label']=='対象外' and d['FID1']['no_body']=='fiducial' and d['NT1']['no_body']=='net_tie' and d['U4']['label']=='なし', d\""
 # 機構との受け渡し（現場のレポート 2026-12-09 の KiCad 3）: 箱の JSON（80×50・角 R3・穴 4 つ、1 つはめっき）から基板を作り、
 # 書き出すと同じ座標・径に戻る。同じ JSON をもう一度読んでも穴は増えない。STEP の穴も同じ原点
 mech_roundtrip() {

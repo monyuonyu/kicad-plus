@@ -44,9 +44,15 @@ kicad-plus: 改良した KiCad の道具をまとめた入口
   kicad-plus render <基板> [視点,視点,...] [出力.png] [--placeholder-boxes] [--height 5]
                                                 3D 画像(既定 iso → <基板名>_iso.png)。視点は top/bottom/left/right/
                                                 front/back/iso/iso-hq、カンマで並べると 1 回で全部(視点ごとの時間も)
-  kicad-plus step <基板> [出力.step] [--placeholder-boxes] [--height 5] [pcb export step の引数...]
+  kicad-plus step <基板> [出力.step] [--placeholder-boxes] [--height 5] [--strict] [--no-vrml-subst] [pcb export step の引数...]
                                                 STEP の書き出し。どちらも 3D モデルの無い部品を先に一覧にし、
                                                 --placeholder-boxes で F.Fab/F.CrtYd の外形の箱(高さは欄 Height)で代用
+                                                (取付穴・フィデューシャル・テストポイント・ネットタイ・ロゴは箱にしない)
+                                                step は VRML(.wrl)のモデルを同じ名前の .step/.stp(同じフォルダ →
+                                                KICADn_3DMODEL_DIR・本家の 3dmodels)に差し替え、無ければ VRML の大きさの箱に。
+                                                終わりに部品ごとの一覧(差し替え・箱・抜けた部品と理由)
+                                                終了コード: 0 = 書いた、1 = 書いたが --strict で胴体の抜けた部品がある、
+                                                2 = 使い方の誤り、4 = 書けなかった
   kicad-plus netlist <回路図|基板> [--json] [-o 出力.json]
                                                 ネットリスト(部品: 番号・値・フットプリント・欄・端子の番号/名前/種類/ネット、
                                                 ネット: 名前・端子)。回路図は kicad-cli の kicadxml から、基板はパッドのネットから

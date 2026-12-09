@@ -54,29 +54,213 @@ def load_embedded(path):
     EMBEDDED.update(_re.findall(r'\(file\s*\(name "([^"]+\.(?:step|stp|wrl|STEP|STP))"', text))
 
 
-def resolve(name, board_dir):
-    """モデルのファイル名を実際の場所にする（埋め込みは kicad-embed://名前 のまま）。見つからなければ None"""
-    if name.startswith("kicad-embed://"):
-        return name if name[len("kicad-embed://"):] in EMBEDDED else None
+VRML_EXT = (".wrl", ".wrz", ".vrml")
+SUBST_EXT = (".step", ".stp", ".STEP", ".STP", ".Step", ".Stp")
+MODEL_VAR = re.compile(r"KICAD\d*_3DMODEL_DIR|KISYS3DMOD")
+
+
+def model_dirs():
+    """3D モデルのフォルダの候補: 環境変数 KICADn_3DMODEL_DIR（新しい版が先）・KISYS3DMOD、本家の KiCad の 3dmodels"""
+    out = []
+    keys = sorted((k for k in os.environ if MODEL_VAR.fullmatch(k)),
+                  key=lambda k: -int(re.sub(r"\D", "", k) or 0))
+    for k in keys:
+        out.append(os.environ[k])
+    out.append(SYS3D)
+    seen, res = set(), []
+    for d in out:
+        q = Path(d).expanduser()
+        if str(q) not in seen and q.is_dir():
+            seen.add(str(q))
+            res.append(q)
+    return res
+
+
+def _expand(name, board_dir):
+    """モデルの名前 → (環境変数を展開した道筋, 3D モデルのフォルダの変数の後ろの部分（無ければ None）)"""
+    rel = None
+    m = re.match(r"\$\{(\w+)\}[\\/]?(.*)$|\$\((\w+)\)[\\/]?(.*)$", name)
+    if m and MODEL_VAR.fullmatch(m.group(1) or m.group(3)):
+        rel = m.group(2) if m.group(1) else m.group(4)
+    elif ".3dshapes/" in name.replace("\\", "/"):   # 別の機械の絶対の道筋（…/Lib.3dshapes/部品.wrl）
+        rel = name.replace("\\", "/").split("/")
+        i = max(j for j, x in enumerate(rel) if x.endswith(".3dshapes"))
+        rel = "/".join(rel[i:])
     def var(k, raw):
         if k == "KIPRJMOD":
             return str(board_dir)
         v = os.environ.get(k)
         if v:
             return v
-        if re.fullmatch(r"KICAD\d*_3DMODEL_DIR|KISYS3DMOD", k):
+        if MODEL_VAR.fullmatch(k):
             return SYS3D
         return raw
     p = re.sub(r"\$\{(\w+)\}|\$\((\w+)\)", lambda m: var(m.group(1) or m.group(2), m.group(0)), name)
     p = Path(p).expanduser()
     if not p.is_absolute():
         p = Path(board_dir) / p
-    cands = [p]
-    if p.suffix.lower() in (".wrl", ".vrml"):
-        cands += [p.with_suffix(s) for s in (".step", ".stp", ".STEP", ".STP")]
-    for c in cands:
-        if c.is_file():
-            return str(c)
+    return p, rel
+
+
+def _candidates(name, board_dir):
+    """モデルの名前から探す場所（書いてあるとおり → ほかの 3D モデルのフォルダの同じ道筋）"""
+    p, rel = _expand(name, board_dir)
+    out = [(p, None)]
+    if rel:
+        for d in model_dirs():
+            q = d / rel
+            if q != p:
+                out.append((q, str(d)))
+    return out
+
+
+def resolve(name, board_dir):
+    """モデルのファイル名を実際の場所にする（埋め込みは kicad-embed://名前 のまま）。見つからなければ None。
+    ${KICAD8_3DMODEL_DIR} などは、その変数が無くてもほかの版の変数・本家の 3dmodels の同じ道筋を探す。
+    .wrl の指定は、.wrl が無くても同じ名前の .step/.stp があれば見つかった扱い"""
+    if name.startswith("kicad-embed://"):
+        return name if name[len("kicad-embed://"):] in EMBEDDED else None
+    for p, _ in _candidates(name, board_dir):
+        cands = [p]
+        if p.suffix.lower() in VRML_EXT:
+            cands += [p.with_suffix(s) for s in SUBST_EXT]
+        for c in cands:
+            if c.is_file():
+                return str(c)
+    return None
+
+
+def is_vrml(name):
+    return Path(name.split("?")[0]).suffix.lower() in VRML_EXT
+
+
+def find_step(name, board_dir):
+    """VRML（.wrl）の指定に代わる STEP: 同じフォルダの同じ名前の .step/.stp、無ければ 3D モデルのフォルダ
+    （KICADn_3DMODEL_DIR・KISYS3DMOD・本家の 3dmodels）の同じ道筋。→ (道筋, どこで見つけたか) か (None, None)"""
+    if name.startswith("kicad-embed://"):
+        return None, None
+    for p, d in _candidates(name, board_dir):
+        for c in [p.with_suffix(s) for s in SUBST_EXT]:
+            if c.is_file():
+                return str(c), ("同じフォルダ" if d is None else f"3D モデルのフォルダ {d}")
+    return None, None
+
+
+def vrml_file(name, board_dir):
+    """VRML の指定の .wrl そのもの（あれば）"""
+    for p, _ in _candidates(name, board_dir):
+        if p.is_file():
+            return str(p)
+    return None
+
+
+_PTS_CACHE = {}
+
+
+def step_points(path):
+    """STEP の CARTESIAN_POINT 全部（mm）。モデルの外形の箱を出すため（曲面の制御点・置き方の点も入るので、
+    少し大きめになりうる。入れ子の部品の置き方（変換）は見ない）"""
+    if path in _PTS_CACHE:
+        return _PTS_CACHE[path]
+    pts = []
+    try:
+        text = Path(path).read_text(errors="replace")
+    except OSError:
+        return None
+    unit = 25.4 if re.search(r"CONVERSION_BASED_UNIT\s*\(\s*'INCH'", text, re.I) else 1.0
+    for m in re.finditer(r"CARTESIAN_POINT\s*\(\s*'[^']*'\s*,\s*\(\s*([-\d.Ee+]+)\s*,\s*([-\d.Ee+]+)\s*,\s*([-\d.Ee+]+)\s*\)", text):
+        pts.append(tuple(float(v) * unit for v in m.groups()))
+    _PTS_CACHE[path] = pts or None
+    return _PTS_CACHE[path]
+
+
+def vrml_points(path):
+    """VRML（.wrl・.wrz）の Coordinate の点（mm。KiCad の決まりで 1 = 0.1 インチ = 2.54 mm）。
+    Transform の拡大・移動は見ない（本家のライブラリの .wrl は使っていない）"""
+    if path in _PTS_CACHE:
+        return _PTS_CACHE[path]
+    try:
+        raw = Path(path).read_bytes()
+        if raw[:2] == b"\x1f\x8b":
+            import gzip
+            raw = gzip.decompress(raw)
+        text = raw.decode("utf-8", "replace")
+    except OSError:
+        return None
+    pts = []
+    for blk in re.findall(r"\bpoint\s*\[([^\]]*)\]", text):
+        nums = [float(v) for v in re.findall(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?", blk)]
+        for i in range(0, len(nums) - 2, 3):
+            pts.append((nums[i] * 2.54, nums[i + 1] * 2.54, nums[i + 2] * 2.54))
+    _PTS_CACHE[path] = pts or None
+    return _PTS_CACHE[path]
+
+
+def rot(p, rx, ry, rz):
+    """点を X → Y → Z の順に回す（度。右手系）"""
+    x, y, z = p
+    for ang, ax in ((rx, "x"), (ry, "y"), (rz, "z")):
+        if not ang:
+            continue
+        c, s = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+        if ax == "x":
+            y, z = y * c - z * s, y * s + z * c
+        elif ax == "y":
+            x, z = x * c + z * s, -x * s + z * c
+        else:
+            x, y = x * c - y * s, x * s + y * c
+    return x, y, z
+
+
+def transform(p, offset, rotate, scale):
+    """KiCad の 3D モデルの置き方（3D の画面 render_3d_opengl.cpp と STEP の書き出し step_pcb_model.cpp で同じ）:
+    拡大 → X → Y → Z の回転（どれも角度の符号を逆にして。回転の中心はモデルの原点 = フットプリントの原点）→ ずらす。
+    座標はフットプリントの向き 0・表のまま、mm、y は上向き"""
+    x, y, z = p[0] * scale[0], p[1] * scale[1], p[2] * scale[2]
+    x, y, z = rot((x, y, z), -rotate[0], -rotate[1], -rotate[2])
+    return x + offset[0], y + offset[1], z + offset[2]
+
+
+def model_extent(path, offset=(0, 0, 0), rotate=(0, 0, 0), scale=(1, 1, 1)):
+    """モデルのファイル（STEP か VRML）の箱を置き方のあとで → (x0, y0, x1, y1, z0, z1)（フットプリントの座標、
+    mm、y は下向き = 基板の画面と同じ）か None"""
+    pts = vrml_points(path) if is_vrml(path) else step_points(path)
+    if not pts:
+        return None
+    xs, ys, zs = [p[0] for p in pts], [p[1] for p in pts], [p[2] for p in pts]
+    corners = [transform((x, y, z), offset, rotate, scale)
+               for x in (min(xs), max(xs)) for y in (min(ys), max(ys)) for z in (min(zs), max(zs))]
+    X, Y, Z = [c[0] for c in corners], [-c[1] for c in corners], [c[2] for c in corners]
+    return min(X), min(Y), max(X), max(Y), min(Z), max(Z)
+
+
+# 胴体の無いフットプリント（箱を作らない・高さを求めない）
+NOBODY_LABEL = {"mounting_hole": "取付穴", "fiducial": "フィデューシャル", "test_point": "テストポイント",
+                "net_tie": "ネットタイ", "logo": "ロゴ・図形（パッドなし・基板のみ）"}
+_CONN_REF = re.compile(r"^(J|P|CN|CON|X)\d+", re.I)
+
+
+def nobody_kind(f):
+    """胴体の無い物の種類（mounting_hole / fiducial / test_point / net_tie / logo）か None。
+    3D モデルの無いときだけ使う（試用のレポート: --placeholder-boxes が取付穴に φ6.95 の箱を作り、箱のボスとぶつかった）"""
+    name = (str(f.GetFPID().GetLibNickname()) + ":" + str(f.GetFPID().GetLibItemName())).lower()
+    ref = f.GetReference()
+    pads = list(f.Pads())
+    if not pads or f.GetAttributes() & getattr(pcbnew, "FP_BOARD_ONLY", 0):
+        return "logo"
+    if not _CONN_REF.match(ref) and ("mountinghole" in name or "mounting_hole" in name
+                                     or re.match(r"^(H|MH)\d+$", ref, re.I) and all(p.GetDrillSize().x > 0 for p in pads)):
+        return "mounting_hole"
+    if "fiducial" in name or re.match(r"^FID\d", ref, re.I):
+        return "fiducial"
+    if "testpoint" in name or "test_point" in name or re.match(r"^TP\d", ref, re.I):
+        return "test_point"
+    try:
+        tie = len(f.GetNetTiePadGroups()) > 0
+    except Exception:
+        tie = False
+    if tie or "nettie" in name or "net_tie" in name:
+        return "net_tie"
     return None
 
 
@@ -221,8 +405,14 @@ def scan(b, board_dir, m=None):
                 "side": "bottom" if f.IsFlipped() else "top", "pads": len(list(f.Pads())),
                 "models": [{"file": m.m_Filename, "found": resolve(m.m_Filename, board_dir), "shown": bool(m.m_Show)} for m in ms]}
         board_only = bool(f.GetAttributes() & getattr(pcbnew, "FP_BOARD_ONLY", 0))
+        # VRML（.wrl）は STEP に入らない（KiCad の STEP の書き出しは VRML を使えない）。代わりの STEP があるか
+        for mi in info["models"]:
+            if mi["found"] and is_vrml(mi["file"]):
+                mi["vrml"] = True
+                mi["step"] = find_step(mi["file"], board_dir)[0] if is_vrml(mi["found"]) else mi["found"]
         if any(m["found"] for m in info["models"] if m["shown"]):
             info["status"] = "ok"
+            info["vrml_only"] = all(m.get("vrml") and not m.get("step") for m in info["models"] if m["shown"] and m["found"])
         elif shown:
             info["status"] = "missing"      # 指定はあるが、ファイルが無い
         elif ms:
@@ -231,7 +421,10 @@ def scan(b, board_dir, m=None):
             info["status"] = "none"         # 指定が無い
         else:
             info["status"] = "skip"         # パッドの無い物・基板のみ(ロゴ・取り付け穴など)
-        if info["status"] != "skip":
+        if info["status"] in ("none", "missing") and nobody_kind(f):
+            info["status"] = "nobody"       # 胴体の無い物（取付穴・フィデューシャル・テストポイント・ネットタイ）
+            info["nobody"] = nobody_kind(f)
+        if info["status"] not in ("skip", "nobody"):
             info["mapped"] = lookup(info, m)
         res.append(info)
     return res
@@ -381,10 +574,16 @@ def show(rows, as_json):
     if as_json:
         print(json.dumps({"ok": not bad, "missing": [r for r in rows if r["status"] == "missing"],
                           "no_model": [r for r in rows if r["status"] == "none"],
-                          "counts": {s: sum(1 for r in rows if r["status"] == s) for s in ("ok", "missing", "none", "hidden", "skip")}},
+                          "vrml_only": [r["ref"] for r in rows if r.get("vrml_only")],
+                          "no_body": [{"ref": r["ref"], "kind": r["nobody"]} for r in rows if r["status"] == "nobody"],
+                          "counts": {s: sum(1 for r in rows if r["status"] == s) for s in ("ok", "missing", "none", "hidden", "skip", "nobody")}},
                          ensure_ascii=False, indent=1))
         return bad
     n_ok = sum(1 for r in rows if r["status"] == "ok")
+    vo = [r["ref"] for r in rows if r.get("vrml_only")]
+    if vo:
+        print(f"参考: 3D モデルが VRML（.wrl）だけの部品 {len(vo)} 個（{', '.join(vo[:8])}{' …' if len(vo) > 8 else ''}）。"
+              "画像には出るが STEP には入らない（kicad-plus step は外形の箱にする）", file=sys.stderr)
     if not bad:
         print(f"3D モデル: {n_ok} 個すべて見つかった")
         return bad
@@ -428,6 +627,9 @@ def print_all(d):
             continue
         if k == "あり":
             print(f"  あり({len(rs)}): " + " ".join(r["ref"] for r in rs))
+            vo = [r["ref"] for r in rs if r.get("vrml_only")]
+            if vo:
+                print(f"    うち VRML（.wrl）だけ({len(vo)}): {' '.join(vo)}（STEP には入らない。kicad-plus step は箱にする）")
             continue
         for r in rs:
             print(f"  {k:6s} {r['ref']:8s} {r['footprint']}  {r['value']}  {r['detail']}")
@@ -480,13 +682,20 @@ def status_label(r):
     if mp:
         return "見つからない", f"割り当て表のファイルが無い: {mp['path']}（{mp['by']}: {mp['key']}）"
     if r["status"] == "ok":
-        return "あり", next((m["file"] for m in r["models"] if m["shown"] and m["found"]), "")
+        f = next((m for m in r["models"] if m["shown"] and m["found"]), {})
+        if r.get("vrml_only"):
+            return "あり", f.get("file", "") + "（VRML だけ。STEP には入らない。kicad-plus step は箱にする）"
+        if f.get("vrml") and f.get("step"):
+            return "あり", f.get("file", "") + f"（STEP では {f['step']}）"
+        return "あり", f.get("file", "")
     if r["status"] == "missing":
         return "見つからない", "ファイルが無い: " + ", ".join(m["file"] for m in r["models"] if m["shown"])
     if r["status"] == "none":
         return "なし", "モデルの指定が無い"
     if r["status"] == "hidden":
         return "非表示", "指定はあるが表示しない"
+    if r["status"] == "nobody":
+        return "対象外", NOBODY_LABEL[r["nobody"]]
     return "対象外", "パッドの無い物・基板のみ"
 
 
@@ -496,6 +705,7 @@ def rows_json(rows, m):
         lab, detail = status_label(r)
         out.append({"ref": r["ref"], "footprint": r["footprint"], "value": r["value"], "side": r["side"],
                     "status": r["status"], "label": lab, "detail": detail, "mapped": r.get("mapped"),
+                    "vrml_only": bool(r.get("vrml_only")), "no_body": r.get("nobody"),
                     "models": r["models"]})
     return {"map": m["file"] if m else None, "components": out}
 
@@ -510,6 +720,8 @@ def main():
     x = sp.add_parser("boxes"); x.add_argument("pcb"); x.add_argument("out")
     pr = sp.add_parser("prepare"); pr.add_argument("pcb"); pr.add_argument("out")
     pr.add_argument("--boxes", action="store_true", help="割り当て後も無いモデルを箱に")
+    pr.add_argument("--step", action="store_true",
+                    help="STEP 用: VRML（.wrl）のモデルを同じ名前の STEP に差し替え、無ければ箱に（KiCad の STEP は VRML を使えない）")
     asg = sp.add_parser("assign"); asg.add_argument("pcb"); asg.add_argument("out", nargs="?")
     asg.add_argument("--map"); asg.add_argument("--json", action="store_true")
     for q in (x, pr):
@@ -542,56 +754,126 @@ def main():
     if a.cmd == "assign":
         return assign(a, b, rows, m)
     boxes = a.cmd == "boxes" or a.boxes
+    stepmode = a.cmd == "prepare" and a.step
     out = Path(a.out).resolve()
     mapped = apply_map(b, rows, m)
+    notes = []
     for r in mapped:
-        print(f"  割り当て {r['ref']:8s} {r['mapped']['path']}（{r['mapped']['by']}: {r['mapped']['key']}）", file=sys.stderr)
+        notes.append(f"  割り当て {r['ref']:8s} {r['mapped']['path']}（{r['mapped']['by']}: {r['mapped']['key']}）")
     for r in rows:
         mp = r.get("mapped")
         if mp and not mp["found"]:
-            print(f"  注意 {r['ref']:8s} 割り当て表のファイルが無い: {mp['path']}", file=sys.stderr)
+            notes.append(f"  注意 {r['ref']:8s} 割り当て表のファイルが無い: {mp['path']}")
     mdir = out.parent / (out.stem + ".boxes")
     mdir.mkdir(parents=True, exist_ok=True)
     fps = {f.GetReference(): f for f in b.GetFootprints()}
-    # 写しは別の場所に書くので、基板からの相対・${KIPRJMOD} の指定は見つかった場所(絶対)に書き換える
-    for r in rows:
-        f = fps[r["ref"]]
-        if any(m["found"] and not m["file"].startswith("kicad-embed://") and ("KIPRJMOD" in m["file"] or not re.match(r"[\\/$~]|[A-Za-z]:", m["file"])) for m in r["models"]):
-            ms = [pcbnew.FP_3DMODEL(m) for m in f.Models()]
-            f.Models().clear()
-            for m, info in zip(ms, r["models"]):
-                if info["found"] and not info["found"].startswith("kicad-embed://"):
-                    m.m_Filename = info["found"]
-                f.Models().push_back(m)
-    made = []
-    for r in rows:
-        if not boxes or r["status"] not in ("missing", "none"):
-            continue
-        f = fps[r["ref"]]
-        box, src = outline(f)
-        if not box:
-            continue
-        hs = field(f, a.field)
+
+    def copy_model(src, filename=None):
+        x = pcbnew.FP_3DMODEL()
+        x.m_Filename = filename or src.m_Filename
+        for attr in ("m_Offset", "m_Rotation", "m_Scale"):
+            v = getattr(src, attr)
+            setattr(x, attr, pcbnew.VECTOR3D(v.x, v.y, v.z))
+        x.m_Show = src.m_Show
         try:
-            h = float(re.sub(r"\s*mm\s*$", "", hs)) if hs else a.height
-        except ValueError:
-            h = a.height
-        x0, y0, x1, y1 = box
+            x.m_Opacity = src.m_Opacity
+        except AttributeError:
+            pass
+        return x
+
+    def make_box(r, f, ext=None, src_hint=None):
+        """箱の STEP を作ってモデルにする。ext は VRML の座標の箱（フットプリントの座標、y 下向き）"""
+        hs = field(f, a.field)
+        h, hsrc = None, None
+        if hs:
+            try:
+                h, hsrc = float(re.sub(r"\s*mm\s*$", "", hs)), f"欄 {a.field}"
+            except ValueError:
+                pass
+        if ext:
+            x0, y0, x1, y1 = ext[:4]
+            src = src_hint or "VRML の座標"
+            if h is None and ext[5] > 0:
+                h, hsrc = round(ext[5], 3), src_hint or "VRML の座標"
+        else:
+            box, src = outline(f)
+            if not box:
+                return None
+            x0, y0, x1, y1 = box
+        if h is None:
+            h, hsrc = a.height, f"既定 {a.height:g} mm（--height）"
         p = mdir / (re.sub(r"[^\w.-]", "_", r["ref"]) + ".step")
         step_box(p, x0, -y1, x1, -y0, h, re.sub(r"[^\w.-]", "_", r["ref"]))
         # 見つからない指定は消して(STEP の書き出しの「見つからない」を繰り返さない)、箱だけにする
         f.Models().clear()
-        m = pcbnew.FP_3DMODEL()
-        m.m_Filename = str(p)
-        f.Models().push_back(m)
-        made.append({"ref": r["ref"], "from": src, "height": h, "size": [round(x1 - x0, 3), round(y1 - y0, 3)], "file": str(p)})
+        x = pcbnew.FP_3DMODEL()
+        x.m_Filename = str(p)
+        f.Models().push_back(x)
+        return {"ref": r["ref"], "from": src, "height": h, "height_from": hsrc,
+                "size": [round(x1 - x0, 3), round(y1 - y0, 3)], "file": str(p)}
+
+    made, subst, vrml_boxes, skipped = [], [], [], []
+    for r in rows:
+        f = fps[r["ref"]]
+        if r["status"] == "nobody":
+            skipped.append({"ref": r["ref"], "kind": r["nobody"], "label": NOBODY_LABEL[r["nobody"]]})
+            continue
+        if r in mapped or not f.Models().size():
+            continue
+        # 写しは別の場所に書くので、見つかったモデルは見つかった場所（絶対）に書き換える（${KIPRJMOD}・相対・
+        # 別の版の ${KICAD8_3DMODEL_DIR} を、この機械で見つけた所に）。STEP 用なら VRML を STEP に差し替える
+        ms = [copy_model(x) for x in f.Models()]
+        new, vrml_left = [], []
+        for x, info in zip(ms, r["models"]):
+            if info["found"] and not info["found"].startswith("kicad-embed://"):
+                if stepmode and info.get("vrml"):
+                    if info.get("step"):
+                        how = find_step(info["file"], bdir)[1]
+                        x = copy_model(x, info["step"])
+                        x.m_Scale = pcbnew.VECTOR3D(1, 1, 1)   # KiCad の差し替えと同じく、VRML の拡大は使わない
+                        subst.append({"ref": r["ref"], "from": info["file"], "to": info["step"], "where": how})
+                    elif info["shown"]:
+                        vrml_left.append((x, info))
+                        continue
+                else:
+                    x.m_Filename = info["found"]
+            new.append(x)
+        f.Models().clear()
+        for x in new:
+            f.Models().push_back(x)
+        if vrml_left and not any(x.m_Show for x in new):
+            x, info = vrml_left[0]
+            wrl = vrml_file(info["file"], bdir)
+            o, rt, sc = ((v.x, v.y, v.z) for v in (x.m_Offset, x.m_Rotation, x.m_Scale))
+            ext = model_extent(wrl, o, rt, sc) if wrl else None
+            bx = make_box(r, f, ext if ext and ext[2] - ext[0] > 0.01 and ext[3] - ext[1] > 0.01 else None)
+            if bx:
+                bx["vrml"] = info["file"]
+                vrml_boxes.append(bx)
+    for r in rows:
+        if not boxes or r["status"] not in ("missing", "none") or (r.get("mapped") or {}).get("found"):
+            continue
+        bx = make_box(r, fps[r["ref"]])
+        if bx:
+            made.append(bx)
     pcbnew.SaveBoard(str(out), b)
     if a.json:
-        print(json.dumps({"boxes": made, "mapped": [{"ref": r["ref"], **r["mapped"]} for r in mapped], "out": str(out)},
+        print(json.dumps({"boxes": made, "vrml_substituted": subst, "vrml_boxes": vrml_boxes, "no_body_skipped": skipped,
+                          "mapped": [{"ref": r["ref"], **r["mapped"]} for r in mapped], "out": str(out)},
                          ensure_ascii=False, indent=1))
     else:
-        for m in made:
-            print(f"  箱 {m['ref']:8s} {m['size'][0]}×{m['size'][1]}×{m['height']} mm({m['from']} の外形)", file=sys.stderr)
+        for n in notes:
+            print(n, file=sys.stderr)
+        for x in subst:
+            print(f"  VRML→STEP {x['ref']:8s} {x['to']}（{x['where']}）", file=sys.stderr)
+        for x in vrml_boxes:
+            print(f"  箱 {x['ref']:8s} {x['size'][0]}×{x['size'][1]}×{x['height']} mm（VRML だけで STEP が無い。"
+                  f"外形は {x['from']}、高さは {x['height_from']}）", file=sys.stderr)
+        for x in made:
+            print(f"  箱 {x['ref']:8s} {x['size'][0]}×{x['size'][1]}×{x['height']} mm({x['from']} の外形、高さは {x['height_from']})",
+                  file=sys.stderr)
+        if skipped:
+            print("  箱にしない（胴体の無い部品）: " + "、".join(f"{x['ref']} {x['label']}" for x in skipped), file=sys.stderr)
     return 0
 
 

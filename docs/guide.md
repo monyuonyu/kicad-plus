@@ -152,7 +152,16 @@ U1 = "3d/ABX00083.step"
 
 道筋はこのファイルからの相対か絶対。優先は ref → mpn → value → footprint → dirs。ref・mpn・value・footprint は
 今のモデルがあっても置き換える。`render`・`step`・`mech export` はこの表を先に使い、それでも無い部品だけを
-`--placeholder-boxes` の箱にする。
+`--placeholder-boxes` の箱にする。取付穴（MountingHole）・フィデューシャル・テストポイント・ネットタイ・ロゴなど
+胴体の無い部品は箱にしない（箱のボスとぶつかる φ6.95 の箱ができていた）。箱にしなかった部品は一覧に出る。
+
+VRML（.wrl）のモデル: KiCad の STEP の書き出しは VRML を使えず、その部品は黙って抜ける（KiCad 8 の標準の
+フットプリントは .wrl を指す）。`kicad-plus step`・`mech export` は同じ名前の `.step`/`.stp` を、同じフォルダ →
+3D モデルのフォルダ（環境変数 `KICADn_3DMODEL_DIR`・`KISYS3DMOD`・本家の `/usr/share/kicad/3dmodels` の同じ道筋。
+`${KICAD8_3DMODEL_DIR}` の指定でも、その変数が無い機械では `KICAD10_3DMODEL_DIR` などを探す）の順に探して差し替え、
+無ければ VRML の座標の大きさの箱（高さは欄 Height → VRML の座標）にする。KiCad のまま（差し替えない）なら `--no-vrml-subst`。
+`kicad-plus step` の終了コード: 0 = 書いた（差し替え・箱・抜けた部品は一覧に）、1 = 書いたが `--strict` で胴体の抜けた
+部品がある、2 = 使い方の誤り、4 = 書けなかった（kicad-cli は、モデルが 1 つ読めないだけで書いたうえで 2 を返す）。
 
 部品表の欄（大文字小文字は区別しない）: 型番（MPN・型番・品番・Manufacturer_Part_Number…）、メーカー、
 購入先（Supplier・購入先・Vendor…）、購入先の品番（Supplier Part・通販コード・LCSC…）、URL（URL・購入URL・Link…。

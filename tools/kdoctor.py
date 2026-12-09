@@ -94,7 +94,8 @@ def commands(info, have):
     need_build = f"改良版のビルド（{RELEASES} の配布版）"
     rows = [
         ("drc・erc・stats・fab・netlist（回路図）・lint・sch・review", kicad, "kicad-cli"),
-        ("netlist（基板）・bom・models・why・view・finish・pcbsync・silkfix", py, "Python の pcbnew"),
+        ("netlist（基板）・bom・models・why・view・finish・pcbsync・silkfix・mech・fab --assembly/--jlcpcb", py, "Python の pcbnew"),
+        ("history・undo・clean（段ごとの上書きの控えと作業用フォルダ）", True, ""),
         ("autoroute", py and info["freerouting"] is not None and info["java"] is not None,
          "Python の pcbnew と Freerouting（FREEROUTING_JAR）と java"),
         ("render・step", kicad, "kicad-cli"),

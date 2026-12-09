@@ -103,7 +103,11 @@ def unplaced(board):
     for f in board.GetFootprints():
         if len(f.Pads()) == 0:
             continue
-        c = f.GetBoundingBox(False).Centre()
+        try:
+            bb = f.GetBoundingBox(False)
+        except TypeError:   # 8.0.9 は (文字を含める, 隠れた文字を含める) の 2 つ
+            bb = f.GetBoundingBox(False, False)
+        c = bb.Centre()
         if not poly.Contains(c):
             out.append((f.GetReference(), round(pcbnew.ToMM(f.GetPosition().x), 2), round(pcbnew.ToMM(f.GetPosition().y), 2)))
     return sorted(out, key=lambda r: (re.sub(r"\d", "", r[0]), int(re.sub(r"\D", "", r[0]) or 0)))

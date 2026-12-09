@@ -254,9 +254,15 @@ fab_marks() {
   kicad-cli-plus pcb export gerbers --board-plot-params -o now/fab/dm/params/ now/fab/in.kicad_pcb > /dev/null 2>&1 || return 1
   grep -q '(drillshape 1)' now/fab/in.kicad_pcb || return 1
   cmp -s <(gbody now/fab/dm/plain/in-top_layer.gtl) <(gbody now/fab/dm/zip/in-top_layer.gtl) || return 1
+  # --board-plot-params の側は kicad-cli の修正（10.0.6 の 0109）が要る。8.0.9 には入れていないので fab の側だけ
+  [ "$(kicad-cli-plus version 2>/dev/null | tail -1 | cut -d. -f1)" -ge 10 ] 2>/dev/null || return 0
   cmp -s <(gbody now/fab/dm/plain/in-top_layer.gtl) <(gbody now/fab/dm/params/in-top_layer.gtl)
 }
-chk "ドリルマーク: fab の zip（基板 入稿.zip の形）と --board-plot-params のガーバーに穴の印が入らない（出力設定は drillshape 1）" "fab_marks"
+if [ "$(kicad-cli-plus version 2>/dev/null | tail -1 | cut -d. -f1)" -ge 10 ] 2>/dev/null; then
+  chk "ドリルマーク: fab の zip（基板 入稿.zip の形）と --board-plot-params のガーバーに穴の印が入らない（出力設定は drillshape 1）" "fab_marks"
+else
+  chk "ドリルマーク: fab の zip（基板 入稿.zip の形）に穴の印が入らない（出力設定は drillshape 1。--board-plot-params の側は 10.0.6 の 0109 が要るので、この版では確かめない）" "fab_marks"
+fi
 # 実装用（現場のレポート 2026-12-09 の欲しい物 5）: --assembly で部品表と実装位置、--jlcpcb で JLCPCB の BOM と CPL。
 # C1 に欄 LCSC、R1 は実装しない（DNP）→ どちらの表にも R1 は無く、BOM の C1 に LCSC の品番、ガーバーの zip には入れない
 kicad-python - now/fab/in.kicad_pcb <<'PY' > /dev/null 2>&1
@@ -340,7 +346,11 @@ fi
 # --net の名前は先頭の「/」（回路図の一番上の階層）があってもなくても当たり、どれを使ったかを言う
 mkdir -p now/netname && cp in.kicad_pcb in.kicad_pro now/netname/
 chk "finish zone --net /VCC（基板は VCC）・finish widen --net PC-CLOCK-OUT（基板は /PC-CLOCK-OUT）を読み替えて、そう言う" "kicad-plus finish zone now/netname/in.kicad_pcb now/netname/z.kicad_pcb --net /VCC --json > now/netname/z.json 2>/dev/null && python3 -c \"import json; d=json.load(open('now/netname/z.json')); assert d['ok'] and d['net'] == 'VCC' and '/' in d['net_note'], d\" && kicad-plus finish widen now/netname/in.kicad_pcb now/netname/w.kicad_pcb --net PC-CLOCK-OUT --current 1 --json > now/netname/w.json 2>/dev/null && python3 -c \"import json; d=json.load(open('now/netname/w.json')); assert d['ok'] and d['net'] == '/PC-CLOCK-OUT', d\" && kicad-plus finish zone now/netname/in.kicad_pcb now/netname/x.kicad_pcb --net NOPE > now/netname/x.log 2>&1; test \$? -eq 1 && grep -q 'ネットが無い: NOPE' now/netname/x.log"
-chk "kicad-route unroute PC-CLOCK-OUT（基板は /PC-CLOCK-OUT）を読み替えて消す" "printf 'unroute PC-CLOCK-OUT\n' | kicad-route now/netname/in.kicad_pcb - - > now/netname/route.log 2>&1; grep -q 'OK unroute PC-CLOCK-OUT' now/netname/route.log && grep -q '/PC-CLOCK-OUT を使った' now/netname/route.log"
+if [ "${kmajor:-0}" -ge 10 ] 2>/dev/null; then
+  chk "kicad-route unroute PC-CLOCK-OUT（基板は /PC-CLOCK-OUT）を読み替えて消す" "printf 'unroute PC-CLOCK-OUT\n' | kicad-route now/netname/in.kicad_pcb - - > now/netname/route.log 2>&1; grep -q 'OK unroute PC-CLOCK-OUT' now/netname/route.log && grep -q '/PC-CLOCK-OUT を使った' now/netname/route.log"
+else
+  echo "  --  kicad-route unroute の名前の読み替え（先頭の /）: kicad_route の修正（10.0.6 の 0108）が要るので飛ばした（この版は ${kmajor:-?}。名前は基板のとおり /PC-CLOCK-OUT と書く）"
+fi
 chk "kicad-plus view --net PC-CLOCK*（先頭の / なし）でも強調する" "kicad-plus view now/netname/in.kicad_pcb -o now/netname/v.png --net 'PC-CLOCK*' --json > now/netname/v.json 2>/dev/null && python3 -c \"import json; d=json.load(open('now/netname/v.json')); assert d['nets'] == ['/PC-CLOCK*'] and d['net_notes'], d\""
 
 # プロジェクトのロック(~<名前>.kicad_pro.lck)を残さない(kicad_route は前は終わるときに外さなかった)

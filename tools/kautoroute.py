@@ -141,7 +141,11 @@ def main():
         return 2
     board = pcbnew.LoadBoard(str(src))
     # 基板の外に残った部品（未配置）があるまま配線しない（現場で 7 個に気づかず自動配線へ進んだ）
-    un = kwork.unplaced(board)
+    try:
+        un = kwork.unplaced(board)
+    except Exception as e:   # この版の pcbnew で確かめられなくても配線は止めない（そう言う）
+        sys.stderr.write(f"注意: 未配置の部品の確認ができなかった（{type(e).__name__}: {e}）。確かめずに進む\n")
+        un = []
     if un and not a.allow_unplaced:
         sys.stderr.write(f"未配置の部品が {len(un)} 個ある（基板の外）。先に置く（kicad-plus route <基板> - で place <部品> auto）:\n"
                          + "".join(f"    {r}  ({x}, {y})\n" for r, x, y in un)

@@ -59,16 +59,22 @@ kicad-plus doctor                        # which commands work here (falls back 
 
 # Move parts and route (steps can also come from stdin)
 kicad-plus route 基板.kicad_pcb 出力.kicad_pcb - --instructions 手順.md <<'EOF'
-findspace R10 0.25                  # candidate places where it fits
+findspace R10 0.25                  # candidate places where it fits (none is a failure)
+place R60 auto                      # place it at the best candidate (same rotation when the distances tie)
 drag R10 1,0                        # moving it reroutes the connected tracks around it and moves silkscreen text out of the way
 autoroute R10.2 C5.1                # automatically find a path with at most 1 via
 check                               # DRC on the spot
 EOF
+# At the end it lists parts still outside the board (unplaced); any failure or unplaced part gives exit code 1
+# (no routing to unplaced parts; autoroute does not start while parts are unplaced, unless --allow-unplaced)
 
 kicad-plus sch 入力.kicad_sch 出力.kicad_sch 手順   # edit a schematic without a GUI (after saving: connectivity and BOM diff, ERC)
+kicad-plus sch noconnect 回路図.kicad_sch A1.1,A1.D1/TX   # no-connect markers on unused pins (by number or name, at the connection point; idempotent)
+kicad-plus sch set 回路図.kicad_sch H1,H2,H3,H4 --exclude-from-bom   # symbol attributes (--exclude-from-board, --dnp; --include-in-bom etc. to undo)
 kicad-plus pcbsync 回路図 基板 出力                # push schematic changes to the board
 kicad-plus pcb update-from-schematic --dry-run --json 基板.kicad_pcb   # the same, kicad-cli style; --dry-run only reports changes, a real run ends with a DRC parity check
-kicad-plus fab board.kicad_pcb -o order.zip      # pre-order checks, then the zip file for the fab (exit 0/1: zip written, 3: stopped by the checks, 4: failed)
+kicad-plus fab board.kicad_pcb order.zip         # pre-order checks, then the zip file for the fab (-o order.zip also works; never any drill marks,
+                                                 # whatever the plot settings; exit 0/1: zip written, 3: stopped by the checks, 4: failed)
 kicad-plus fab board.kicad_pcb --assembly --jlcpcb   # also the assembly BOM and positions, and the JLCPCB-style BOM and CPL, next to the zip
 kicad-plus bom export 回路図.kicad_sch     # parts list (xlsx and CSV) from the symbol fields (MPN, supplier, URL, unit price); lists missing fields (--check-urls also checks the URLs open)
 kicad-plus fabdiff 前.kicad_pcb 後.kicad_pcb 比較/  # compare fabrication output layer by layer, with diff images and a list of locations
@@ -78,7 +84,8 @@ kicad-plus review 新しい版 前の版 --out 確認/        # ERC, DRC, 3D, di
 
 With `--instructions`, it also writes a step-by-step guide that lets a person reproduce the same operations in the KiCad GUI.
 **Using it from AI or scripts**: drc, erc, why, view, stats, autoroute, finish and ingest output machine-readable results with `--json`, and drc, erc and why return
-exit code 1 when something needs checking (so the next decision can be made from the result without parsing text). The 10.0.6 version runs without a display (DISPLAY).
+exit code 1 when something needs checking (so the next decision can be made from the result without parsing text).
+Net names (`--net` and the like) match with or without the root-sheet `/` (`GND` finds `/GND`, and the tool says which net it used). The 10.0.6 version runs without a display (DISPLAY).
 For details see [docs/guide.md](docs/guide.md), for the tools [tools/README.md](tools/README.md), and for circuit simulation [tools/ksim/README.md](tools/ksim/README.md).
 
 ## AI chat in the PCB editor (10.0.6 version)

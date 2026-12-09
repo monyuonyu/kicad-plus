@@ -41,7 +41,8 @@ kicad-plus stats 基板.kicad_pcb            # 部品数・穴径など
 # 2. 部品を動かし、配線する(手順は標準入力でも可)
 kicad-plus route 基板.kicad_pcb 出力.kicad_pcb - --instructions 手順.md <<'EOF'
 info R10
-findspace R10 0.25                  # 置ける場所の候補(place 命令の形で出る)
+findspace R10 0.25                  # 置ける場所の候補(place 命令の形で出る。候補が無ければ NG)
+place R60 auto                      # 候補のいちばん良い所へ置く(距離が同じなら今の向き。8 か所まで試す)
 unroute R10.2
 drag R10 1,0                        # シルクの文字も自動で逃がす(周りの文字も押し出す)
 autoroute R10.2 C5.1                # ビア1個までの経路を自動で探す
@@ -50,7 +51,13 @@ check                               # その場で DRC
 EOF
 
 # 2'. 回路図を直したら基板へ反映(部品の追加・ネット・フットプリントの差し替え)→ 置いて配線
+kicad-plus sch noconnect 回路図.kicad_sch A1.1,A1.D1/TX,A1.SDA/A4   # 使わない端子に未接続の印(番号か名前)
+kicad-plus sch set 回路図.kicad_sch H1-H4 --exclude-from-bom         # 取付穴を部品表から除く(下の注意)
 kicad-plus pcbsync 回路図.kicad_sch 基板.kicad_pcb 同期後.kicad_pcb --swap
+kicad-plus route 同期後.kicad_pcb - <<'EOF'                        # 基板の外に仮置きされた部品を置く
+place R60 auto
+place C12 auto
+EOF
 kicad-plus silkfix 入力.kicad_pcb 出力.kicad_pcb R12 D6     # 文字の重なりが残ったら
 
 # 2''. 外形 → 配置 → ベタ → 配線 → スティッチ と段ごとに直すときは、1 つの基板を上書きしていく
@@ -76,6 +83,23 @@ kicad-plus sim run 手順.toml --out 結果/               # 波形・測定値�
 
 - `.kicad-plus/` には `.gitignore`（中身は `*`）を置くので、git の管理には入らない。出力に別の名前を渡すと
   前と同じ（入力は変えずに出力へ書き、`.kicad_pro` も横に写す）。
+- **置き忘れに気づく**: `kicad-plus route` は終わりに、外形のある基板で部品の中心が外形の外にある部品（pcbsync が
+  基板の右外に仮置きしたままの部品）を「未配置の部品」として一覧にし、できなかった操作か未配置があれば終了コード 1。
+  未配置の部品の端子への `route`・`autoroute` は NG、ほかに未配置があれば最初の配線の段で大きく警告する。
+  `kicad-plus autoroute`（Freerouting）は未配置があれば始めない（`--allow-unplaced` で構わず配線）。
+- **ネット名の「/」**: 回路図の一番上の階層のネットは基板では `/GND` の形。`--net GND`・`--net /GND` のどちらでも当たり、
+  読み替えたら「ネット GND は無いので /GND を使った」と言う（finish zone・stitch・widen、view、route の unroute・optimize、
+  ksim の pcbpar）。
+- **端子名の「/」**（D1/TX・SDA/A4 など）: KiCad の中では `{slash}` と書く（`unconnected-(A1-D1{slash}TX-Pad1)`）。
+  pcbsync は前は見た目の「/」のままネットを作り、DRC の回路図との照合が未接続のこれらの端子だけ net_conflict を出した。
+  今は KiCad と同じ書き方で作り、前の書き方の基板は `kicad-plus pcb update-from-schematic --in-place 基板` で名前だけ
+  そろう（配線はそのまま）。drc・review は書き方だけの違いを net_name_spelling（参考）として分ける。
+- **取付穴の footprint_symbol_mismatch**（「Exclude from bill of materials」の違い）: 取付穴のフットプリント
+  （MountingHole:…）は「部品表から除く」が付いている。記号が「部品表に入れる」のままだと食い違う。
+  直し方は記号を `kicad-plus sch set 回路図 H1,H2,H3,H4 --exclude-from-bom` にして、`pcbsync --in-place` で基板へ
+  （KiCad の Mechanical:MountingHole の記号も部品表から除く設定）。`--exclude-from-board` は使わない:
+  基板から除くと記号がネットリストから消え、基板の取付穴が「回路図に無い部品」になる。
+  pcbsync は「部品表から除く」「実装しない(DNP)」を記号に合わせる（画面の F8 と同じ）。
 
 ## 3D モデル・機構・部品表・発注
 
@@ -94,7 +118,16 @@ kicad-plus bom export 回路図.kicad_sch           # <名前>_部品表.xlsx �
 kicad-plus bom export 回路図.kicad_sch --check-urls --strict
 
 # 発注
+kicad-plus fab 基板.kicad_pcb 入稿.zip                  # -o 入稿.zip と同じ
 kicad-plus fab 基板.kicad_pcb --name board --assembly --jlcpcb
+```
+
+ドリルマーク: `kicad-plus fab` のガーバーは、基板の出力設定（`drillshape`）にかかわらず穴の印なし（設定が
+「なし」以外なら確認で知らせる）。KiCad の画面のプロットもガーバーでは印なしに固定する。`kicad-cli pcb export gerbers
+--board-plot-params` だけは本家の KiCad 10.0.6 では出力設定の印をそのまま入れる。改良版の kicad-cli-plus は
+印なしに直した（パッチ 0109。本家の不具合の候補は `docs/issue-triage/local-findings.md`）。
+
+```
 ```
 
 割り当て表 `3dmodels.toml`（基板の隣）の書き方:
@@ -128,6 +161,12 @@ Datasheet は使わない）、単価（単価・Price…。「¥120」「120円
   KiCad の画面で人が同じ操作を再現できる。
 - 回路図は `kicad-plus sch 入力 出力 手順`（値・欄・記号の差し替え・削除・直列挿入・部品追加・ラベル・注記・表題欄）。
   保存後に「接続の差」「部品表の差」「ERC」が出るので、意図どおりかその場で分かる。`--instructions` で画面用の手順書。
+  1 つだけなら手順ファイルなしで: `kicad-plus sch noconnect 回路図 A1.1,A1.D1/TX`（端子は番号か名前、印は端子の接続点。
+  印がもうある端子はそのまま、線・ラベルのある端子は付けない。変わらなければファイルを書かない）、
+  `kicad-plus sch set 回路図 H1-H4 --exclude-from-bom`（属性: `--exclude-from-bom`・`--exclude-from-board`・`--dnp`・
+  `--exclude-from-sim`・`--exclude-from-pos-files` と、戻す `--include-in-bom`・`--include-on-board`・`--no-dnp`・
+  `--include-in-sim`・`--include-in-pos-files`）、`kicad-plus sch set 回路図 R1 Value 10k`（欄）。
+  どれも上書きで、前の版を `.kicad-plus/backup/` に控える（`kicad-plus undo 回路図.kicad_sch` で戻す）。`-o` で別の名前に、`--json` も。
   基板への反映は KiCad の画面で「回路図から基板を更新」(F8)。
   （細かい図の手直しは `tools/sx.py` と `geo.py` でスクリプトも書ける）
 - シミュレーションのモデルはデータシートに当てはめた自作(`ksim/models/base.lib`、根拠つき)。

@@ -54,16 +54,22 @@ kicad-plus clean                         # 作業用フォルダ .kicad-plus/ �
 
 # 部品を動かし、配線する（手順は標準入力でも可）
 kicad-plus route 基板.kicad_pcb 出力.kicad_pcb - --instructions 手順.md <<'EOF'
-findspace R10 0.25                  # 置ける場所の候補
+findspace R10 0.25                  # 置ける場所の候補（無ければ NG）
+place R60 auto                      # 候補のいちばん良い所へ置く（距離が同じなら今の向き）
 drag R10 1,0                        # 動かすと、つながった線は迂回して引き直し、シルクの文字も逃がす
 autoroute R10.2 C5.1                # ビア 1 個までの経路を自動で探す
 check                               # その場で DRC
 EOF
+# 終わりに、基板の外に残った部品（未配置）を一覧にする。失敗か未配置があれば終了コード 1
+# （未配置の部品の端子へは配線しない。autoroute も未配置があれば始めない。構わず進めるなら --allow-unplaced）
 
 kicad-plus sch 入力.kicad_sch 出力.kicad_sch 手順   # 回路図を画面なしで直す（保存後に接続と部品表の差・ERC）
+kicad-plus sch noconnect 回路図.kicad_sch A1.1,A1.D1/TX   # 使わない端子に未接続の印（番号か名前。接続点に。何度流しても同じ）
+kicad-plus sch set 回路図.kicad_sch H1,H2,H3,H4 --exclude-from-bom   # 記号の属性（--exclude-from-board・--dnp、--include-in-bom などで戻す）
 kicad-plus pcbsync 回路図 基板 出力                # 回路図の変更を基板へ
 kicad-plus pcb update-from-schematic --dry-run --json 基板.kicad_pcb   # 同じことを kicad-cli 風に。--dry-run は変わる所だけ、書いたら DRC の照合まで
-kicad-plus fab 基板.kicad_pcb -o 入稿.zip       # 発注前の確認のあと、入稿の zip ファイル（終了コード 0/1 は zip あり、3 は確認で止めた、4 は失敗）
+kicad-plus fab 基板.kicad_pcb 入稿.zip         # 発注前の確認のあと、入稿の zip ファイル（-o 入稿.zip でも。ドリルマークは出力設定にかかわらず無し。
+                                              # 終了コード 0/1 は zip あり、3 は確認で止めた、4 は失敗）
 kicad-plus fab 基板.kicad_pcb --assembly --jlcpcb   # 実装用の部品表・実装位置と、JLCPCB の形の BOM・CPL も zip の隣に
 kicad-plus bom export 回路図.kicad_sch     # 部品の欄（型番・購入先・URL・単価）から部品表を xlsx と CSV に。足りない欄の一覧（--check-urls で URL が開けるかも）
 kicad-plus fabdiff 前.kicad_pcb 後.kicad_pcb 比較/  # 製造データを層ごとに比べ、差分画像と場所の一覧
@@ -73,7 +79,8 @@ kicad-plus review 新しい版 前の版 --out 確認/        # ERC・DRC・3D�
 
 `--instructions` を付けると、同じ操作を KiCad の画面で人が再現できる手順書も出ます。
 **AI やスクリプトから使う**: drc・erc・why・view・stats・autoroute・finish は `--json` で機械が読める形を出し、drc・erc・why は要確認があれば
-終了コード 1 を返します（文章を読み解かなくても、結果で次の判断ができる）。10.0.6 版は画面（DISPLAY）が無くても動きます。
+終了コード 1 を返します（文章を読み解かなくても、結果で次の判断ができる）。
+`--net` などのネット名は、回路図の一番上の階層の印の「/」があってもなくても当たります（`GND` で `/GND` に。読み替えたらそう言う）。10.0.6 版は画面（DISPLAY）が無くても動きます。
 詳しい使い方は [docs/guide.md](docs/guide.md)、道具は [tools/README.md](tools/README.md)、回路の計算は [tools/ksim/README.md](tools/ksim/README.md)。
 
 ## 基板エディタの AI チャット（10.0.6 版）

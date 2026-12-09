@@ -165,6 +165,29 @@ chk_lib "kicad-plus lint --pcb(部品ごとの 3D モデルの一覧)" "kicad-pl
 chk_lib "kicad-plus step(割り当て表の STEP を先に使う。--placeholder-boxes の箱は作らない)" "kicad-plus step now/vhmap/vh.kicad_pcb now/vhmap/vh.step --placeholder-boxes > now/vhmap/step.log 2>&1 && grep -q vendor_j1 now/vhmap/vh.step && grep -q vendor_j2 now/vhmap/vh.step && ! grep -q '箱 J' now/vhmap/step.log"
 chk_lib "kicad-plus models --assign -o(基板に \${KIPRJMOD}/3d/… で書く)" "kicad-plus models now/vhmap/vh.kicad_pcb --assign -o now/vhmap/assigned.kicad_pcb > /dev/null && grep -q 'KIPRJMOD}/3d/B2PS-VH_3D.step' now/vhmap/assigned.kicad_pcb && grep -q 'KIPRJMOD}/3d/j2.step' now/vhmap/assigned.kicad_pcb"
 chk_lib "kicad-plus models: 割り当て表のファイルが無いと「見つからない」、終了コード 1" "printf '[ref]\\nJ2 = \"3d/nope.step\"\\n' > now/vhmap/3dmodels.toml; kicad-plus models now/vhmap/vh.kicad_pcb --all > now/vhmap/nf.txt; test \$? -eq 1 && grep -q '見つからない J2' now/vhmap/nf.txt"
+# 機構との受け渡し（現場のレポート 2026-12-09 の KiCad 3）: 箱の JSON（80×50・角 R3・穴 4 つ、1 つはめっき）から基板を作り、
+# 書き出すと同じ座標・径に戻る。同じ JSON をもう一度読んでも穴は増えない。STEP の穴も同じ原点
+mech_roundtrip() {
+  local d=now/mech
+  rm -rf $d && mkdir -p $d || return 1
+  kicad-plus mech import mech/box.json -o $d/box.kicad_pcb > /dev/null || return 1
+  kicad-plus mech import mech/box.json --board $d/box.kicad_pcb --json > $d/again.json || return 1
+  kicad-plus mech export $d/box.kicad_pcb --step > /dev/null || return 1
+  python3 - $d <<'PY' || return 1
+import json, sys
+d = sys.argv[1]
+src = json.load(open("mech/box.json")); out = json.load(open(f"{d}/box.mech.json"))
+assert json.load(open(f"{d}/again.json"))["holes_added"] == []
+assert out["schema"] == "kicad-plus/mech-bridge/1" and out["board"]["bbox"] == [0, 0, 80, 50], out["board"]
+assert sum(e["type"] == "arc" for e in out["outline"]["edges"]) == 4
+got = sorted((h["x"], h["y"], h["diameter"], h["plated"]) for h in out["holes"])
+want = sorted((h["x"], h["y"], h["diameter"], h.get("plated", False)) for h in src["holes"])
+assert got == want, (got, want)
+PY
+  grep -q "CARTESIAN_POINT('',(4\.,4\.,0\.))" $d/box.step
+}
+chk "kicad-plus mech import → export(外形・穴の位置・径・めっきが戻る、2 回目は穴を足さない、STEP も同じ原点)" "mech_roundtrip"
+chk_lib "kicad-plus mech export(コネクタ J1・J2、J2 の高さは欄の 9.5mm で z 1.6〜11.1、R1 は背が低い)" "cp now/vh.kicad_pcb now/mech/vh.kicad_pcb && kicad-plus mech export now/mech/vh.kicad_pcb > /dev/null && python3 -c \"import json; d=json.load(open('now/mech/vh.mech.json')); c={x['ref']:x for x in d['connectors']}; assert sorted(c)==['J1','J2'] and c['J2']['height']==9.5 and c['J2']['z']==[1.6, 11.1] and not d['tall_components'] and d['origin']['kind']=='bbox', d\""
 chk "kicad-plus netlist --json(回路図: BUS1 の 1 番は GND・名前 GND、基板: C1 の 1 番は VCC)" "kicad-plus netlist sch/interf_u.kicad_sch --json > now/net_sch.json && kicad-plus netlist in.kicad_pcb --json > now/net_pcb.json && python3 -c \"import json; s=json.load(open('now/net_sch.json')); p=json.load(open('now/net_pcb.json')); b={c['ref']:c for c in s['components']}['BUS1']; pin=[x for x in b['pins'] if x['number']=='1'][0]; assert pin['net']=='GND' and pin['name']=='GND' and pin['type'], pin; assert any(d['ref']=='BUS1' and d['pin']=='1' for n in s['nets'] if n['name']=='GND' for d in n['nodes']); c1={c['ref']:c for c in p['components']}['C1']; assert [x['net'] for x in c1['pins'] if x['number']=='1']==['VCC']; assert p['source']=='board' and len(p['nets'])>50\""
 # 回路図から基板を更新（F8）: デモの回路図（pic/、基板 in.kicad_pcb と同じ pic_programmer）の C3 の値を変え、
 # --dry-run の JSON に値の変更だけが出て、kicad-cli 風の別名で書いた基板が照合（自前と DRC の --schematic-parity）で一致

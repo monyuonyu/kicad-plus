@@ -1,0 +1,83 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/monyuonyu/kicad-plus/docs/mech-bridge.schema.json",
+ "title": "kicad-plus mech bridge (kicad-plus/mech-bridge/1)",
+ "description": "Board outline, holes, tall components and connectors exchanged between KiCad (kicad-plus mech) and mechanical CAD. Units mm, y up. See docs/mech-bridge.md.",
+ "type": "object",
+ "$defs": {
+  "pt": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+  "box": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description": "[x0, y0, x1, y1]"},
+  "ring": {"type": "array", "items": {"$ref": "#/$defs/pt"}, "minItems": 3},
+  "polygon": {
+   "type": "object",
+   "required": ["outer"],
+   "properties": {"outer": {"$ref": "#/$defs/ring"}, "holes": {"type": "array", "items": {"$ref": "#/$defs/ring"}}}
+  },
+  "edge": {
+   "type": "object",
+   "required": ["type"],
+   "properties": {
+    "type": {"enum": ["line", "arc", "circle", "rect", "other"]},
+    "start": {"$ref": "#/$defs/pt"}, "mid": {"$ref": "#/$defs/pt"}, "end": {"$ref": "#/$defs/pt"},
+    "center": {"$ref": "#/$defs/pt"}, "radius": {"type": "number"},
+    "min": {"$ref": "#/$defs/pt"}, "max": {"$ref": "#/$defs/pt"}, "shape": {"type": "string"}
+   }
+  },
+  "hole": {
+   "type": "object",
+   "required": ["x", "y", "diameter"],
+   "properties": {
+    "x": {"type": "number"}, "y": {"type": "number"},
+    "diameter": {"type": "number", "exclusiveMinimum": 0},
+    "plated": {"type": "boolean", "default": false},
+    "pad_diameter": {"type": "number"},
+    "slot": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+    "ref": {"type": ["string", "null"]}, "pad": {"type": ["string", "null"]},
+    "kind": {"enum": ["mounting", "npth", "edge_cuts", "pin"]}
+   }
+  },
+  "component": {
+   "type": "object",
+   "required": ["ref", "side", "x", "y", "bbox"],
+   "properties": {
+    "ref": {"type": "string"}, "value": {"type": "string"}, "footprint": {"type": "string"},
+    "side": {"enum": ["top", "bottom"]}, "rotation": {"type": "number"},
+    "x": {"type": "number"}, "y": {"type": "number"}, "bbox": {"$ref": "#/$defs/box"},
+    "height": {"type": ["number", "null"]}, "height_source": {"type": ["string", "null"]},
+    "z": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}
+   }
+  }
+ },
+ "properties": {
+  "schema": {"const": "kicad-plus/mech-bridge/1"},
+  "units": {"const": "mm"},
+  "source": {"type": "string"},
+  "origin": {
+   "type": "object",
+   "properties": {"kind": {"enum": ["aux", "bbox"]}, "kicad": {"$ref": "#/$defs/pt"}}
+  },
+  "board": {
+   "type": "object",
+   "properties": {"thickness": {"type": "number"}, "bbox": {"oneOf": [{"$ref": "#/$defs/box"}, {"type": "null"}]}}
+  },
+  "outline": {
+   "type": "object",
+   "properties": {
+    "polygons": {"type": "array", "items": {"$ref": "#/$defs/polygon"}},
+    "edges": {"type": "array", "items": {"$ref": "#/$defs/edge"}},
+    "rect": {
+     "type": "object",
+     "required": ["width", "height"],
+     "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "width": {"type": "number"},
+                    "height": {"type": "number"}, "corner_radius": {"type": "number"}}
+    }
+   }
+  },
+  "holes": {"type": "array", "items": {"$ref": "#/$defs/hole"}},
+  "tall_components": {"type": "array", "items": {"$ref": "#/$defs/component"}},
+  "min_height": {"type": "number"},
+  "connectors": {"type": "array", "items": {"$ref": "#/$defs/component"}},
+  "unknown_height": {"type": "array", "items": {"type": "string"}},
+  "step": {"type": "object", "properties": {"file": {"type": "string"}, "origin": {"type": "string"}, "z0": {"type": "string"}}}
+ }
+}

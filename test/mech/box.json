@@ -1,0 +1,4 @@
+{"units": "mm",
+ "outline": {"rect": {"x": 0, "y": 0, "width": 80, "height": 50, "corner_radius": 3}},
+ "holes": [{"x": 4, "y": 4, "diameter": 3.2}, {"x": 76, "y": 4, "diameter": 3.2},
+           {"x": 76, "y": 46, "diameter": 3.2, "plated": true, "pad_diameter": 6}, {"x": 4, "y": 46, "diameter": 2.7}]}

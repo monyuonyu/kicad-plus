@@ -61,6 +61,12 @@ kicad-plus: 改良した KiCad の道具をまとめた入口(保存形式は元
                                                 3dmodels.toml でメーカーの STEP を部品番号・品番・値・フットプリントに
                                                 割り当てられる(書き方は docs/guide.md)。render・step はそれを先に使う
   kicad-plus models <基板> --assign [-o 出力]  割り当て表のモデルを基板に書き込む(-o を省くと上書き。控えあり)
+  kicad-plus mech export <基板> [-o 基板.mech.json] [--step [基板.step]] [--placeholder-boxes] [--min-height 3]
+                                                機構(箱・FreeCAD)へ: 外形・取付穴(位置・径・めっき)・背の高い部品
+                                                (外形の箱と高さ)・コネクタの位置を JSON に。--step で同じ原点の STEP も
+  kicad-plus mech import <機構.json> [-o 出力] [--board 元の基板] [--keep-outline]
+                                                機構から: JSON の外形と穴(位置・径)で基板の外形と取付穴を作る
+                                                (形は docs/mech-bridge.md)
   kicad-plus stats <基板> [--json]             基板の統計(部品・パッド・穴径・面積など。配線・外形が無いときはそう言う)
   kicad-plus ingest <回路図> <基板> --out <出力.kicad_pcb> [--intent intent.json] [--json]
                                                別の道具（Zener など）の回路図と基板をそろえる(PWR_FLAG・未接続の印・ネット名・
@@ -221,6 +227,7 @@ case "$cmd" in
   pcb) [ "$1" = update-from-schematic ] && { shift; exec kicad-python "$KICAD_LOCAL_HOME/tools/pcbsync.py" "$@"; }
        exec kicad-cli-plus pcb "$@" ;;
   pcbsync) exec kicad-python "$KICAD_LOCAL_HOME/tools/pcbsync.py" "$@" ;;
+  mech) exec kicad-python "$KICAD_LOCAL_HOME/tools/kmech.py" "$@" ;;
   clean|undo|history) exec python3 "$KICAD_LOCAL_HOME/tools/kwork.py" "$cmd" "$@" ;;
   silkfix) exec kicad-python "$KICAD_LOCAL_HOME/tools/silkfix.py" "$@" ;;
   lint) exec python3 "$KICAD_LOCAL_HOME/tools/klint.py" "$@" ;;

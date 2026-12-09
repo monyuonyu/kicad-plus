@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""
+kwork: 段ごとの道具の作業用フォルダ（.kicad-plus/）と、上書きの前の控え（kicad-plus clean / undo / history。2026-12-09）
+
+外形 → 配置 → ベタ → 配線 → スティッチ → 修正 と段ごとに別の名前で保存すると、途中の基板（と、その横に写した
+.kicad_pro）がプロジェクトのフォルダに散らばる（現場のレポート 2026-12-09 の KiCad 1）。
+段の道具（finish・autoroute・route・silkfix・pcbsync・models --assign・mech import）は、出力を省くか入力と同じ名前に
+すると 1 つの基板を上書きしていき、上書きの前の版を <基板のフォルダ>/.kicad-plus/backup/ に控える。
+.kicad-plus/ には中身を git に入れないための .gitignore（*）を置く。
+
+  kicad-plus history <基板>          控えの一覧（古い順。番号・段・時刻）
+  kicad-plus undo <基板> [番号]      控えから戻す（番号を省くといちばん新しい控え。戻す前の今の版は backup/undone/ に）
+  kicad-plus clean [フォルダ|基板 ...] [--dry-run]
+                                     作業用フォルダ（.kicad-plus/）を消す（既定はいまのフォルダ）
+
+前のやり方（段ごとに別の名前で書く）は、出力に別の名前を渡せば今までどおり動く（.kicad_pro も横に写す）。
+"""
+import argparse
+try:
+    import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
+except ImportError:
+    pass
+import os
+import re
+import shutil
+import sys
+import time
+from pathlib import Path
+
+WORK = ".kicad-plus"
+
+
+def work_dir(near):
+    """基板（かフォルダ）の横の作業用フォルダ。無ければ作り、git に入れないための .gitignore を置く"""
+    p = Path(near).resolve()
+    d = (p if p.is_dir() else p.parent) / WORK
+    d.mkdir(exist_ok=True)
+    gi = d / ".gitignore"
+    if not gi.exists():
+        gi.write_text("# kicad-plus の作業用フォルダ（途中の基板・控え）。git に入れない。kicad-plus clean で消せる\n*\n",
+                      encoding="utf-8")
+    return d
+
+
+def same_file(a, b):
+    """a と b が同じファイルを指すか（まだ無いファイルは道筋で比べる）"""
+    try:
+        return Path(a).resolve() == Path(b).resolve()
+    except OSError:
+        return os.path.abspath(a) == os.path.abspath(b)
+
+
+def in_place(inp, out):
+    """出力を省いたか、入力と同じなら上書き（True）"""
+    return out is None or out == "" or same_file(inp, out)
+
+
+_NAME = re.compile(r"^(?P<stem>.+)\.(?P<n>\d{3})-(?P<step>[\w.-]+)\.kicad_pcb$")
+
+
+def backups(board):
+    """控えの一覧 [(番号, 段, 道筋)]（古い順）"""
+    board = Path(board).resolve()
+    d = board.parent / WORK / "backup"
+    out = []
+    if d.is_dir():
+        for p in d.iterdir():
+            m = _NAME.match(p.name)
+            if m and m.group("stem") == board.stem:
+                out.append((int(m.group("n")), m.group("step"), p))
+    return sorted(out)
+
+
+def backup(board, step):
+    """上書きの前の版を .kicad-plus/backup/<名前>.<番号>-<段>.kicad_pcb に控える。控えの道筋を返す"""
+    board = Path(board).resolve()
+    if not board.is_file():
+        return None
+    d = work_dir(board) / "backup"
+    d.mkdir(exist_ok=True)
+    n = max((b[0] for b in backups(board)), default=0) + 1
+    step = re.sub(r"[^\w.-]", "_", step) or "step"
+    dst = d / f"{board.stem}.{n:03d}-{step}.kicad_pcb"
+    shutil.copy2(board, dst)
+    return dst
+
+
+def note(board, saved):
+    """上書きしたときの 1 行の案内"""
+    return f"（上書き。前の版は {os.path.relpath(saved)} に控えた。戻すには kicad-plus undo {os.path.relpath(board)}）" if saved else ""
+
+
+def cmd_history(a):
+    bs = backups(a.board)
+    if not bs:
+        print(f"控えは無い（{Path(a.board).resolve().parent / WORK / 'backup'}）")
+        return 0
+    for n, step, p in bs:
+        print(f"  {n:3d}  {step:12s} {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(p.stat().st_mtime))}  {os.path.relpath(p)}")
+    print(f"（{len(bs)} 個。kicad-plus undo {a.board} [番号] で戻す。番号の控えは、その段を当てる前の版）")
+    return 0
+
+
+def cmd_undo(a):
+    board = Path(a.board)
+    bs = backups(board)
+    if not bs:
+        print(f"戻せる控えが無い: {board}", file=sys.stderr)
+        return 1
+    pick = bs[-1] if a.number is None else next((b for b in bs if b[0] == a.number), None)
+    if pick is None:
+        print(f"番号 {a.number} の控えが無い（kicad-plus history {board} で一覧）", file=sys.stderr)
+        return 1
+    n, step, src = pick
+    cur = None
+    if board.exists():
+        # 戻す前の版は番号の列の外（backup/undone/）に置く（列に入れると、次の undo がそれに「戻して」しまう）
+        ud = src.parent / "undone"
+        ud.mkdir(exist_ok=True)
+        cur = ud / f"{board.stem}.{time.strftime('%Y%m%d-%H%M%S')}.kicad_pcb"
+        shutil.copy2(board, cur)
+    shutil.copy2(src, board)
+    # 戻した控えは消す（続けて undo すると、もう 1 つ前に戻る）。それより後の控えは undone/ へ
+    src.unlink()
+    for m, _, later in bs:
+        if m > n:
+            (later.parent / "undone").mkdir(exist_ok=True)
+            later.rename(later.parent / "undone" / later.name)
+    print(f"{board} を控え {n}（{step} の前の版）に戻した" + (f"。戻す前の版は {os.path.relpath(cur)}" if cur else ""))
+    return 0
+
+
+def cmd_clean(a):
+    targets = a.paths or ["."]
+    found = 0
+    for t in targets:
+        p = Path(t)
+        d = (p if p.is_dir() else p.parent) / WORK
+        if p.name == WORK and p.is_dir():
+            d = p
+        if not d.is_dir():
+            continue
+        files = [x for x in d.rglob("*") if x.is_file()]
+        size = sum(x.stat().st_size for x in files)
+        found += 1
+        if a.dry_run:
+            print(f"消す予定: {d}（{len(files)} ファイル、{size / 1024:.0f} KB）")
+        else:
+            shutil.rmtree(d)
+            print(f"消した: {d}（{len(files)} ファイル、{size / 1024:.0f} KB）")
+    if not found:
+        print("作業用フォルダ（.kicad-plus/）は無い: " + "、".join(targets))
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="kicad-plus", description="作業用フォルダ（.kicad-plus/）と控え",
+                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    sp = ap.add_subparsers(dest="cmd", required=True)
+    h = sp.add_parser("history", help="控えの一覧")
+    h.add_argument("board")
+    u = sp.add_parser("undo", help="控えから戻す")
+    u.add_argument("board")
+    u.add_argument("number", nargs="?", type=int)
+    c = sp.add_parser("clean", help="作業用フォルダを消す")
+    c.add_argument("paths", nargs="*")
+    c.add_argument("--dry-run", action="store_true", help="消さずに、消す物を表示")
+    b = sp.add_parser("backup", help="（道具の中から使う）上書きの前の版を控える")
+    b.add_argument("board")
+    b.add_argument("step")
+    a = ap.parse_args(argv)
+    if a.cmd == "backup":
+        p = backup(a.board, a.step)
+        if p:
+            print(os.path.relpath(p))
+        return 0
+    return {"history": cmd_history, "undo": cmd_undo, "clean": cmd_clean}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

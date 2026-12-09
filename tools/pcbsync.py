@@ -29,6 +29,7 @@ import pcbnew
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import knetlist
+import kwork  # noqa: E402
 FPLIB = Path("/usr/share/kicad/footprints")
 
 
@@ -123,6 +124,8 @@ def main():
     ap.add_argument("--no-fields", action="store_true", help="欄(Datasheet・MPN など)は写さない")
     ap.add_argument("--no-drc", action="store_true", help="書いたあとの DRC の照合(--schematic-parity)を省く")
     ap.add_argument("--dry-run", action="store_true", help="基板を書かず、変わる所だけを表示")
+    ap.add_argument("--in-place", action="store_true",
+                    help="基板を上書きする(前の版は .kicad-plus/backup/ に。kicad-plus undo で戻す)。出力に基板と同じ名前を渡しても同じ")
     ap.add_argument("--json", action="store_true", help="結果を JSON で(変更・引き直しのネット・照合の残り)")
     a = ap.parse_args()
     fs = list(a.files)
@@ -136,8 +139,12 @@ def main():
         a.pcb = fs[0]; a.sch = a.schematic; a.out = a.output
     if not a.sch:
         a.sch = str(Path(a.pcb).with_suffix(".kicad_sch"))
+    if a.in_place:
+        if a.out and not kwork.same_file(a.out, a.pcb):
+            ap.error("--in-place と別の出力は一緒に使えない")
+        a.out = a.pcb
     if not a.out and not a.dry_run:
-        ap.error("出力の基板(-o)を指定する(元の基板は上書きしない。見るだけなら --dry-run)")
+        ap.error("出力の基板(-o)を指定する(元の基板を上書きするなら --in-place。見るだけなら --dry-run)")
     if a.out and Path(a.out).resolve() == Path(a.pcb).resolve():
         ap.error("出力が元の基板と同じ。別の名前にする")
     for f in (a.sch, a.pcb):
@@ -309,10 +316,12 @@ def main():
     if a.dry_run:
         rc = 0
     else:
-        pcbnew.SaveBoard(a.out, b)
-        # 元の基板が CRLF なら CRLF のまま(KiCad の保存は LF。改行コードの違いで全行が差分になった)
         with open(a.pcb, "rb") as f:
             crlf = b"\r\n" in f.read(65536)
+        saved = kwork.backup(a.pcb, "pcbsync") if kwork.same_file(a.pcb, a.out) else None
+        rep["backup"] = str(saved) if saved else None
+        pcbnew.SaveBoard(a.out, b)
+        # 元の基板が CRLF なら CRLF のまま(KiCad の保存は LF。改行コードの違いで全行が差分になった)
         if crlf:
             with open(a.out, "rb") as f:
                 data = f.read()
@@ -332,7 +341,7 @@ def main():
     if a.dry_run:
         print(f"(--dry-run: 基板は書いていない。消える配線 {removed} 本)")
         return 0
-    print(f"消した配線 {removed} 本 → {a.out}")
+    print(f"消した配線 {removed} 本 → {a.out}" + kwork.note(a.out, rep.get("backup")))
     if rep["parity"]:
         print(f"照合: 回路図との食い違いが {len(rep['parity'])} 件残った")
         for x in rep["parity"][:20]:

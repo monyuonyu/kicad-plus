@@ -132,6 +132,25 @@ fi
 kicad-python -c "import pcbnew; b=pcbnew.LoadBoard('in.kicad_pcb'); [b.Remove(z) for z in list(b.Zones())]; [b.Remove(d) for d in list(b.GetDrawings()) if d.GetLayer()==pcbnew.Edge_Cuts]; b.Save('now/bare.kicad_pcb')" >/dev/null 2>&1
 cp in.kicad_pro now/bare.kicad_pro
 chk "kicad-plus finish(外形 → ベタ → スティッチングビア。未配線 0、違反なし)" "kicad-plus finish outline now/bare.kicad_pcb now/fin1.kicad_pcb --round 2 >/dev/null && kicad-plus finish zone now/fin1.kicad_pcb now/fin2.kicad_pcb --net GND >/dev/null && kicad-plus finish stitch now/fin2.kicad_pcb now/fin3.kicad_pcb --net GND --pitch 6 --json > now/stitch.json; kicad-plus drc now/fin3.kicad_pcb --json > now/fin3.json; python3 -c \"import json; s=json.load(open('now/stitch.json')); d=json.load(open('now/fin3.json')); bad={v['type'] for v in d['violations']} & {'clearance','hole_to_hole','hole_clearance','via_diameter','drill_out_of_range','shorting_items'}; assert s['placed']>100 and not d['unconnected_items'] and not bad, (s, bad)\""
+# 途中の基板を散らさない（現場のレポート 2026-12-09 の KiCad 1）: 出力を省くと上書きし、前の版は .kicad-plus/backup/ に。
+# プロジェクトのフォルダの基板は 1 つのまま、undo で 1 段前（silkfix の前）に戻り、clean で作業用フォルダが消える
+inplace_flow() {
+  local d=now/inplace
+  rm -rf $d && mkdir -p $d && cp now/bare.kicad_pcb now/bare.kicad_pro $d/ || return 1
+  kicad-plus finish outline $d/bare.kicad_pcb --round 2 >/dev/null || return 1
+  kicad-plus finish zone $d/bare.kicad_pcb --net GND >/dev/null || return 1
+  printf 'info R10\n' | kicad-plus route $d/bare.kicad_pcb - >/dev/null 2>&1 || return 1
+  kicad-plus silkfix $d/bare.kicad_pcb R10 >/dev/null || return 1
+  [ "$(ls $d/.kicad-plus/backup/*.kicad_pcb | wc -l)" -eq 4 ] || return 1
+  [ "$(ls $d/*.kicad_pcb | wc -l)" -eq 1 ] || return 1
+  grep -qx '\*' $d/.kicad-plus/.gitignore || return 1
+  grep -q Edge.Cuts $d/.kicad-plus/backup/bare.002-zone.kicad_pcb || return 1   # 2 段目の控えは外形のあと
+  cp $d/.kicad-plus/backup/bare.004-silkfix.kicad_pcb $d/expect.tmp
+  kicad-plus undo $d/bare.kicad_pcb >/dev/null && cmp -s $d/bare.kicad_pcb $d/expect.tmp || return 1
+  [ "$(kicad-plus history $d/bare.kicad_pcb | grep -c '\.kicad_pcb$')" -eq 3 ] || return 1
+  kicad-plus clean $d >/dev/null && [ ! -e $d/.kicad-plus ]
+}
+chk "段ごとの上書き(finish・route・silkfix の出力を省く。控えは .kicad-plus/backup/、基板は 1 つ)、undo・history・clean" "inplace_flow"
 chk "kicad-plus lint(デモ回路図は要確認 0 件)" "kicad-plus lint sch/interf_u.kicad_sch | grep -q '要確認'"
 # 3D モデル: 標準のライブラリにモデルの無い JST VH 横型 2 つを見つけ、--placeholder-boxes で STEP に箱が 2 つ増える（J2 は欄 Height=9.5）
 kicad-python tests/make_vh.py now/vh.kicad_pcb >/dev/null 2>&1
@@ -141,8 +160,10 @@ chk "kicad-plus render(視点をカンマで並べて 3 枚、視点ごとの時
 chk "kicad-plus netlist --json(回路図: BUS1 の 1 番は GND・名前 GND、基板: C1 の 1 番は VCC)" "kicad-plus netlist sch/interf_u.kicad_sch --json > now/net_sch.json && kicad-plus netlist in.kicad_pcb --json > now/net_pcb.json && python3 -c \"import json; s=json.load(open('now/net_sch.json')); p=json.load(open('now/net_pcb.json')); b={c['ref']:c for c in s['components']}['BUS1']; pin=[x for x in b['pins'] if x['number']=='1'][0]; assert pin['net']=='GND' and pin['name']=='GND' and pin['type'], pin; assert any(d['ref']=='BUS1' and d['pin']=='1' for n in s['nets'] if n['name']=='GND' for d in n['nodes']); c1={c['ref']:c for c in p['components']}['C1']; assert [x['net'] for x in c1['pins'] if x['number']=='1']==['VCC']; assert p['source']=='board' and len(p['nets'])>50\""
 # 回路図から基板を更新（F8）: デモの回路図（pic/、基板 in.kicad_pcb と同じ pic_programmer）の C3 の値を変え、
 # --dry-run の JSON に値の変更だけが出て、kicad-cli 風の別名で書いた基板が照合（自前と DRC の --schematic-parity）で一致
-mkdir -p now/pic && cp pic/*.kicad_sch in.kicad_pcb in.kicad_pro now/pic/ && sed -i 's|(property "Value" "22uF/25V"|(property "Value" "47uF/25V"|' now/pic/in.kicad_sch
+rm -rf now/pic && mkdir -p now/pic && cp pic/*.kicad_sch in.kicad_pcb in.kicad_pro now/pic/ && sed -i 's|(property "Value" "22uF/25V"|(property "Value" "47uF/25V"|' now/pic/in.kicad_sch
 chk "kicad-plus pcb update-from-schematic(--dry-run は C3 の値だけ、書いた基板は照合で一致)" "kicad-plus pcb update-from-schematic --dry-run --json now/pic/in.kicad_pcb > now/pic/dry.json && kicad-cli-plus pcb update-from-schematic -o now/pic/out.kicad_pcb --json now/pic/in.kicad_pcb > now/pic/sync.json && python3 -c \"import json; d=json.load(open('now/pic/dry.json')); s=json.load(open('now/pic/sync.json')); assert d['values']==[{'ref':'C3','old':'22uF/25V','new':'47uF/25V'}] and not d['pad_nets'] and not d['redo_nets'] and not d['added'], d; assert s['parity']==[] and s['drc_parity']==[], s\" && grep -q '47uF/25V' now/pic/out.kicad_pcb"
+
+chk "kicad-plus pcbsync --in-place(基板を上書き、前の版は .kicad-plus/backup/ に)" "kicad-plus pcb update-from-schematic --in-place --no-drc --json now/pic/in.kicad_pcb > now/pic/inplace.json; grep -q '47uF/25V' now/pic/in.kicad_pcb && ls now/pic/.kicad-plus/backup/in.001-pcbsync.kicad_pcb && ! grep -q '47uF/25V' now/pic/.kicad-plus/backup/in.001-pcbsync.kicad_pcb"
 
 # 部品表: 品番のリード間隔(C5 の RDE …P1 と C7 の FG18 は 2.5mm なのに 5.0mm の穴)と、部品表の値を回路図に合わせる
 mkdir -p now/bom && kicad-python tests/make_bom.py in.kicad_pcb now/bom > /dev/null 2>&1

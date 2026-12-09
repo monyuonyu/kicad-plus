@@ -22,6 +22,27 @@ export KICAD10_3DMODEL_DIR=${KICAD10_3DMODEL_DIR:-/usr/share/kicad/3dmodels}
   echo "kicad-route（配線・部品の移動・findspace・drag・silk）は改良版のビルドが要る: $KICAD_LOCAL_BUILD/qa/tools/pns/kicad_route が無い。" >&2
   echo "配布版（https://github.com/monyuonyu/kicad-plus/releases/latest）を入れるか、kicad-plus doctor で使える命令を確かめる" >&2
   exit 2; }
+# 上書き（試用レポート 2026-12-09 の KiCad 1。途中の基板をプロジェクトに散らさない）:
+#   kicad-route <基板> <手順>          出力を省くと基板を上書き
+#   kicad-route <基板> <同じ基板> <手順> も上書き
+# どちらも上書きの前の版を <基板のフォルダ>/.kicad-plus/backup/ に控える（kicad-plus undo で戻す）
+pos=(); opts=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --instructions) opts+=("$1" "$2"); shift 2 ;;
+    -h|--help|--*) opts+=("$1"); shift ;;
+    *) pos+=("$1"); shift ;;
+  esac
+done
+if [ ${#pos[@]} -eq 2 ] && [[ "${pos[0]}" == *.kicad_pcb ]] && [[ "${pos[1]}" != *.kicad_pcb ]]; then
+  pos=("${pos[0]}" "${pos[0]}" "${pos[1]}")
+fi
+saved=""
+if [ ${#pos[@]} -ge 3 ] && [ -f "${pos[0]}" ] && [ "${pos[1]}" != "-" ] \
+   && [ "$(readlink -f "${pos[0]}")" = "$(readlink -f "${pos[1]}")" ]; then
+  saved=$(python3 "$KICAD_LOCAL_HOME/tools/kwork.py" backup "${pos[0]}" route) || exit 2
+fi
+set -- "${pos[@]}" "${opts[@]}"
 # プロジェクトのロック（~<名前>.kicad_pro.lck）: 8.0.9 と plus.13 までの kicad_route は終わるときに外さず、入力の
 # フォルダに残した（試用レポート 2026-12 の K6。10.0.6 は kicad_route 自身が外すようにした）。
 # 走らせる前に無かったロックだけ、走らせたあとに消す（ほかの KiCad が持っているロックには触らない）
@@ -34,8 +55,9 @@ for a in "$@"; do
   fi
   break
 done
-[ -n "$lock" ] || exec "$KICAD_LOCAL_BUILD/qa/tools/pns/kicad_route" "$@"
+[ -n "$lock" ] || [ -n "$saved" ] || exec "$KICAD_LOCAL_BUILD/qa/tools/pns/kicad_route" "$@"
 "$KICAD_LOCAL_BUILD/qa/tools/pns/kicad_route" "$@"
 rc=$?
-rm -f "$lock"
+[ -n "$lock" ] && rm -f "$lock"
+[ -n "$saved" ] && echo "（上書き。前の版は $saved に控えた。戻すには kicad-plus undo $1）"
 exit $rc

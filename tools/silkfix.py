@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """
 silkfix: 部品番号の文字を、ほかのシルク・端子・基板の縁に重ならない所へ移す(kicad-route の silk より広く探す)
-  kicad-python silkfix.py <入力.kicad_pcb> <出力.kicad_pcb> 部品番号 ... [--r 10]
+  kicad-python silkfix.py <入力.kicad_pcb> [出力.kicad_pcb] 部品番号 ... [--r 10]
+  出力を省くか入力と同じ名前にすると上書き（前の版は .kicad-plus/backup/ に。kicad-plus undo で戻す）
   部品の中心から近い順に、半径 r mm までの格子(0.25mm)と 横/縦 を試す。
 """
 import sys, math
+from pathlib import Path
 import pcbnew
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kwork  # noqa: E402
 
 MM, FM = pcbnew.ToMM, pcbnew.FromMM
 
@@ -37,7 +42,13 @@ def main():
     r = 10.0
     if "--r" in a:
         i = a.index("--r"); r = float(a[i + 1]); del a[i:i + 2]
-    src, dst, refs = a[0], a[1], a[2:]
+    if not a:
+        print(__doc__.strip())
+        return 2
+    if len(a) > 1 and a[1].endswith(".kicad_pcb"):
+        src, dst, refs = a[0], a[1], a[2:]
+    else:   # 出力を省いた: 上書き
+        src, dst, refs = a[0], a[0], a[1:]
     b = pcbnew.LoadBoard(src)
     edge = b.GetBoardEdgesBoundingBox()
     edge.Inflate(-FM(0.5))
@@ -71,7 +82,10 @@ def main():
         else:
             t.SetTextPos(orig[0]); t.SetTextAngle(orig[1])
             print(f"  {ref}: 半径 {r}mm 以内に空きが無い(そのまま)")
+    saved = kwork.backup(src, "silkfix") if kwork.in_place(src, dst) else None
     pcbnew.SaveBoard(dst, b)
+    if saved:
+        print(f"→ {dst}" + kwork.note(dst, saved))
     return 0
 
 

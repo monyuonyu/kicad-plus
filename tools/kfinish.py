@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """kicad-plus finish: 基板の仕上げ（画面なし。pcbnew を使う。kicad-python で動かす）
 
-使い方（どれも入力は変えず、出力に保存する。--json で機械が読む形）:
+使い方（出力を書くと入力は変えずに出力へ。出力を省くか入力と同じ名前にすると、入力を上書きし、前の版を
+<基板のフォルダ>/.kicad-plus/backup/ に控える（kicad-plus undo で戻す）。--json で機械が読む形）:
   kicad-plus finish outline <入力> <出力> [--margin 3] [--round 1] [--replace]
       部品（クーテッド。無ければ外形）を囲む長方形の外形を作る。--replace で今の外形を消してから
   kicad-plus finish zone <入力> <出力> --net GND [--layers F.Cu,B.Cu] [--clearance 0.3] [--priority 0]
@@ -32,6 +33,7 @@ import pcbnew
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kintent  # noqa: E402
+import kwork  # noqa: E402
 
 
 def iu(mm):
@@ -281,7 +283,7 @@ def main():
                                  epilog=__doc__.split("\n", 2)[2])
     ap.add_argument("what", choices=["outline", "zone", "stitch", "islands", "widen", "fill"])
     ap.add_argument("input")
-    ap.add_argument("output")
+    ap.add_argument("output", nargs="?", help="省くか入力と同じなら上書き（前の版は .kicad-plus/backup/ に）")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--margin", type=float, default=3.0)
     ap.add_argument("--round", type=float, default=1.0)
@@ -317,7 +319,13 @@ def main():
     board = pcbnew.LoadBoard(str(src))
     res = {"outline": cmd_outline, "zone": cmd_zone, "stitch": cmd_stitch, "islands": cmd_islands,
            "widen": cmd_widen, "fill": lambda b, _: (fill(b), {"ok": True})[1]}[a.what](board, a)
+    inplace = kwork.in_place(src, a.output)
+    if inplace:
+        a.output = str(src)
     if res.get("ok"):
+        if inplace:
+            saved = kwork.backup(src, a.what)
+            res["backup"] = str(saved)
         pcbnew.SaveBoard(a.output, board)
         pro = src.with_suffix(".kicad_pro")
         dst_pro = Path(a.output).with_suffix(".kicad_pro")
@@ -329,7 +337,8 @@ def main():
         print()
     else:
         if res.get("ok"):
-            print(" ".join(f"{k}={v}" for k, v in res.items() if k not in ("ok", "output")) + f" → {a.output}")
+            print(" ".join(f"{k}={v}" for k, v in res.items() if k not in ("ok", "output", "backup")) + f" → {a.output}"
+                  + kwork.note(a.output, res.get("backup")))
         else:
             print("できなかった: " + res.get("error", ""))
     return 0 if res.get("ok") else 1

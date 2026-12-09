@@ -2,8 +2,11 @@
 """kicad-plus autoroute: 基板全体を Freerouting で自動配線する（画面なし。pcbnew を使う。kicad-python で動かす）
 
 使い方:
-  kicad-plus autoroute <入力.kicad_pcb> <出力.kicad_pcb> [--passes 20] [--timeout 600] [--threads N]
+  kicad-plus autoroute <入力.kicad_pcb> [出力.kicad_pcb] [--passes 20] [--timeout 600] [--threads N]
                         [--rip-up] [--jar freerouting.jar] [--json]
+
+出力を省くか入力と同じ名前にすると入力を上書きし、前の版を <基板のフォルダ>/.kicad-plus/backup/ に控える
+（kicad-plus undo で戻す）。そのときは Freerouting の DSN・SES・ログも .kicad-plus/autoroute/ に置く。
 
 流れ: 元の基板の未配線を数える → DSN に書き出す → Freerouting（画面なし）→ SES を取り込む →
       ベタを塗り直す → 片端がどこにもつながらない配線の切れ端を消す → 出力に保存（入力は変えない）→ 出力を DRC にかけ、未配線と新しく増えた違反を出す。
@@ -32,6 +35,9 @@ import tempfile
 from pathlib import Path
 
 import pcbnew
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kwork  # noqa: E402
 
 JARS = ["~/.local/share/kicad-ja-plus/freerouting.jar", "~/.local/share/freerouting/freerouting.jar",
         "~/cad-mcp-lab/tools/freerouting/freerouting-2.4.1.jar"]
@@ -115,7 +121,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog=__doc__.split("\n", 2)[2])
     ap.add_argument("input")
-    ap.add_argument("output")
+    ap.add_argument("output", nargs="?", help="省くか入力と同じなら上書き（前の版は .kicad-plus/backup/ に）")
     ap.add_argument("--passes", type=int, default=20)
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--threads", type=int)
@@ -124,7 +130,9 @@ def main():
     ap.add_argument("--jar")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
-    src, dst = Path(a.input), Path(a.output)
+    inplace = kwork.in_place(a.input, a.output)
+    src = Path(a.input)
+    dst = src if inplace else Path(a.output)
     if not src.is_file():
         sys.stderr.write(f"基板がない: {src}\n")
         return 2
@@ -142,7 +150,11 @@ def main():
     if before is None:
         sys.stderr.write(f"DRC を実行できない: {src}\n")
         return 2
-    work = Path(tempfile.mkdtemp(prefix="kautoroute_"))
+    if inplace:
+        work = kwork.work_dir(src) / "autoroute"
+        work.mkdir(exist_ok=True)
+    else:
+        work = Path(tempfile.mkdtemp(prefix="kautoroute_"))
     board = pcbnew.LoadBoard(str(src))
     ripped = 0
     if a.rip_up:
@@ -150,6 +162,9 @@ def main():
             board.Remove(t)
             ripped += 1
     dsn, ses = work / "board.dsn", work / "board.ses"
+    for old in (dsn, ses):   # 作業用フォルダは前の回の物が残っている。前の SES を取り込まないように
+        if old.exists():
+            old.unlink()
     if not pcbnew.ExportSpecctraDSN(board, str(dsn)):
         sys.stderr.write("DSN に書き出せない\n")
         return 2
@@ -180,6 +195,7 @@ def main():
     stubs = [] if a.keep_stubs else remove_stubs(board)
     if stubs:
         pcbnew.ZONE_FILLER(board).Fill(board.Zones())
+    saved = kwork.backup(src, "autoroute") if inplace else None
     pcbnew.SaveBoard(str(dst), board)
     pro = src.with_suffix(".kicad_pro")
     if pro.exists() and not dst.with_suffix(".kicad_pro").exists():
@@ -191,7 +207,7 @@ def main():
     vias = sum(1 for t in board.GetTracks() if isinstance(t, pcbnew.PCB_VIA))
     res = {"input": str(src), "output": str(dst), "jar": str(jar), "java": java, "unconnected_before": len(before.get("unconnected_items", [])),
            "unconnected_after": len(after.get("unconnected_items", [])), "tracks": tracks, "vias": vias,
-           "ripped": ripped, "stubs_removed": stubs, "new_violations": dict(new_types), "timed_out": timed_out, "log": str(log),
+           "ripped": ripped, "stubs_removed": stubs, "backup": str(saved) if saved else None, "new_violations": dict(new_types), "timed_out": timed_out, "log": str(log),
            "unconnected": [" ⇔ ".join(i.get("description", "") for i in v.get("items", [])[:2])
                            for v in after.get("unconnected_items", [])]}
     res["ok"] = res["unconnected_after"] == 0 and not new_types
@@ -208,7 +224,7 @@ def main():
             print(f"  残った: {u}")
         for t, n in new_types.items():
             print(f"  ! 新しく増えた違反: {t} {n} 件")
-        print(f"→ {dst}（Freerouting のログ: {log}）")
+        print(f"→ {dst}（Freerouting のログ: {log}）" + kwork.note(dst, saved))
     return 0 if res["ok"] else 1
 
 

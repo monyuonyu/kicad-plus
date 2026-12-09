@@ -7,7 +7,9 @@ pcbsync: 回路図の変更を基板に反映する(画面の「回路図から�
       kicad-cli-plus pcb update-from-schematic も同じ)
 
   - 回路図にあって基板に無い部品を、フットプリントのライブラリから読み込んで --at の位置(既定: 基板の右外)に並べる
-  - 端子のネットを回路図どおりにする(ネット名も)
+  - 端子のネットを回路図どおりにする(ネット名も。名前の中の「/」は KiCad と同じく {slash} で持つ。
+    前の版がそう書かなかった基板は、つながりを保ったまま名前だけそろえる)
+  - 「部品表から除く」「実装しない(DNP)」を回路図の記号に合わせる(画面の F8 と同じ)
   - つながりが変わったネットの配線は消す(つながりの違う配線を残すと短絡になるため) → 引き直しが要るネットとして表示
   - 値・フットプリント名の違いは表示(値は直す。フットプリントの差し替えはしない)
   - 欄(Datasheet・MPN など回路図の欄)を写す(--no-fields で写さない)
@@ -35,12 +37,14 @@ FPLIB = Path("/usr/share/kicad/footprints")
 
 def netlist(sch):
     """回路図の部品: 値・フットプリント・欄・端子のネット(knetlist の kicadxml 読み)"""
-    d = knetlist.from_sch(str(sch))
+    d = knetlist.from_sch(str(sch), raw=True)
     comps = {}
     for c in d["components"]:
         comps[c["ref"]] = {"value": c["value"], "fp": c["footprint"],
                            "fields": {k: v for k, v in c["fields"].items() if k not in ("Footprint", "Reference", "Value")},
-                           "pins": {p["number"]: p["net"] for p in c["pins"] if p.get("net")}}
+                           "pins": {p["number"]: p.get("net_raw") or p["net"] for p in c["pins"] if p.get("net")},
+                           "exclude_from_bom": "exclude_from_bom" in c.get("properties", {}),
+                           "dnp": "dnp" in c.get("properties", {})}
     return comps
 
 
@@ -60,8 +64,8 @@ def set_field(f, name, text):
 
 def parity(sch, pcb, board=None):
     """回路図と基板の食い違い(部品の有無・値・フットプリント・端子のネット)。DRC の --schematic-parity と同じ観点"""
-    s = {c["ref"]: c for c in knetlist.from_sch(str(sch))["components"] if not c["ref"].startswith("#")}
-    b = {c["ref"]: c for c in knetlist.from_pcb(str(pcb), board)["components"]}
+    s = {c["ref"]: c for c in knetlist.from_sch(str(sch), raw=True)["components"] if not c["ref"].startswith("#")}
+    b = {c["ref"]: c for c in knetlist.from_pcb(str(pcb), board, raw=True)["components"]}
     out = []
     for r in sorted(set(s) - set(b)):
         if s[r]["footprint"]:
@@ -74,11 +78,14 @@ def parity(sch, pcb, board=None):
             out.append({"kind": "value", "ref": r, "sch": s[r]["value"], "pcb": b[r]["value"]})
         if s[r]["footprint"] and s[r]["footprint"] != b[r]["footprint"]:
             out.append({"kind": "footprint", "ref": r, "sch": s[r]["footprint"], "pcb": b[r]["footprint"]})
-        sp = {p["number"]: p["net"] for p in s[r]["pins"] if p.get("net")}
+        # ネット名は KiCad の中の書き方（「/」を {slash}）で比べる。見た目だけで比べると、基板の名前が
+        # 「D1/TX」で回路図が「D1{slash}TX」のとき一致と見えるが、DRC の照合は net_conflict を出す
+        sp = {p["number"]: p.get("net_raw") or p["net"] for p in s[r]["pins"] if p.get("net")}
         for p in b[r]["pins"]:
             want = sp.get(p["number"])
-            if want and p["net"] != want:
-                out.append({"kind": "net", "ref": r, "pin": p["number"], "sch": want, "pcb": p["net"]})
+            have = p.get("net_raw") or p["net"]
+            if want and have != want:
+                out.append({"kind": "net", "ref": r, "pin": p["number"], "sch": want, "pcb": have})
     return out
 
 
@@ -158,10 +165,13 @@ def main():
     b = pcbnew.LoadBoard(a.pcb)
     fps = {f.GetReference(): f for f in b.GetFootprints()}
 
-    # 基板の中のネット名は「/」などを {slash} にしてある。回路図のネットリストは元の見た目なので、見た目でそろえる
-    byname = {knetlist.unescape(str(n)): ni for n, ni in b.GetNetsByName().items()}
+    # ネット名は KiCad の中の書き方（名前の中の「/」は {slash}。階層の区切りの「/」はそのまま）でそろえる。
+    # 前は見た目（{slash} を「/」に戻した名前）でそろえていて、新しく作るネットが「unconnected-(A1-D1/TX-Pad1)」の
+    # 形になり、DRC の照合（--schematic-parity）が回路図の「unconnected-(A1-D1{slash}TX-Pad1)」と食い違うと出した
+    byname = {str(n): ni for n, ni in b.GetNetsByName().items()}
     def nname(p):
-        return knetlist.unescape(p.GetNetname())
+        return p.GetNetname()
+    show = knetlist.unescape   # 表示は見た目の名前で
 
     def netinfo(name):
         ni = byname.get(name) or b.FindNet(name)
@@ -244,6 +254,17 @@ def main():
             if want and nname(p) != want:
                 rep["pad_nets"].append({"ref": ref, "pad": p.GetNumber(), "old": nname(p), "new": want})
                 p.SetNet(netinfo(want))
+        # 部品表から除く・実装しない（DNP）は回路図の記号に合わせる（画面の F8 と同じ。違うと DRC の照合が
+        # footprint_symbol_mismatch を出す。取付穴は回路図の記号を「部品表から除く」にするのが正しい直し方）
+        for flag, key, label in ((pcbnew.FP_EXCLUDE_FROM_BOM, "exclude_from_bom", "部品表から除く"),
+                                 (pcbnew.FP_DNP, "dnp", "実装しない(DNP)")):
+            want_on = c.get(key, False)
+            if bool(f.GetAttributes() & flag) != want_on:
+                f.SetAttributes((f.GetAttributes() | flag) if want_on else (f.GetAttributes() & ~flag))
+                rep.setdefault("attributes", []).append({"ref": ref, "attribute": key, "value": want_on})
+                say(f"  属性 {ref}: 「{label}」を{'付けた' if want_on else '外した'}（回路図の記号に合わせた）"
+                    + ("。取付穴など部品表に要らない物なら、回路図の側を kicad-plus sch set <回路図> "
+                       f"{ref} --exclude-from-bom にする" if key == "exclude_from_bom" and not want_on else ""))
         if not a.no_fields:
             have = {fl.GetName(): fl.GetText() for fl in f.GetFields()}
             for k, v in c["fields"].items():
@@ -272,9 +293,9 @@ def main():
     for ref in swapped:
         nets = {nname(p) for p in fps[ref].Pads() if nname(p) and nname(p) not in ("GND", "/GND")}
         for t in list(b.GetTracks()):
-            if knetlist.unescape(t.GetNetname()) in nets:
+            if t.GetNetname() in nets:
                 b.Remove(t)
-        say(f"  {ref} のネット {', '.join(sorted(nets))} の配線を消した(GND はベタなので残す)")
+        say(f"  {ref} のネット {', '.join(sorted(show(n) for n in nets))} の配線を消した(GND はベタなので残す)")
     # 名前だけが変わったネット（端子の組が同じ。生成元の NC_J_USB_SBU1 → 回路図の unconnected-(J_USB-SBU1-PadA8)
     # など）は、配線・ビア・ベタを新しい名前に移す（消して引き直す必要はない）
     renamed = {}
@@ -286,15 +307,18 @@ def main():
             renamed[o] = cand[0]
     if renamed:
         for t in list(b.GetTracks()):
-            n = knetlist.unescape(t.GetNetname())
+            n = t.GetNetname()
             if n in renamed:
                 t.SetNet(netinfo(renamed[n]))
         for z in b.Zones():
-            n = knetlist.unescape(z.GetNetname())
+            n = z.GetNetname()
             if n in renamed:
                 z.SetNet(netinfo(renamed[n]))
         for o, n in sorted(renamed.items()):
-            say(f"  ネット名 {o} → {n}（つながりは同じ。配線は残した）")
+            if show(o) == show(n):
+                say(f"  ネット名の書き方 {o} → {n}（中の「/」を KiCad の書き方 {{slash}} に。つながりは同じ。配線は残した）")
+            else:
+                say(f"  ネット名 {show(o)} → {show(n)}（つながりは同じ。配線は残した）")
     rep["renamed_nets"] = [{"old": o, "new": n} for o, n in sorted(renamed.items())]
     redo = []
     for net in (set(before) | set(after)) - set(renamed) - set(renamed.values()):
@@ -304,13 +328,13 @@ def main():
             redo.append(net)
     removed = 0
     for t in list(b.GetTracks()):
-        if knetlist.unescape(t.GetNetname()) in redo:
-            old = before.get(knetlist.unescape(t.GetNetname()), set())
-            new = {x for x in after.get(knetlist.unescape(t.GetNetname()), set()) if x.split(".")[0] not in newrefs}
+        if t.GetNetname() in redo:
+            old = before.get(t.GetNetname(), set())
+            new = {x for x in after.get(t.GetNetname(), set()) if x.split(".")[0] not in newrefs}
             if old != new:   # 既存の端子どうしのつながりが変わった → 残すと短絡
                 b.Remove(t)
                 removed += 1
-    rep["redo_nets"] = [{"net": n, "nodes": sorted(after.get(n, set()))} for n in sorted(redo)]
+    rep["redo_nets"] = [{"net": show(n), "nodes": sorted(after.get(n, set()))} for n in sorted(redo)]
     rep["tracks_removed"] = removed
     rep["dry_run"] = a.dry_run
     if a.dry_run:
@@ -337,7 +361,7 @@ def main():
         return rc
     print(f"\n引き直しが要るネット({len(redo)}):")
     for net in sorted(redo):
-        print(f"  {net}: " + " ".join(sorted(after.get(net, set()))))
+        print(f"  {show(net)}: " + " ".join(sorted(after.get(net, set()))))
     if a.dry_run:
         print(f"(--dry-run: 基板は書いていない。消える配線 {removed} 本)")
         return 0

@@ -22,7 +22,8 @@ import ksim  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import klint  # noqa: E402
 
-NOISE = ("lib_footprint_mismatch", "silk_edge_clearance", "silk_overlap", "silk_over_copper", "lib_symbol_issues")
+NOISE = ("lib_footprint_mismatch", "silk_edge_clearance", "silk_overlap", "silk_over_copper", "lib_symbol_issues",
+         "net_name_spelling")   # ネット名の書き方だけの違い（kdrc.mark_spelling）
 
 
 def find_design(p):
@@ -84,7 +85,12 @@ def drc(pcb, t):
     if not out.exists():
         return None
     d = json.loads(out.read_text())
-    return {k: check_list(k, d.get(k, [])) for k in ("violations", "unconnected_items", "schematic_parity")}
+    import kdrc   # ネット名の書き方だけの違い（「/」と {slash}）は参考に
+    kdrc.mark_spelling(d)
+    r = {k: check_list(k, d.get(k, [])) for k in ("violations", "unconnected_items", "schematic_parity")}
+    if any(v["type"] == kdrc.SPELLING for v in d.get("schematic_parity", [])):
+        r["schematic_parity"][1].append(f"- {kdrc.SPELLING}: {kdrc.SPELLING_NOTE}")
+    return r
 
 
 # ---------------------------------------------------------------- 部品表・接続の差分

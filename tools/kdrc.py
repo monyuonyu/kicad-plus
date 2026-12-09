@@ -40,6 +40,33 @@ import sx  # noqa: E402
 # 参考扱い（要確認に数えない）: ライブラリとの差分・シルクの警告
 NOISE = ("lib_footprint_mismatch", "lib_footprint_issues", "silk_edge_clearance", "silk_overlap",
          "silk_over_copper", "lib_symbol_issues")
+# 回路図との照合で、ネット名の書き方だけが違うもの（基板「D1/TX」・回路図「D1{slash}TX」）。電気的には同じなので参考扱い。
+# 前の pcbsync が名前の中の「/」を {slash} に戻さずに書いていた基板で出る。pcb update-from-schematic --in-place で直る
+SPELLING = "net_name_spelling"
+NOISE = NOISE + (SPELLING,)
+_PADNET = (re.compile(r"^Pad net \((.*)\) doesn't match net given by schematic \((.*)\)$", re.S),
+           re.compile(r"^パッドのネット\((.*)\)は、回路図\((.*)\)で指定されたネットと一致しません$", re.S))
+SPELLING_NOTE = ("ネット名の書き方だけの違い（名前の中の「/」が基板では「/」、回路図では {slash}）。電気的には同じ。"
+                 "kicad-plus pcb update-from-schematic --in-place <基板> で基板の名前をそろえられる")
+
+
+def mark_spelling(d):
+    """schematic_parity のうち、ネット名の書き方だけが違う net_conflict の type を net_name_spelling に変える
+    （元の種類は original_type に）。変えた件数を返す。英語と日本語（配布版は翻訳入り）の文の両方を読む"""
+    import knetlist
+    n = 0
+    for v in d.get("schematic_parity", []):
+        if v.get("type") != "net_conflict":
+            continue
+        for r in _PADNET:
+            m = r.match((v.get("description") or "").strip())
+            if m and m.group(1) != m.group(2) and knetlist.unescape(m.group(1)) == knetlist.unescape(m.group(2)):
+                v["original_type"], v["type"], v["note"] = "net_conflict", SPELLING, SPELLING_NOTE
+                n += 1
+                break
+    return n
+
+
 # 部品の形そのものが決める種類（同じ部品の中だけなら、ライブラリ由来）
 FOOTPRINT_TYPES = ("hole_clearance", "hole_to_hole", "clearance", "solder_mask_bridge", "drill_out_of_range",
                    "annular_width", "connection_width", "starved_thermal")
@@ -298,6 +325,8 @@ def human(d, strict, note, lib):
     show("DRC 違反", d.get("violations", []))
     show("未配線", d.get("unconnected_items", []))
     show("回路図との不一致", d.get("schematic_parity", []))
+    if any(v["type"] == SPELLING for v in d.get("schematic_parity", [])):
+        print(f"  （{SPELLING}: {SPELLING_NOTE}）")
     if lib:
         c = collections.Counter((v["footprint"], v["type"]) for v in lib)
         print(f"部品のライブラリ由来: {len(lib)} 件（1 つの部品の中だけ。配置では直せないので、製造先のルールと照らす）")
@@ -316,7 +345,7 @@ def human(d, strict, note, lib):
                     print(f"       {ps}{s['description']}")
         if note:
             print(f"  （{note}）")
-    print("(先頭が ! の項目が要確認。ライブラリ差分・シルクの警告は参考)")
+    print("(先頭が ! の項目が要確認。ライブラリ差分・シルクの警告・ネット名の書き方だけの違いは参考)")
 
 
 def main():
@@ -333,6 +362,7 @@ def main():
         return 2
 
     d = run_drc(board, refill=a.refill or a.strict)
+    spelling = mark_spelling(d)
     strict, note = None, None
     if a.strict:
         tree = sx.parse(board.read_text(encoding="utf-8"))

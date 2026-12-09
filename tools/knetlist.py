@@ -32,7 +32,31 @@ def unescape(name):
     return name
 
 
-def from_sch(sch):
+def raw_net_names(sch, cli):
+    """ネット番号 → KiCad の中の書き方のネット名（「/」を {slash} にしたまま）。
+    kicadxml（10.0.6）は {slash} を「/」に戻して書くので、階層の区切りの「/」と名前の中の「/」の区別が消える。
+    基板にネットを作るときはこちらの名前を使う（KiCad の F8 と同じ。違うと DRC の照合が net_conflict を出す）"""
+    import re as _re
+    with tempfile.TemporaryDirectory() as t:
+        out = Path(t) / "n.net"
+        subprocess.run([cli, "sch", "export", "netlist", "--format", "kicadsexpr", "-o", str(out), sch],
+                       capture_output=True, text=True)
+        if not out.exists():
+            return {}
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import sx
+        tree = sx.parse(out.read_text(encoding="utf-8"))
+    names = {}
+    for nets in sx.find(tree, "nets"):
+        for n in sx.find(nets, "net"):
+            code, name = sx.one(n, "code"), sx.one(n, "name")
+            if code and name:
+                names[int(code[1])] = str(name[1])
+    return names
+
+
+def from_sch(sch, raw=False):
+    """回路図のネットリスト。raw=True なら端子に net_raw（KiCad の中の書き方のネット名）も付ける"""
     with tempfile.TemporaryDirectory() as t:
         out = Path(t) / "n.xml"
         cli = "kicad-cli-plus" if any((Path(p) / "kicad-cli-plus").exists() for p in os.environ.get("PATH", "").split(os.pathsep)) else "kicad-cli"
@@ -41,6 +65,7 @@ def from_sch(sch):
         if not out.exists():
             sys.exit(f"ネットリストを書き出せなかった: {(r.stdout + r.stderr).strip()[-500:]}")
         root = ET.parse(out).getroot()
+    rawnames = raw_net_names(sch, cli) if raw else {}
     libpins = {}
     for lp in root.iter("libpart"):
         libpins[(lp.get("lib"), lp.get("part"))] = [
@@ -60,7 +85,10 @@ def from_sch(sch):
                       "pins": [dict(p, net=None) for p in libpins.get((ls.get("lib"), ls.get("part")) if ls is not None else None, [])]}
     nets = []
     for n in root.find("nets").iter("net"):
+        rawname = rawnames.get(int(n.get("code")), n.get("name") or "")
         n.set("name", unescape(n.get("name") or ""))   # 8.0.9 の kicadxml は {slash} のまま、10.0.6 は戻してある
+        if unescape(rawname) != n.get("name"):   # 番号がずれていたら使わない（見た目の名前から作る）
+            rawname = n.get("name")
         nodes = [{"ref": d.get("ref"), "pin": d.get("pin"), "name": d.get("pinfunction") or "", "type": d.get("pintype") or ""}
                  for d in n.iter("node")]
         nets.append({"name": n.get("name"), "code": int(n.get("code")), "nodes": nodes})
@@ -73,6 +101,8 @@ def from_sch(sch):
                 pin = {"number": d["pin"], "name": d["name"], "type": d["type"], "net": None}
                 c["pins"].append(pin)
             pin["net"] = n.get("name")
+            if raw:
+                pin["net_raw"] = rawname
     return {"source": "schematic", "file": sch, "components": list(comps.values()), "nets": nets}
 
 
@@ -88,7 +118,7 @@ def _fp_props(f):
     return props
 
 
-def from_pcb(pcb, board=None):
+def from_pcb(pcb, board=None, raw=False):
     import pcbnew
     b = board or pcbnew.LoadBoard(pcb)
     comps, nets = [], {}
@@ -99,6 +129,8 @@ def from_pcb(pcb, board=None):
             num = p.GetNumber()
             net = unescape(p.GetNetname()) or None
             pin = {"number": num, "name": p.GetPinFunction(), "type": p.GetPinType(), "net": net}
+            if raw:
+                pin["net_raw"] = p.GetNetname() or None
             pins.append(pin)
             if net and num:
                 nets.setdefault(net, []).append({"ref": f.GetReference(), "pin": num, "name": pin["name"], "type": pin["type"]})

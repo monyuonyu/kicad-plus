@@ -33,8 +33,10 @@ kicad-plus: 改良した KiCad の道具をまとめた入口(保存形式は元
   kicad-plus finish outline|zone|stitch|islands|widen|fill <入力> [出力] ...
                                                 仕上げ(外形・ベタ・スティッチングビア・島の除去・電流から配線を太く)
   kicad-plus erc <回路図.kicad_sch> [--json]  ERC を回して要点を表示。要確認があれば終了コード 1
-  kicad-plus lint <回路図.kicad_sch>          設計の定石からの外れを点検(外部の線の保護・ベース抵抗・
-                                                TVS/電解の向き・電源の入出力コンデンサ・つなぎ忘れ)
+  kicad-plus lint <回路図.kicad_sch> [--pcb 基板] [--no-3d]
+                                                設計の定石からの外れを点検(外部の線の保護・ベース抵抗・
+                                                TVS/電解の向き・電源の入出力コンデンサ・つなぎ忘れ)。
+                                                同じ名前の基板があれば、部品ごとの 3D モデルの有無も
   kicad-plus render <基板> [視点,視点,...] [出力.png] [--placeholder-boxes] [--height 5]
                                                 3D 画像(既定 iso → <基板名>_iso.png)。視点は top/bottom/left/right/
                                                 front/back/iso/iso-hq、カンマで並べると 1 回で全部(視点ごとの時間も)
@@ -53,7 +55,12 @@ kicad-plus: 改良した KiCad の道具をまとめた入口(保存形式は元
                                                 確かめた間隔を案件の記録(kbom_確認済み.toml)に。次の check から使う
   kicad-plus bom update <回路図> <部品表.xlsx> [-o 出力.xlsx] [--dry-run]
                                                 部品表の値の列を回路図に合わせる(変わるセルだけ。書式はそのまま)
-  kicad-plus models <基板> [--json]           3D モデルの無い(ファイルが無い・指定が無い)部品の一覧。あれば終了コード 1
+  kicad-plus models <基板> [--all] [--json] [--map 3dmodels.toml]
+                                                3D モデルの無い(ファイルが無い・指定が無い)部品の一覧。あれば終了コード 1
+                                                --all で部品ごとに あり/割り当て/見つからない/なし。基板の隣の
+                                                3dmodels.toml でメーカーの STEP を部品番号・品番・値・フットプリントに
+                                                割り当てられる(書き方は docs/guide.md)。render・step はそれを先に使う
+  kicad-plus models <基板> --assign [-o 出力]  割り当て表のモデルを基板に書き込む(-o を省くと上書き。控えあり)
   kicad-plus stats <基板> [--json]             基板の統計(部品・パッド・穴径・面積など。配線・外形が無いときはそう言う)
   kicad-plus ingest <回路図> <基板> --out <出力.kicad_pcb> [--intent intent.json] [--json]
                                                別の道具（Zener など）の回路図と基板をそろえる(PWR_FLAG・未接続の印・ネット名・
@@ -197,7 +204,16 @@ case "$cmd" in
   render|step) exec python3 "$KICAD_LOCAL_HOME/tools/krender.py" "$cmd" "$@" ;;
   netlist) exec kicad-python "$KICAD_LOCAL_HOME/tools/knetlist.py" "$@" ;;
   bom) exec kicad-python "$KICAD_LOCAL_HOME/tools/kbom.py" "$@" ;;
-  models) KJP_3D_ALL=1 exec kicad-python "$KICAD_LOCAL_HOME/tools/k3d.py" check "$@" ;;
+  models)
+    # --assign: 割り当て表（3dmodels.toml）のモデルを基板に書き込む（-o を省くと上書き。前の版は .kicad-plus/backup/）
+    args=(); assign=""; out=""
+    while [ $# -gt 0 ]; do
+      case "$1" in --assign) assign=1 ;; -o|--output) out=$2; shift ;; *) args+=("$1") ;; esac; shift
+    done
+    if [ -n "$assign" ]; then
+      exec kicad-python "$KICAD_LOCAL_HOME/tools/k3d.py" assign "${args[0]}" ${out:+"$out"} "${args[@]:1}"
+    fi
+    KJP_3D_ALL=1 exec kicad-python "$KICAD_LOCAL_HOME/tools/k3d.py" check "${args[@]}" ;;
   ingest) exec kicad-python "$KICAD_LOCAL_HOME/tools/kingest.py" "$@" ;;
   stats) exec python3 "$KICAD_LOCAL_HOME/tools/kstats.py" "$@" ;;
   doctor) exec python3 "$KICAD_LOCAL_HOME/tools/kdoctor.py" "$@" ;;

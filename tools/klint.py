@@ -11,8 +11,10 @@ ERC(電気的な規則)では拾えない、設計の定石からの外れを拾
   向き      : TVS・ツェナーのアノードが GND に無い / 電解コンデンサの - 側が GND に無く + 側が GND
   電源      : 電源モジュール・レギュレータの入力と出力にコンデンサが無い
   つながり  : 端子が 1 つしか無いネット(つなぎ忘れ)
+  3D モデル : 同じ名前の基板(または --pcb)があれば、部品ごとに あり / 割り当て(3dmodels.toml) /
+              見つからない(指定のファイルが無い) / なし(指定が無い)。--no-3d で省く
 """
-import argparse, re, sys
+import argparse, re, shutil, subprocess, sys
 try:
     import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
 except ImportError:
@@ -247,6 +249,8 @@ def main():
     ap = argparse.ArgumentParser(description="回路図のつながりから、よくある抜けを点検する")
     ap.add_argument("sch")
     ap.add_argument("--md")
+    ap.add_argument("--pcb", help="3D モデルを点検する基板(既定は回路図と同じ名前の .kicad_pcb)")
+    ap.add_argument("--no-3d", action="store_true", help="3D モデルの点検を省く")
     a = ap.parse_args()
     items, _ = lint(a.sch)
     lines = [f"- [{cat}] **{where}**: {msg}" for cat, where, msg in items]
@@ -254,9 +258,32 @@ def main():
     if GUESSED:
         print("（標準のライブラリに無い記号なので、種類を推した: " + "、".join(f"{r} {o} → {g.split(':')[1]}" for r, o, g in GUESSED) + "）")
     print("\n".join(lines) or "なし")
+    md3d = ""
+    if not a.no_3d:
+        pcb = Path(a.pcb) if a.pcb else Path(a.sch).with_suffix(".kicad_pcb")
+        if pcb.is_file():
+            md3d = models_3d(pcb)
+        elif a.pcb:
+            print(f"\n3D モデル: 基板がない: {pcb}")
     if a.md:
-        Path(a.md).write_text("# 回路図の点検\n\n" + ("\n".join(lines) or "なし") + "\n", encoding="utf-8")
+        Path(a.md).write_text("# 回路図の点検\n\n" + ("\n".join(lines) or "なし") + "\n"
+                              + (f"\n## 3D モデル\n\n```\n{md3d}\n```\n" if md3d else ""), encoding="utf-8")
     return 0
+
+
+def models_3d(pcb):
+    """部品ごとの 3D モデルの有無(k3d.py check --all を基板で。pcbnew が要るので kicad-python で)"""
+    py = shutil.which("kicad-python")
+    if not py:
+        print("\n3D モデル: kicad-python が無いので点検していない(kicad-plus lint から呼ぶ)")
+        return ""
+    r = subprocess.run([py, str(Path(__file__).resolve().parent / "k3d.py"), "check", str(pcb), "--all"],
+                       capture_output=True, text=True)
+    text = r.stdout.strip()
+    if r.returncode == 2 or not text:
+        text = "点検できなかった: " + (r.stderr.strip().splitlines() or ["?"])[-1]
+    print(f"\n基板 {pcb.name} の " + text)
+    return text
 
 
 if __name__ == "__main__":

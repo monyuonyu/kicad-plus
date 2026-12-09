@@ -8,6 +8,7 @@ krender: kicad-plus render / step の中身(2026-10-20)
   kicad-plus step <基板> [出力.step] [--placeholder-boxes] [--height 5] [kicad-cli pcb export step の引数 ...]
 
 どちらも先に 3D モデルの無いフットプリントを一覧にする(STEP・画像では胴体が抜けるため)。
+基板の隣に割り当て表(3dmodels.toml。--models-map で別の物)があれば、そのメーカーの STEP を先に使う。
 --placeholder-boxes で、無いモデルを F.Fab / F.CrtYd の外形の箱に置き換えた基板の写しから作る(元の基板は変えない)。
 """
 import argparse, os, shutil, subprocess, sys, tempfile, time
@@ -24,18 +25,24 @@ VIEWS = {"top": ["--side", "top"], "bottom": ["--side", "bottom"], "left": ["--s
          "iso-hq": ["--rotate", "-45,0,45", "--perspective", "--quality", "high", "--floor"]}
 
 
-def prepare(pcb, boxes, height, tmp):
-    """3D モデルを点検し、--placeholder-boxes なら箱を入れた写しを作って、その道筋を返す"""
-    subprocess.run(["kicad-python", str(HERE / "k3d.py"), "check", pcb], stdout=subprocess.DEVNULL)
-    if not boxes:
+def prepare(pcb, boxes, height, tmp, models_map=None):
+    """3D モデルを点検し、割り当て表（3dmodels.toml）があればそのモデルを、--placeholder-boxes なら残りに箱を
+    入れた写しを作って、その道筋を返す（元の基板は変えない）"""
+    mp = ["--map", models_map] if models_map else []
+    r = subprocess.run(["kicad-python", str(HERE / "k3d.py"), "check", pcb, *mp], stdout=subprocess.DEVNULL)
+    if r.returncode == 2:
+        sys.exit(2)
+    has_map = bool(models_map) or (Path(pcb).resolve().parent / "3dmodels.toml").is_file()
+    if not boxes and not has_map:
         return pcb
     out = Path(tmp) / Path(pcb).name
     pro = Path(pcb).with_suffix(".kicad_pro")
     if pro.exists():
         shutil.copy(pro, out.with_suffix(".kicad_pro"))
-    r = subprocess.run(["kicad-python", str(HERE / "k3d.py"), "boxes", pcb, str(out), "--height", str(height)])
+    r = subprocess.run(["kicad-python", str(HERE / "k3d.py"), "prepare", pcb, str(out), "--height", str(height), *mp]
+                       + (["--boxes"] if boxes else []))
     if r.returncode != 0 or not out.exists():
-        sys.exit("箱を入れた写しを作れなかった")
+        sys.exit("3D モデルを入れた写しを作れなかった")
     return str(out)
 
 
@@ -45,6 +52,7 @@ def main():
     ap.add_argument("pcb")
     ap.add_argument("--placeholder-boxes", action="store_true", help="無い 3D モデルを外形の箱で代用")
     ap.add_argument("--height", type=float, default=5.0, help="箱の高さ mm(部品の欄 Height が無いとき。既定 5)")
+    ap.add_argument("--models-map", help="3D モデルの割り当て表(既定は基板の隣の 3dmodels.toml)")
     if cmd == "render":
         ap.add_argument("views", nargs="?", default="iso")
         ap.add_argument("out", nargs="?")
@@ -60,7 +68,7 @@ def main():
         sys.exit(f"基板がない: {a.pcb}")
     stem = a.pcb[:-len(".kicad_pcb")] if a.pcb.endswith(".kicad_pcb") else a.pcb
     with tempfile.TemporaryDirectory() as tmp:
-        src = prepare(a.pcb, a.placeholder_boxes, a.height, tmp)
+        src = prepare(a.pcb, a.placeholder_boxes, a.height, tmp, a.models_map)
         if cmd == "step":
             out = a.out or stem + ".step"
             r = subprocess.run(["kicad-cli-plus", "pcb", "export", "step", *rest, "-o", os.path.abspath(out), src],

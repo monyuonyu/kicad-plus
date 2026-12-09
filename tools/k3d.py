@@ -8,10 +8,25 @@ k3d: 基板の 3D モデルの点検と、無いモデルの代わりの箱(kica
       無いモデルの代わりに、F.Fab(無ければ F.CrtYd、それも無ければパッド)の外形の箱を STEP で作り、
       その箱をモデルにした基板の写しを書く(元の基板は変えない)。箱の高さは部品の欄 Height(mm)、無ければ --height
 
+  kicad-python k3d.py prepare <基板> <出力.kicad_pcb> [--boxes] [--map 3dmodels.toml] [--height 5]
+      割り当て表（3dmodels.toml）のモデルを入れ、--boxes なら残りを箱にした写しを書く（render / step が使う）
+  kicad-python k3d.py assign <基板> [出力.kicad_pcb] [--map 3dmodels.toml]
+      割り当て表のモデルを基板に書き込む（出力を省くと上書き。前の版は .kicad-plus/backup/ に）
+
+割り当て表（3dmodels.toml。基板の隣に置けば自動で読む。現場のレポート 2026-12-09 の KiCad 2）:
+  dirs = ["3d"]                 # 品番（欄 MPN・型番など、無ければ値）と同じ名前の .step/.stp を探すフォルダ
+  [ref]       U1 = "3d/ABX00083.step"
+  [mpn]       "ABX00083" = "3d/ABX00083.step"
+  [value]     "Arduino Nano ESP32" = { file = "3d/ABX00083.step", offset = [0, 0, 0], rotate = [0, 0, 90], scale = [1, 1, 1] }
+  [footprint] "Module:Arduino_Nano*" = "3d/ABX00083.step"     # * ? が使える
+  道筋はこのファイルからの相対か絶対（~ も可）。優先は ref → mpn → value → footprint → dirs。
+  ref・mpn・value・footprint の割り当ては、今のモデルがあっても置き換える（はっきり指定したので）。
+  dirs の探索は、モデルが無い・見つからない部品だけに使う。
+
 モデルの場所は ${KICADn_3DMODEL_DIR}・${KISYS3DMOD}(未設定なら /usr/share/kicad/3dmodels)・${KIPRJMOD}・
 基板からの相対で探す。.wrl の指定は同じ名前の .step/.stp があれば見つかった扱い(STEP の書き出しと同じ)。
 """
-import argparse, json, math, os, re, sys
+import argparse, fnmatch, json, math, os, re, sys, tomllib
 try:
     import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
 except ImportError:
@@ -20,6 +35,9 @@ from pathlib import Path
 import pcbnew
 
 SYS3D = "/usr/share/kicad/3dmodels"
+MAP_NAME = "3dmodels.toml"
+PN_FIELDS = ("MPN", "型番", "品番", "Manufacturer_Part_Number", "Manufacturer Part Number", "PartNumber", "Part Number", "P/N")
+STEP_EXT = (".step", ".stp")
 
 
 EMBEDDED = set()   # 基板のファイルに埋め込まれたファイルの名前（KiCad 9 以降の kicad-embed://。Zener はモデルを埋め込む）
@@ -62,6 +80,128 @@ def resolve(name, board_dir):
     return None
 
 
+class MapError(Exception):
+    pass
+
+
+def load_map(pcb, path=None):
+    """割り当て表を読む。無ければ None。path を省くと基板の隣の 3dmodels.toml"""
+    p = Path(path) if path else Path(pcb).resolve().parent / MAP_NAME
+    if not p.is_file():
+        if path:
+            raise MapError(f"割り当て表が無い: {p}")
+        return None
+    try:
+        d = tomllib.loads(p.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as e:
+        raise MapError(f"{p}: 読めない（{e}）")
+    base = p.resolve().parent
+    m = {"file": str(p), "base": base, "dirs": [], "ref": {}, "mpn": {}, "value": {}, "footprint": {}}
+    for k in ("ref", "mpn", "value", "footprint"):
+        for key, v in (d.get(k) or {}).items():
+            if not isinstance(v, (str, dict)):
+                raise MapError(f"{p}: [{k}] {key} は \"ファイル\" か {{ file = \"ファイル\", ... }} で書く")
+            e = {"file": v} if isinstance(v, str) else dict(v)
+            if not isinstance(e.get("file"), str) or not e["file"]:
+                raise MapError(f"{p}: [{k}] {key} に file が無い")
+            for t in ("offset", "rotate", "scale"):
+                if t in e and (not isinstance(e[t], list) or len(e[t]) != 3):
+                    raise MapError(f"{p}: [{k}] {key} の {t} は [x, y, z] の 3 つの数")
+            e["path"] = _abs(e["file"], base)
+            m[k][key if k != "mpn" else key.lower()] = e
+    for x in d.get("dirs") or []:
+        m["dirs"].append(_abs(x, base))
+    return m
+
+
+def _abs(f, base):
+    q = Path(os.path.expandvars(f)).expanduser()
+    return q if q.is_absolute() else base / q
+
+
+def part_numbers(info):
+    out = [v for k in PN_FIELDS for v in [info["fields"].get(k)] if v and v.strip() and v.strip() != "~"]
+    if info["value"] and info["value"] != "~":
+        out.append(info["value"])
+    return [x.strip() for x in out]
+
+
+def _norm(s):
+    return re.sub(r"[^0-9a-z]", "", s.lower())
+
+
+def search_dirs(pns, dirs):
+    """品番と同じ名前（大文字小文字・記号の違いは見ない。品番の後ろに _3D などが付いてもよい）の STEP"""
+    files = []
+    for d in dirs:
+        if d.is_dir():
+            files += [f for f in d.rglob("*") if f.suffix.lower() in STEP_EXT and f.is_file()]
+    for pn in pns:
+        n = _norm(pn)
+        if len(n) < 3:
+            continue
+        exact = [f for f in files if _norm(f.stem) == n]
+        if exact:
+            return exact[0], pn
+        pref = [f for f in files if f.stem.lower().startswith(pn.lower()) and not f.stem[len(pn):len(pn) + 1].isalnum()]
+        if pref:
+            return sorted(pref)[0], pn
+    return None, None
+
+
+def lookup(info, m):
+    """割り当て表から、この部品のモデル → {"by", "key", "path", "found", 変換} か None"""
+    if not m:
+        return None
+    hit = None
+    if info["ref"] in m["ref"]:
+        hit = ("ref", info["ref"], m["ref"][info["ref"]])
+    if not hit:
+        for pn in part_numbers(info):
+            if pn.lower() in m["mpn"]:
+                hit = ("mpn", pn, m["mpn"][pn.lower()])
+                break
+    if not hit and info["value"] in m["value"]:
+        hit = ("value", info["value"], m["value"][info["value"]])
+    if not hit:
+        for pat, e in m["footprint"].items():
+            if fnmatch.fnmatchcase(info["footprint"], pat) or fnmatch.fnmatchcase(info["footprint"].split(":")[-1], pat):
+                hit = ("footprint", pat, e)
+                break
+    if hit:
+        by, key, e = hit
+        return {"by": by, "key": key, "path": str(e["path"]), "found": e["path"].is_file(),
+                "offset": e.get("offset"), "rotate": e.get("rotate"), "scale": e.get("scale")}
+    if info["status"] in ("missing", "none") and m["dirs"]:
+        f, pn = search_dirs(part_numbers(info), m["dirs"])
+        if f:
+            return {"by": "dirs", "key": pn, "path": str(f), "found": True}
+    return None
+
+
+def apply_map(b, rows, m, name=str):
+    """割り当て表のモデルを基板の部品に入れる（見つからないファイルは入れない）。入れた行を返す。
+    name: 基板に書くモデルの名前（既定は絶対の道筋）"""
+    fps = {f.GetReference(): f for f in b.GetFootprints()}
+    done = []
+    for r in rows:
+        mp = r.get("mapped")
+        if not mp or not mp["found"]:
+            continue
+        f = fps[r["ref"]]
+        f.Models().clear()
+        x = pcbnew.FP_3DMODEL()
+        x.m_Filename = name(mp["path"])
+        for attr, key in (("m_Offset", "offset"), ("m_Rotation", "rotate"), ("m_Scale", "scale")):
+            if mp.get(key):
+                setattr(x, attr, pcbnew.VECTOR3D(*[float(v) for v in mp[key]]))
+        f.Models().push_back(x)
+        r["status"] = "ok"
+        r["models"] = [{"file": mp["path"], "found": mp["path"], "shown": True}]
+        done.append(r)
+    return done
+
+
 def field(f, name):
     for fl in f.GetFields():
         if fl.GetName().lower() == name.lower():
@@ -69,7 +209,7 @@ def field(f, name):
     return None
 
 
-def scan(b, board_dir):
+def scan(b, board_dir, m=None):
     """フットプリントごとに: models(指定と見つかった場所)、状態 ok / missing / none"""
     res = []
     for f in b.GetFootprints():
@@ -77,6 +217,7 @@ def scan(b, board_dir):
         ms = [m for m in f.Models()]
         shown = [m for m in ms if m.m_Show]
         info = {"ref": ref, "footprint": f.GetFPIDAsString(), "value": f.GetValue(),
+                "fields": {fl.GetName(): fl.GetText() for fl in f.GetFields()},
                 "side": "bottom" if f.IsFlipped() else "top", "pads": len(list(f.Pads())),
                 "models": [{"file": m.m_Filename, "found": resolve(m.m_Filename, board_dir), "shown": bool(m.m_Show)} for m in ms]}
         board_only = bool(f.GetAttributes() & getattr(pcbnew, "FP_BOARD_ONLY", 0))
@@ -90,6 +231,8 @@ def scan(b, board_dir):
             info["status"] = "none"         # 指定が無い
         else:
             info["status"] = "skip"         # パッドの無い物・基板のみ(ロゴ・取り付け穴など)
+        if info["status"] != "skip":
+            info["mapped"] = lookup(info, m)
         res.append(info)
     return res
 
@@ -273,22 +416,140 @@ def show(rows, as_json):
     return bad
 
 
+def print_all(d):
+    """部品ごとの一覧（状態ごとにまとめ、あり は部品番号だけ）"""
+    comps = [r for r in d["components"] if r["label"] != "対象外"]
+    order = ("見つからない", "なし", "割り当て", "非表示", "あり")
+    counts = {k: sum(1 for r in comps if r["label"] == k) for k in order}
+    print("3D モデル: " + "、".join(f"{k} {n}" for k, n in counts.items() if n) + (f"（割り当て表 {d['map']}）" if d["map"] else ""))
+    for k in order:
+        rs = [r for r in comps if r["label"] == k]
+        if not rs:
+            continue
+        if k == "あり":
+            print(f"  あり({len(rs)}): " + " ".join(r["ref"] for r in rs))
+            continue
+        for r in rs:
+            print(f"  {k:6s} {r['ref']:8s} {r['footprint']}  {r['value']}  {r['detail']}")
+    if counts["見つからない"] or counts["なし"]:
+        print(f"  （メーカーの STEP は、基板の隣の {MAP_NAME} で部品番号・品番・値・フットプリントに割り当てられる。"
+              "書き方は kicad-plus models --help）")
+
+
+def model_path_for(path, board_dir):
+    """基板に書くモデルの道筋: 基板のフォルダの中なら ${KIPRJMOD}/相対、外なら絶対"""
+    p = Path(path).resolve()
+    try:
+        return "${KIPRJMOD}/" + p.relative_to(Path(board_dir).resolve()).as_posix()
+    except ValueError:
+        return str(p)
+
+
+def assign(a, b, rows, m):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import kwork
+    if not m:
+        print(f"割り当て表が無い（{Path(a.pcb).resolve().parent / MAP_NAME}。--map で指定できる）", file=sys.stderr)
+        return 2
+    bdir = Path(a.pcb).resolve().parent
+    done = apply_map(b, rows, m, lambda p: model_path_for(p, bdir))
+    missing = [r for r in rows if r.get("mapped") and not r["mapped"]["found"]]
+    inplace = kwork.in_place(a.pcb, a.out)
+    out = a.pcb if inplace else a.out
+    saved = kwork.backup(a.pcb, "models") if inplace and done else None
+    if done:
+        pcbnew.SaveBoard(out, b)
+    if a.json:
+        print(json.dumps({"assigned": [{"ref": r["ref"], **r["mapped"]} for r in done],
+                          "not_found": [{"ref": r["ref"], **r["mapped"]} for r in missing],
+                          "output": out if done else None, "backup": str(saved) if saved else None}, ensure_ascii=False, indent=1))
+    else:
+        for r in done:
+            print(f"  割り当て {r['ref']:8s} {model_path_for(r['mapped']['path'], bdir)}（{r['mapped']['by']}: {r['mapped']['key']}）")
+        for r in missing:
+            print(f"  ! {r['ref']:8s} 割り当て表のファイルが無い: {r['mapped']['path']}")
+        print(f"→ {out}（{len(done)} 個に割り当てた）" + kwork.note(out, saved) if done else "割り当てる部品が無かった（基板は書いていない）")
+    return 1 if missing else 0
+
+
+def status_label(r):
+    """一覧の 1 行の状態（あり / 割り当て / ファイルが見つからない / 指定なし）"""
+    mp = r.get("mapped")
+    if mp and mp["found"]:
+        return "割り当て", f"{mp['path']}（{MAP_NAME} の {mp['by']}: {mp['key']}）"
+    if mp:
+        return "見つからない", f"割り当て表のファイルが無い: {mp['path']}（{mp['by']}: {mp['key']}）"
+    if r["status"] == "ok":
+        return "あり", next((m["file"] for m in r["models"] if m["shown"] and m["found"]), "")
+    if r["status"] == "missing":
+        return "見つからない", "ファイルが無い: " + ", ".join(m["file"] for m in r["models"] if m["shown"])
+    if r["status"] == "none":
+        return "なし", "モデルの指定が無い"
+    if r["status"] == "hidden":
+        return "非表示", "指定はあるが表示しない"
+    return "対象外", "パッドの無い物・基板のみ"
+
+
+def rows_json(rows, m):
+    out = []
+    for r in rows:
+        lab, detail = status_label(r)
+        out.append({"ref": r["ref"], "footprint": r["footprint"], "value": r["value"], "side": r["side"],
+                    "status": r["status"], "label": lab, "detail": detail, "mapped": r.get("mapped"),
+                    "models": r["models"]})
+    return {"map": m["file"] if m else None, "components": out}
+
+
 def main():
-    ap = argparse.ArgumentParser(description="3D モデルの点検と代わりの箱")
+    ap = argparse.ArgumentParser(description="3D モデルの点検・割り当て表・代わりの箱")
     sp = ap.add_subparsers(dest="cmd", required=True)
-    c = sp.add_parser("check"); c.add_argument("pcb"); c.add_argument("--json", action="store_true")
+    c = sp.add_parser("check", prog="kicad-plus models", formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    c.add_argument("pcb"); c.add_argument("--json", action="store_true")
+    c.add_argument("--all", action="store_true", help="部品ごとの一覧(あり・割り当て・見つからない・なし)")
+    c.add_argument("--map", help=f"割り当て表(既定は基板の隣の {MAP_NAME})")
     x = sp.add_parser("boxes"); x.add_argument("pcb"); x.add_argument("out")
-    x.add_argument("--height", type=float, default=5.0, help="欄が無い部品の箱の高さ mm(既定 5)")
-    x.add_argument("--field", default="Height", help="高さを読む部品の欄の名前(既定 Height。値は mm、単位の mm は付けてもよい)")
-    x.add_argument("--json", action="store_true")
+    pr = sp.add_parser("prepare"); pr.add_argument("pcb"); pr.add_argument("out")
+    pr.add_argument("--boxes", action="store_true", help="割り当て後も無いモデルを箱に")
+    asg = sp.add_parser("assign"); asg.add_argument("pcb"); asg.add_argument("out", nargs="?")
+    asg.add_argument("--map"); asg.add_argument("--json", action="store_true")
+    for q in (x, pr):
+        q.add_argument("--height", type=float, default=5.0, help="欄が無い部品の箱の高さ mm(既定 5)")
+        q.add_argument("--field", default="Height", help="高さを読む部品の欄の名前(既定 Height。値は mm、単位の mm は付けてもよい)")
+        q.add_argument("--map", help=f"割り当て表(既定は基板の隣の {MAP_NAME})")
+        q.add_argument("--json", action="store_true")
     a = ap.parse_args()
+    try:
+        m = load_map(a.pcb, a.map)
+    except MapError as e:
+        print(e, file=sys.stderr)
+        return 2
     b = pcbnew.LoadBoard(a.pcb)
     bdir = Path(a.pcb).resolve().parent
     load_embedded(a.pcb)
-    rows = scan(b, bdir)
+    rows = scan(b, bdir, m)
     if a.cmd == "check":
+        if a.all:
+            d = rows_json(rows, m)
+            bad = [r for r in d["components"] if r["label"] in ("見つからない", "なし")]
+            if a.json:
+                print(json.dumps(d, ensure_ascii=False, indent=1))
+            else:
+                print_all(d)
+            return 1 if bad else 0
+        # 割り当て表で見つかる物は、無い物に数えない
+        apply_map(b, rows, m)
         return 1 if show(rows, a.json) else 0
+    if a.cmd == "assign":
+        return assign(a, b, rows, m)
+    boxes = a.cmd == "boxes" or a.boxes
     out = Path(a.out).resolve()
+    mapped = apply_map(b, rows, m)
+    for r in mapped:
+        print(f"  割り当て {r['ref']:8s} {r['mapped']['path']}（{r['mapped']['by']}: {r['mapped']['key']}）", file=sys.stderr)
+    for r in rows:
+        mp = r.get("mapped")
+        if mp and not mp["found"]:
+            print(f"  注意 {r['ref']:8s} 割り当て表のファイルが無い: {mp['path']}", file=sys.stderr)
     mdir = out.parent / (out.stem + ".boxes")
     mdir.mkdir(parents=True, exist_ok=True)
     fps = {f.GetReference(): f for f in b.GetFootprints()}
@@ -304,7 +565,7 @@ def main():
                 f.Models().push_back(m)
     made = []
     for r in rows:
-        if r["status"] not in ("missing", "none"):
+        if not boxes or r["status"] not in ("missing", "none"):
             continue
         f = fps[r["ref"]]
         box, src = outline(f)
@@ -326,7 +587,8 @@ def main():
         made.append({"ref": r["ref"], "from": src, "height": h, "size": [round(x1 - x0, 3), round(y1 - y0, 3)], "file": str(p)})
     pcbnew.SaveBoard(str(out), b)
     if a.json:
-        print(json.dumps({"boxes": made, "out": str(out)}, ensure_ascii=False, indent=1))
+        print(json.dumps({"boxes": made, "mapped": [{"ref": r["ref"], **r["mapped"]} for r in mapped], "out": str(out)},
+                         ensure_ascii=False, indent=1))
     else:
         for m in made:
             print(f"  箱 {m['ref']:8s} {m['size'][0]}×{m['size'][1]}×{m['height']} mm({m['from']} の外形)", file=sys.stderr)

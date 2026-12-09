@@ -68,7 +68,7 @@ def resolve_pattern(names, pat):
 
 
 def raw_net_names(sch, cli):
-    """ネット番号 → KiCad の中の書き方のネット名（「/」を {slash} にしたまま）。
+    """端子の組 → KiCad の中の書き方のネット名（「/」を {slash} にしたまま）。
     kicadxml（10.0.6）は {slash} を「/」に戻して書くので、階層の区切りの「/」と名前の中の「/」の区別が消える。
     基板にネットを作るときはこちらの名前を使う（KiCad の F8 と同じ。違うと DRC の照合が net_conflict を出す）"""
     import re as _re
@@ -81,12 +81,14 @@ def raw_net_names(sch, cli):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import sx
         tree = sx.parse(out.read_text(encoding="utf-8"))
-    names = {}
+    names = {}   # 端子の組 → 名前（番号は kicadxml と kicadsexpr で違うことがあるので、端子の組で引き当てる）
     for nets in sx.find(tree, "nets"):
         for n in sx.find(nets, "net"):
-            code, name = sx.one(n, "code"), sx.one(n, "name")
-            if code and name:
-                names[int(code[1])] = str(name[1])
+            name = sx.one(n, "name")
+            nodes = frozenset((str(sx.one(d, "ref")[1]), str(sx.one(d, "pin")[1])) for d in sx.find(n, "node")
+                              if sx.one(d, "ref") and sx.one(d, "pin"))
+            if name and nodes:
+                names[nodes] = str(name[1])
     return names
 
 
@@ -120,9 +122,9 @@ def from_sch(sch, raw=False):
                       "pins": [dict(p, net=None) for p in libpins.get((ls.get("lib"), ls.get("part")) if ls is not None else None, [])]}
     nets = []
     for n in root.find("nets").iter("net"):
-        rawname = rawnames.get(int(n.get("code")), n.get("name") or "")
+        rawname = rawnames.get(frozenset((d.get("ref"), d.get("pin")) for d in n.iter("node")), n.get("name") or "")
         n.set("name", unescape(n.get("name") or ""))   # 8.0.9 の kicadxml は {slash} のまま、10.0.6 は戻してある
-        if unescape(rawname) != n.get("name"):   # 番号がずれていたら使わない（見た目の名前から作る）
+        if unescape(rawname) != n.get("name"):   # 引き当てが外れたら使わない（見た目の名前のまま）
             rawname = n.get("name")
         nodes = [{"ref": d.get("ref"), "pin": d.get("pin"), "name": d.get("pinfunction") or "", "type": d.get("pintype") or ""}
                  for d in n.iter("node")]

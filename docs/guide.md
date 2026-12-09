@@ -162,7 +162,7 @@ Datasheet は使わない）、単価（単価・Price…。「¥120」「120円
 - 回路図は `kicad-plus sch 入力 出力 手順`（値・欄・記号の差し替え・削除・直列挿入・部品追加・ラベル・注記・表題欄）。
   保存後に「接続の差」「部品表の差」「ERC」が出るので、意図どおりかその場で分かる。`--instructions` で画面用の手順書。
   1 つだけなら手順ファイルなしで: `kicad-plus sch noconnect 回路図 A1.1,A1.D1/TX`（端子は番号か名前、印は端子の接続点。
-  印がもうある端子はそのまま、線・ラベルのある端子は付けない。変わらなければファイルを書かない）、
+  印がもうある端子はそのまま、線やラベルでほかの端子とつながる端子は付けない。変わらなければファイルを書かない）、
   `kicad-plus sch set 回路図 H1-H4 --exclude-from-bom`（属性: `--exclude-from-bom`・`--exclude-from-board`・`--dnp`・
   `--exclude-from-sim`・`--exclude-from-pos-files` と、戻す `--include-in-bom`・`--include-on-board`・`--no-dnp`・
   `--include-in-sim`・`--include-in-pos-files`）、`kicad-plus sch set 回路図 R1 Value 10k`（欄）。

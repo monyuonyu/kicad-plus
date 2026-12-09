@@ -660,12 +660,12 @@ class Sch:
 
     def cmd_noconnect(self, a):
         """noconnect J1.A6,J1.B6,A1.D1/TX: 使わない端子に「未接続」の印（× の印）を、端子の接続点に付ける。
-        端子は番号か名前。印がもうある端子は飛ばす（何度流しても同じ）。線・ラベル・ほかの端子がつながっている
-        端子も飛ばす（つながっている端子に × を付けると ERC の誤りになる）"""
+        端子は番号か名前。印がもうある端子は飛ばす（何度流しても同じ）。線かほかの端子がつながっている端子も
+        飛ばす（ほかの端子とつながる端子に × を付けると ERC の誤りになる）。ラベルでほかの端子とつながる端子も
+        飛ばす（ネットリストで、そのネットの端子が 2 つ以上）。その端子だけのラベル（生成元が「つながない」とした
+        ネット名など）は妨げない（× を付けると ERC の isolated_pin_label が消える）"""
         done, already, connected = [], [], []
         have = {(r3(at[1]), r3(at[2])) for at in (sx.one(x, "at") for x in sx.find(self.root, "no_connect")) if at}
-        labels = {(r3(sx.one(lb, "at")[1]), r3(sx.one(lb, "at")[2]))
-                  for k in ("label", "global_label", "hierarchical_label") for lb in sx.find(self.root, k)}
         others = {}
         for s in self.symbols():
             for k, (pos, _, _) in self.pins(s).items():
@@ -677,7 +677,9 @@ class Sch:
             if pos in have:
                 already.append(shown)
                 continue
-            if self.wires_at(pos) or pos in labels or [o for o in others.get(pos, []) if o != (ref, n)]:
+            net = getattr(self, "netname", {}).get((ref, n))
+            shared = net and len({(r, q) for r, q, *_ in getattr(self, "netnodes", {}).get(net, [])}) > 1
+            if self.wires_at(pos) or shared or [o for o in others.get(pos, []) if o != (ref, n)]:
                 connected.append(shown)
                 continue
             self.root.append(["no_connect", ["at", num(pos[0]), num(pos[1])], ["uuid", U()]])
@@ -686,7 +688,7 @@ class Sch:
         if already:
             print(f"noconnect: 印がもうある（そのまま）: {', '.join(already)}")
         if connected:
-            print(f"noconnect: 線・ラベル・ほかの端子がつながっているので付けない: {', '.join(connected)}")
+            print(f"noconnect: 線かほかの端子とつながっているので付けない: {', '.join(connected)}")
         if done:
             self.log.append("、".join(done) + " に未接続の印（×）を付ける")
             print(f"noconnect {', '.join(done)}")
@@ -755,8 +757,9 @@ def direct(argv):
     if not Path(a.schematic).is_file():
         ap.error(f"回路図が無い: {a.schematic}")
     sch = Sch(a.schematic)
+    if cmd in ("info", "noconnect"):   # noconnect: ラベルでほかの端子とつながる端子を見分ける
+        sch.netname, (_, sch.netnodes) = load_nets(a.schematic)
     if cmd == "info":
-        sch.netname, _ = load_nets(a.schematic)
         sch.cmd_info([a.target])
         return 0
     import contextlib
@@ -825,6 +828,7 @@ def main():
 
     sch = Sch(a.input)
     sch.netname, before = load_nets(a.input)
+    sch.netnodes = before[1]
     text = sys.stdin.read() if a.steps == "-" else Path(a.steps).read_text(encoding="utf-8")
     for ln, line in enumerate(text.splitlines(), 1):
         line = line.split(" #")[0].strip() if not line.lstrip().startswith("#") else ""

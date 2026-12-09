@@ -36,6 +36,9 @@ kicad-plus lint 回路図.kicad_sch          # departures from common design pra
 kicad-plus render 基板.kicad_pcb iso      # 3D image without a GUI
 kicad-plus render 基板.kicad_pcb top,bottom,iso-hq   # several views in one call (<board>_<view>.png, time per view)
 kicad-plus step 基板.kicad_pcb --placeholder-boxes   # STEP; lists parts with no 3D model and substitutes an outline box (height from the Height field)
+kicad-plus models 基板.kicad_pcb --all    # 3D model per part (present / mapped / file not found / none); a 3dmodels.toml next to the board maps vendor STEP files, and render / step use them first
+kicad-plus mech export 基板.kicad_pcb --step   # to the enclosure (FreeCAD etc.): outline, mounting holes, tall parts and connectors as JSON, plus a STEP with the same origin (docs/mech-bridge.md)
+kicad-plus mech import holes.json --board 基板.kicad_pcb   # from the enclosure: board outline and mounting holes from the JSON positions and diameters
 kicad-plus stats 基板.kicad_pcb           # part count, hole sizes, etc.
 kicad-plus netlist 回路図.kicad_sch --json   # netlist as JSON (parts, fields, pin number/name/type, nets and their nodes); for a board, from the pad nets
 kicad-plus drc 基板.kicad_pcb --strict    # also the 3 things DRC misses even at "0 violations" (pads without a net, tracks thinner than the netclass, stale zone fills)
@@ -43,6 +46,13 @@ kicad-plus why 基板.kicad_pcb             # for each unrouted pair, "why it ca
 kicad-plus view 基板.kicad_pcb --drc --net GND   # annotated 2D image (highlighted nets, numbered DRC violations)
 kicad-plus autoroute 入力.kicad_pcb 出力.kicad_pcb   # autoroute the whole board with Freerouting, then refill zones and run DRC
 kicad-plus finish outline|zone|stitch|islands|widen 入力 出力 ...   # board outline, zones, stitching vias, island removal, widening tracks from current
+
+# Staged work can overwrite one board (omit the output; the previous version is kept in .kicad-plus/backup/, no intermediate boards in the project)
+kicad-plus finish outline 基板.kicad_pcb --round 2
+kicad-plus finish zone 基板.kicad_pcb --net GND
+kicad-plus autoroute 基板.kicad_pcb
+kicad-plus undo 基板.kicad_pcb            # one step back (kicad-plus history lists the backups)
+kicad-plus clean                         # remove the work folder .kicad-plus/ (it carries its own .gitignore)
 kicad-plus finish widen 入力 出力 --intent intent.json   # widen every net that has a current in intent.json
 kicad-plus ingest 回路図 基板 --out 出力.kicad_pcb --intent intent.json [--place]   # bring in a board made by another tool (Zener etc.): PWR_FLAG, no-connect marks, net names matched to the schematic, netclasses, placement rules, checks (docs/ingest.md)
 kicad-plus doctor                        # which commands work here (falls back to the stock KiCad when there is no build)
@@ -59,6 +69,8 @@ kicad-plus sch 入力.kicad_sch 出力.kicad_sch 手順   # edit a schematic wit
 kicad-plus pcbsync 回路図 基板 出力                # push schematic changes to the board
 kicad-plus pcb update-from-schematic --dry-run --json 基板.kicad_pcb   # the same, kicad-cli style; --dry-run only reports changes, a real run ends with a DRC parity check
 kicad-plus fab board.kicad_pcb -o order.zip      # pre-order checks, then the zip file for the fab (exit 0/1: zip written, 3: stopped by the checks, 4: failed)
+kicad-plus fab board.kicad_pcb --assembly --jlcpcb   # also the assembly BOM and positions, and the JLCPCB-style BOM and CPL, next to the zip
+kicad-plus bom export 回路図.kicad_sch     # parts list (xlsx and CSV) from the symbol fields (MPN, supplier, URL, unit price); lists missing fields (--check-urls also checks the URLs open)
 kicad-plus fabdiff 前.kicad_pcb 後.kicad_pcb 比較/  # compare fabrication output layer by layer, with diff images and a list of locations
 kicad-plus sim run 手順.toml --out 結果/            # build SPICE automatically from the schematic and simulate (ngspice)
 kicad-plus review 新しい版 前の版 --out 確認/        # ERC, DRC, 3D, diffs and simulation in one run → 報告.md (report)

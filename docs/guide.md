@@ -53,6 +53,18 @@ EOF
 kicad-plus pcbsync 回路図.kicad_sch 基板.kicad_pcb 同期後.kicad_pcb --swap
 kicad-plus silkfix 入力.kicad_pcb 出力.kicad_pcb R12 D6     # 文字の重なりが残ったら
 
+# 2''. 外形 → 配置 → ベタ → 配線 → スティッチ と段ごとに直すときは、1 つの基板を上書きしていく
+#      (出力を省くか入力と同じ名前に。前の版は <基板のフォルダ>/.kicad-plus/backup/ に番号つきで控える)
+kicad-plus finish outline 基板.kicad_pcb --round 2
+kicad-plus route 基板.kicad_pcb 配置.txt               # 出力を省くと上書き
+kicad-plus finish zone 基板.kicad_pcb --net GND
+kicad-plus autoroute 基板.kicad_pcb                    # DSN・SES・ログは .kicad-plus/autoroute/
+kicad-plus finish stitch 基板.kicad_pcb --net GND
+kicad-plus pcbsync 回路図.kicad_sch 基板.kicad_pcb --in-place
+kicad-plus history 基板.kicad_pcb                      # 控えの一覧(番号・段・時刻)
+kicad-plus undo 基板.kicad_pcb [番号]                  # 戻す(省くと 1 段前。戻す前の版は backup/undone/ に)
+kicad-plus clean                                       # 終わったら .kicad-plus/ ごと消す
+
 # 3. 前の版と比べる
 kicad-plus fabdiff 前.kicad_pcb 出力.kicad_pcb 比較/   # 製造データを層ごとに(差分画像+場所の一覧)
 kicad-plus renderdiff 前.kicad_pcb 出力.kicad_pcb      # 3D 画像の差分
@@ -61,6 +73,56 @@ kicad-plus renderdiff 前.kicad_pcb 出力.kicad_pcb      # 3D 画像の差分
 kicad-plus sim nets 回路図.kicad_sch                  # ネット名・端子の一覧
 kicad-plus sim run 手順.toml --out 結果/               # 波形・測定値・ばらつき・版の比較・部品の定格チェック → 結果/結果.md
 ```
+
+- `.kicad-plus/` には `.gitignore`（中身は `*`）を置くので、git の管理には入らない。出力に別の名前を渡すと
+  前と同じ（入力は変えずに出力へ書き、`.kicad_pro` も横に写す）。
+
+## 3D モデル・機構・部品表・発注
+
+```
+# 3D モデル: 部品ごとの有無と、メーカーの STEP の割り当て
+kicad-plus models 基板.kicad_pcb --all          # あり / 割り当て / 見つからない / なし
+kicad-plus lint 回路図.kicad_sch                 # 同じ名前の基板があれば、点検の後ろに同じ一覧
+kicad-plus models 基板.kicad_pcb --assign       # 割り当て表のモデルを基板に書き込む(控えあり)
+
+# 機構(箱・FreeCAD)との受け渡し。形は docs/mech-bridge.md
+kicad-plus mech export 基板.kicad_pcb --step --placeholder-boxes
+kicad-plus mech import 箱の穴.json --board 基板.kicad_pcb
+
+# 部品表(部品の欄から。別の JSON を持たない)
+kicad-plus bom export 回路図.kicad_sch           # <名前>_部品表.xlsx と .csv
+kicad-plus bom export 回路図.kicad_sch --check-urls --strict
+
+# 発注
+kicad-plus fab 基板.kicad_pcb --name board --assembly --jlcpcb
+```
+
+割り当て表 `3dmodels.toml`（基板の隣）の書き方:
+
+```toml
+dirs = ["3d"]       # 品番(欄 MPN・型番など、無ければ値)と同じ名前の .step/.stp を探す(モデルが無い部品だけ)
+
+[ref]               # 部品番号で
+U1 = "3d/ABX00083.step"
+
+[mpn]               # 品番で(大文字小文字は区別しない)
+"ABX00083" = "3d/ABX00083.step"
+
+[value]             # 値で。向き・位置を合わせるときは表の形で
+"Arduino Nano ESP32" = { file = "3d/ABX00083.step", offset = [0, 0, 0], rotate = [0, 0, 90], scale = [1, 1, 1] }
+
+[footprint]         # フットプリントで(* ? が使える)
+"Module:Arduino_Nano*" = "3d/ABX00083.step"
+```
+
+道筋はこのファイルからの相対か絶対。優先は ref → mpn → value → footprint → dirs。ref・mpn・value・footprint は
+今のモデルがあっても置き換える。`render`・`step`・`mech export` はこの表を先に使い、それでも無い部品だけを
+`--placeholder-boxes` の箱にする。
+
+部品表の欄（大文字小文字は区別しない）: 型番（MPN・型番・品番・Manufacturer_Part_Number…）、メーカー、
+購入先（Supplier・購入先・Vendor…）、購入先の品番（Supplier Part・通販コード・LCSC…）、URL（URL・購入URL・Link…。
+Datasheet は使わない）、単価（単価・Price…。「¥120」「120円」「$0.35」も読む）、数量（1 部品で何個。無ければ 1）。
+回路図で欄を足すには `kicad-plus sch` の `set R1,R2 MPN RC0603FR-0710KL` など。店のページは読みに行かない。
 
 - `--instructions` の手順書は、端子名・折れ点の座標・ビアの位置を引いた順に書くので、
   KiCad の画面で人が同じ操作を再現できる。

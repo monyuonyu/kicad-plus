@@ -34,6 +34,9 @@ kicad-plus lint 回路図.kicad_sch          # 設計の定石からの外れ（
 kicad-plus render 基板.kicad_pcb iso      # 画面なしで 3D 画像
 kicad-plus render 基板.kicad_pcb top,bottom,iso-hq   # 視点をカンマで並べて 1 回で（<基板名>_<視点>.png、視点ごとの時間）
 kicad-plus step 基板.kicad_pcb --placeholder-boxes   # STEP。3D モデルの無い部品を一覧にし、外形の箱（高さは欄 Height）で代用
+kicad-plus models 基板.kicad_pcb --all    # 部品ごとの 3D モデル（あり・割り当て・見つからない・なし）。基板の隣の 3dmodels.toml でメーカーの STEP を割り当て、render・step はそれを先に使う
+kicad-plus mech export 基板.kicad_pcb --step   # 箱（FreeCAD など）へ: 外形・取付穴・背の高い部品・コネクタを JSON に、同じ原点の STEP も（docs/mech-bridge.md）
+kicad-plus mech import 穴.json --board 基板.kicad_pcb   # 箱から: JSON の外形と穴の位置・径で、基板の外形と取付穴を作る
 kicad-plus stats 基板.kicad_pcb           # 部品数・穴径など
 kicad-plus netlist 回路図.kicad_sch --json   # ネットリストを JSON に（部品・欄・端子の番号/名前/種類、ネットと端子）。基板ならパッドのネットから
 kicad-plus drc 基板.kicad_pcb --strict    # DRC が「違反 0」でも見逃す 3 つ（ネットの無いパッド・ネットクラスより細い配線・古いベタ）も
@@ -41,6 +44,13 @@ kicad-plus why 基板.kicad_pcb             # 未配線の組ごとに「なぜ�
 kicad-plus view 基板.kicad_pcb --drc --net GND   # 2D の図を注釈つきで画像に（ネットの強調・DRC の違反に番号）
 kicad-plus autoroute 入力.kicad_pcb 出力.kicad_pcb   # 基板全体を Freerouting で自動配線し、ベタの塗り直しと DRC まで
 kicad-plus finish outline|zone|stitch|islands|widen 入力 出力 ...   # 外形・ベタ・スティッチングビア・島の除去・電流から配線を太く
+
+# 段ごとの作業は 1 つの基板を上書きしていける（出力を省く。前の版は .kicad-plus/backup/ に控え、途中の基板を散らさない）
+kicad-plus finish outline 基板.kicad_pcb --round 2
+kicad-plus finish zone 基板.kicad_pcb --net GND
+kicad-plus autoroute 基板.kicad_pcb
+kicad-plus undo 基板.kicad_pcb            # 1 段戻す（kicad-plus history で控えの一覧）
+kicad-plus clean                         # 作業用フォルダ .kicad-plus/ を消す（中に .gitignore があるので git には入らない）
 
 # 部品を動かし、配線する（手順は標準入力でも可）
 kicad-plus route 基板.kicad_pcb 出力.kicad_pcb - --instructions 手順.md <<'EOF'
@@ -54,6 +64,8 @@ kicad-plus sch 入力.kicad_sch 出力.kicad_sch 手順   # 回路図を画面�
 kicad-plus pcbsync 回路図 基板 出力                # 回路図の変更を基板へ
 kicad-plus pcb update-from-schematic --dry-run --json 基板.kicad_pcb   # 同じことを kicad-cli 風に。--dry-run は変わる所だけ、書いたら DRC の照合まで
 kicad-plus fab 基板.kicad_pcb -o 入稿.zip       # 発注前の確認のあと、入稿の zip ファイル（終了コード 0/1 は zip あり、3 は確認で止めた、4 は失敗）
+kicad-plus fab 基板.kicad_pcb --assembly --jlcpcb   # 実装用の部品表・実装位置と、JLCPCB の形の BOM・CPL も zip の隣に
+kicad-plus bom export 回路図.kicad_sch     # 部品の欄（型番・購入先・URL・単価）から部品表を xlsx と CSV に。足りない欄の一覧（--check-urls で URL が開けるかも）
 kicad-plus fabdiff 前.kicad_pcb 後.kicad_pcb 比較/  # 製造データを層ごとに比べ、差分画像と場所の一覧
 kicad-plus sim run 手順.toml --out 結果/            # 回路図から自動で SPICE にして計算（ngspice）
 kicad-plus review 新しい版 前の版 --out 確認/        # ERC・DRC・3D・差分・計算を 1 回で → 報告.md

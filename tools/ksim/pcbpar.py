@@ -15,6 +15,7 @@ pcbpar: 基板の配線から、ネットの中の「起点の端子 → 各端�
            入れない → 容量は少なめ=尖頭電圧は高め)。ネット全体の容量を、起点からの経路長の比で各端子に配る
 """
 import heapq, json, math, sys
+from pathlib import Path
 import pcbnew
 
 RHO = 1.72e-5      # 銅 Ω·mm
@@ -54,6 +55,12 @@ def analyze(board_path, net, hub):
         G.setdefault(a, []).append((c, L, R, ln))
         G.setdefault(c, []).append((a, L, R, ln))
 
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    import knetlist   # GND でも /GND でも（先頭の「/」は回路図の一番上の階層の印）
+    name, why = knetlist.resolve_net(b.GetNetsByName().keys(), net)
+    if name and why:
+        sys.stderr.write(why + "\n")
+    net = name or net
     pads = [p for p in b.GetPads() if p.GetNetname() == net]
     if not pads:
         raise SystemExit(f"ネット {net} の端子が基板に無い")

@@ -98,6 +98,15 @@ def main():
         return 2
     out = Path(a.out) if a.out else path.with_name(path.stem + "_view.png")
     board = pcbnew.LoadBoard(str(path))
+    # --net は GND でも /GND でも（回路図の一番上の階層のネットは先頭が「/」）。当たる形に読み替えて、そう言う
+    import knetlist
+    net_notes = []
+    for i, pat in enumerate(a.net):
+        use, why = knetlist.resolve_pattern(board.GetNetsByName().keys(), pat)
+        if why:
+            sys.stderr.write(why + "\n")
+            net_notes.append(why)
+        a.net[i] = use
 
     cu = [l for l in board.GetEnabledLayers().CuStack()]
     names = {l: board.GetLayerName(l) for l in cu}
@@ -110,7 +119,7 @@ def main():
         color[l] = LAYER_COLORS.get(std[l], INNER[i % len(INNER)])
 
     def picked(net):
-        return any(fnmatch.fnmatchcase(net, pat) for pat in a.net)
+        return any(fnmatch.fnmatchcase(net, pat) or fnmatch.fnmatchcase(knetlist.unescape(net), pat) for pat in a.net)
 
     # 描く範囲
     if a.region:
@@ -239,7 +248,7 @@ def main():
 
     c.img.save(out)
     info = {"image": str(out), "region_mm": [round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)],
-            "pixels_per_mm": round(c.scale, 3), "layers": [names[l] for l in cu], "nets": a.net, "marks": marks}
+            "pixels_per_mm": round(c.scale, 3), "layers": [names[l] for l in cu], "nets": a.net, "net_notes": net_notes, "marks": marks}
     if a.json:
         json.dump(info, sys.stdout, ensure_ascii=False, indent=1)
         print()

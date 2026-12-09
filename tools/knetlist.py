@@ -32,6 +32,41 @@ def unescape(name):
     return name
 
 
+def resolve_net(names, want):
+    """--net に渡された名前 → 基板の実際のネット名。(名前, 説明) を返す。見つからなければ (None, 説明)。
+    回路図の一番上の階層のネットは「/GND」の形（先頭の「/」は階層の印）なので、GND と /GND のどちらで渡しても当てる。
+    名前の中の「/」の書き方（D1/TX と D1{slash}TX）の違いも当てる。そのまま当たれば説明は None"""
+    names = [str(n) for n in names if str(n)]
+    if want in names:
+        return want, None
+    alt = want[1:] if want.startswith("/") else "/" + want
+    forms = {want, alt}
+    hit = sorted({n for n in names if n in forms or unescape(n) in forms})
+    if len(hit) == 1:
+        how = "先頭の「/」を付けて" if not want.startswith("/") and unescape(hit[0]).startswith("/") else \
+              "先頭の「/」を外して" if want.startswith("/") and not unescape(hit[0]).startswith("/") else "書き方をそろえて"
+        return hit[0], (f"ネット {want} は無いので、{how} {unescape(hit[0])} を使った"
+                        "（先頭の「/」は回路図の一番上の階層の印）")
+    if len(hit) > 1:
+        return None, f"ネット {want} に当たる名前が {len(hit)} 個ある: {', '.join(unescape(h) for h in hit)}。どれかを正確に"
+    low = want.lstrip("/").lower()
+    near = [unescape(n) for n in names if low and low in unescape(n).lower()][:8]
+    return None, f"ネットが無い: {want}" + (f"（似た名前: {', '.join(near)}）" if near else "")
+
+
+def resolve_pattern(names, pat):
+    """ワイルドカード（* ?）のネットの指定 → (使う形, 説明)。そのままで 1 つも当たらなければ、先頭の「/」を
+    付け外しした形を試す（GND* → /GND*）。どちらも当たらなければ (pat, 説明)"""
+    import fnmatch
+    names = [str(n) for n in names if str(n)]
+    if any(fnmatch.fnmatchcase(n, pat) or fnmatch.fnmatchcase(unescape(n), pat) for n in names):
+        return pat, None
+    alt = pat[1:] if pat.startswith("/") else "/" + pat
+    if any(fnmatch.fnmatchcase(n, alt) or fnmatch.fnmatchcase(unescape(n), alt) for n in names):
+        return alt, f"ネット {pat} に当たる物が無いので {alt} を使った（先頭の「/」は回路図の一番上の階層の印）"
+    return pat, f"ネット {pat} に当たる物が無い"
+
+
 def raw_net_names(sch, cli):
     """ネット番号 → KiCad の中の書き方のネット名（「/」を {slash} にしたまま）。
     kicadxml（10.0.6）は {slash} を「/」に戻して書くので、階層の区切りの「/」と名前の中の「/」の区別が消える。

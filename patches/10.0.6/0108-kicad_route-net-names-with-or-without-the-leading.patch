@@ -1,0 +1,81 @@
+From abb155acf45f6460cef7b271b2cdd650cb12f52a Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 9 Dec 2026 23:19:07 +0900
+Subject: [PATCH] kicad_route: net names with or without the leading /
+
+unroute and optimize looked the net up by the exact name, so GND did not
+find /GND. Try the name with the root-sheet / added or removed, and the
+{slash} spelling, and say which net was used.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ qa/tools/pns/kicad_route_main.cpp | 39 +++++++++++++++++++++++++++++--
+ 1 file changed, 37 insertions(+), 2 deletions(-)
+
+diff --git a/qa/tools/pns/kicad_route_main.cpp b/qa/tools/pns/kicad_route_main.cpp
+index e111c3f6a..de82c9805 100644
+--- a/qa/tools/pns/kicad_route_main.cpp
++++ b/qa/tools/pns/kicad_route_main.cpp
+@@ -735,6 +735,41 @@ static bool doAutoroute( CTX& c, const VECTOR2I& aA, const VECTOR2I& aB, bool aA
+ }
+ 
+ 
++// ネット名 → ネット。そのままで無ければ、先頭の「/」(回路図の一番上の階層の印)を付け外しした名前と、
++// 名前の中の「/」の書き方({slash})の違いも試し、読み替えたらそう言う(GND と /GND のどちらで書いても当たる)
++static NETINFO_ITEM* findNetLoose( BOARD* aBoard, const std::string& aTok )
++{
++    wxString want = wxString::FromUTF8( aTok );
++
++    if( NETINFO_ITEM* net = aBoard->FindNet( want ) )
++        return net;
++
++    wxString alt = want.StartsWith( wxS( "/" ) ) ? want.Mid( 1 ) : wxS( "/" ) + want;
++    std::vector<NETINFO_ITEM*> hits;
++
++    for( NETINFO_ITEM* net : aBoard->GetNetInfo() )
++    {
++        if( net->GetNetCode() <= 0 )
++            continue;
++
++        wxString name = net->GetNetname();
++        wxString shown = UnescapeString( name );
++
++        if( name == alt || shown == want || shown == alt )
++            hits.push_back( net );
++    }
++
++    if( hits.size() == 1 )
++    {
++        msg( "  %d行: %s\n", wxString::Format( "ネット %s は無いので %s を使った(先頭の「/」は回路図の一番上の階層の印)",
++                                                want, UnescapeString( hits[0]->GetNetname() ) ) );
++        return hits[0];
++    }
++
++    return nullptr;
++}
++
++
+ static bool doUnroute( CTX& c, const std::string& aTok )
+ {
+     NETINFO_ITEM* net = nullptr;
+@@ -742,7 +777,7 @@ static bool doUnroute( CTX& c, const std::string& aTok )
+     if( PAD* pad = findPad( c.board, aTok ) )
+         net = pad->GetNet();
+     else
+-        net = c.board->FindNet( wxString::FromUTF8( aTok ) );
++        net = findNetLoose( c.board, aTok );
+ 
+     if( !net || net->GetNetCode() <= 0 )
+     {
+@@ -792,7 +827,7 @@ static bool doOptimize( CTX& c, const std::string& aTok )
+     {
+         nets.insert( pad->GetNetCode() );
+     }
+-    else if( NETINFO_ITEM* net = c.board->FindNet( wxString::FromUTF8( aTok ) ) )
++    else if( NETINFO_ITEM* net = findNetLoose( c.board, aTok ) )
+     {
+         nets.insert( net->GetNetCode() );
+     }
+-- 
+2.43.0
+

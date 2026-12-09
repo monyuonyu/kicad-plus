@@ -33,6 +33,7 @@ import pcbnew
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kintent  # noqa: E402
+import knetlist  # noqa: E402
 import kwork  # noqa: E402
 
 
@@ -119,9 +120,13 @@ def cmd_zone(board, a):
     bb = edge_bbox(board)
     if bb is None:
         return {"ok": False, "error": "外形が無い（先に finish outline）"}
-    net = board.FindNet(a.net)
-    if net is None:
-        return {"ok": False, "error": f"ネットが無い: {a.net}"}
+    name, why = knetlist.resolve_net(board.GetNetsByName().keys(), a.net)
+    if name is None:
+        return {"ok": False, "error": why}
+    if why:
+        say_net(why)
+        a.net = name
+    net = board.FindNet(name)
     made = []
     for lid in layer_ids(board, a.layers):
         z = pcbnew.ZONE(board)
@@ -156,9 +161,13 @@ def netclass_clearance_mm(board_path, net):
 
 
 def cmd_stitch(board, a):
-    net = board.FindNet(a.net)
-    if net is None:
-        return {"ok": False, "error": f"ネットが無い: {a.net}"}
+    name, why = knetlist.resolve_net(board.GetNetsByName().keys(), a.net)
+    if name is None:
+        return {"ok": False, "error": why}
+    if why:
+        say_net(why)
+        a.net = name
+    net = board.FindNet(name)
     code = net.GetNetCode()
     cu = list(board.GetEnabledLayers().CuStack())
     front, back = cu[0], cu[-1]
@@ -240,12 +249,22 @@ def cmd_islands(board, a):
     return {"ok": True, "zones": n}
 
 
+NET_NOTES = []
+
+
+def say_net(why):
+    """--net の名前を読み替えたことを言う（--json でも標準出力を汚さないよう標準エラーへ。JSON には net_note）"""
+    NET_NOTES.append(why)
+    sys.stderr.write(why + "\n")
+
+
 def widen_net(board, pattern, current, rise, copper):
     cu = list(board.GetEnabledLayers().CuStack())
     outer = {cu[0], cu[-1]}
     changed, need = 0, {}
     for t in board.GetTracks():
-        if isinstance(t, pcbnew.PCB_VIA) or not fnmatch.fnmatchcase(t.GetNetname(), pattern):
+        if isinstance(t, pcbnew.PCB_VIA) or not (fnmatch.fnmatchcase(t.GetNetname(), pattern)
+                                                 or fnmatch.fnmatchcase(knetlist.unescape(t.GetNetname()), pattern)):
             continue
         w = kintent.ipc2221_width_mm(current, rise, copper, t.GetLayer() not in outer)
         need[board.GetLayerName(t.GetLayer())] = round(w, 3)
@@ -272,6 +291,12 @@ def cmd_widen(board, a):
         fill(board)
         return {"ok": True, "intent": a.intent, "rise_c": a.rise, "copper_um": a.copper, "nets": res,
                 "widened": sum(r["widened"] for r in res), "missing_nets": missing, "note": note}
+    pat, why = knetlist.resolve_pattern(board.GetNetsByName().keys(), a.net)
+    if why and pat == a.net:
+        return {"ok": False, "error": why}
+    if why:
+        say_net(why)
+        a.net = pat
     changed, need = widen_net(board, a.net, a.current, a.rise, a.copper)
     fill(board)
     return {"ok": True, "net": a.net, "current_a": a.current, "rise_c": a.rise, "copper_um": a.copper,
@@ -319,6 +344,8 @@ def main():
     board = pcbnew.LoadBoard(str(src))
     res = {"outline": cmd_outline, "zone": cmd_zone, "stitch": cmd_stitch, "islands": cmd_islands,
            "widen": cmd_widen, "fill": lambda b, _: (fill(b), {"ok": True})[1]}[a.what](board, a)
+    if NET_NOTES:
+        res["net_note"] = NET_NOTES[0]
     inplace = kwork.in_place(src, a.output)
     if inplace:
         a.output = str(src)
@@ -337,7 +364,7 @@ def main():
         print()
     else:
         if res.get("ok"):
-            print(" ".join(f"{k}={v}" for k, v in res.items() if k not in ("ok", "output", "backup")) + f" → {a.output}"
+            print(" ".join(f"{k}={v}" for k, v in res.items() if k not in ("ok", "output", "backup", "net_note")) + f" → {a.output}"
                   + kwork.note(a.output, res.get("backup")))
         else:
             print("できなかった: " + res.get("error", ""))

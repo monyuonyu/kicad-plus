@@ -323,6 +323,12 @@ else
   echo "  --  ingest・Zener・erc のネット名・drc のライブラリ由来: 材料が KiCad 10 の形式なので飛ばした（この版は ${kmajor:-?}）"
 fi
 
+# --net の名前は先頭の「/」（回路図の一番上の階層）があってもなくても当たり、どれを使ったかを言う
+mkdir -p now/netname && cp in.kicad_pcb in.kicad_pro now/netname/
+chk "finish zone --net /VCC（基板は VCC）・finish widen --net PC-CLOCK-OUT（基板は /PC-CLOCK-OUT）を読み替えて、そう言う" "kicad-plus finish zone now/netname/in.kicad_pcb now/netname/z.kicad_pcb --net /VCC --json > now/netname/z.json 2>/dev/null && python3 -c \"import json; d=json.load(open('now/netname/z.json')); assert d['ok'] and d['net'] == 'VCC' and '/' in d['net_note'], d\" && kicad-plus finish widen now/netname/in.kicad_pcb now/netname/w.kicad_pcb --net PC-CLOCK-OUT --current 1 --json > now/netname/w.json 2>/dev/null && python3 -c \"import json; d=json.load(open('now/netname/w.json')); assert d['ok'] and d['net'] == '/PC-CLOCK-OUT', d\" && kicad-plus finish zone now/netname/in.kicad_pcb now/netname/x.kicad_pcb --net NOPE > now/netname/x.log 2>&1; test \$? -eq 1 && grep -q 'ネットが無い: NOPE' now/netname/x.log"
+chk "kicad-route unroute PC-CLOCK-OUT（基板は /PC-CLOCK-OUT）を読み替えて消す" "printf 'unroute PC-CLOCK-OUT\n' | kicad-route now/netname/in.kicad_pcb - - > now/netname/route.log 2>&1; grep -q 'OK unroute PC-CLOCK-OUT' now/netname/route.log && grep -q '/PC-CLOCK-OUT を使った' now/netname/route.log"
+chk "kicad-plus view --net PC-CLOCK*（先頭の / なし）でも強調する" "kicad-plus view now/netname/in.kicad_pcb -o now/netname/v.png --net 'PC-CLOCK*' --json > now/netname/v.json 2>/dev/null && python3 -c \"import json; d=json.load(open('now/netname/v.json')); assert d['nets'] == ['/PC-CLOCK*'] and d['net_notes'], d\""
+
 # プロジェクトのロック(~<名前>.kicad_pro.lck)を残さない(kicad_route は前は終わるときに外さなかった)
 chk "プロジェクトのロック(~*.kicad_pro.lck)が残っていない" "test -z \"\$(find . -name '~*.lck' -newer now/in.rpt)\""
 

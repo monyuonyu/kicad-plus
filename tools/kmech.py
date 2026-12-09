@@ -128,18 +128,33 @@ def outline_bbox(board):
 def is_mounting(fp):
     lib = str(fp.GetFPID().GetLibNickname())
     name = str(fp.GetFPID().GetLibItemName())
+    if CONNECTOR_REF.match(fp.GetReference()):
+        # DSUB の ..._MountingHolesOffset9.12mm のようなコネクタは名前に MountingHole を含むが、
+        # 足の穴は取付穴ではない。取付穴かどうかはパッドごとに見る（mounting_pad）
+        return False
     return "mountinghole" in (lib + name).lower() or (MOUNT_REF.match(fp.GetReference()) and all(p.GetDrillSize().x > 0 for p in fp.Pads()))
+
+
+def mounting_pad(fp, pad):
+    """コネクタの中の取付用の穴（番号が無いか 0 か MP、または名前に MountingHole があるコネクタの NPTH）"""
+    if not CONNECTOR_REF.match(fp.GetReference()):
+        return False
+    num = str(pad.GetNumber()).strip().upper()
+    if num in ("", "0", "MP"):
+        return True
+    name = (str(fp.GetFPID().GetLibNickname()) + str(fp.GetFPID().GetLibItemName())).lower()
+    return "mountinghole" in name and pad.GetAttribute() == pcbnew.PAD_ATTRIB_NPTH
 
 
 def holes(board, fr, all_holes):
     out = []
     for fp in board.GetFootprints():
-        mount = is_mounting(fp)
         for p in fp.Pads():
             d = p.GetDrillSize()
             if d.x <= 0:
                 continue
             npth = p.GetAttribute() == pcbnew.PAD_ATTRIB_NPTH
+            mount = is_mounting(fp) or mounting_pad(fp, p)
             if not (mount or all_holes or (npth and not CONNECTOR_REF.match(fp.GetReference()))):
                 continue
             pos = p.GetPosition()

@@ -1,0 +1,9 @@
+# 部品表の書き出しの試験: 部品の欄に型番・購入先・URL・単価（架空の店・品番）
+set C2,C3 MPN TEST-C47P-50V
+set C2,C3 購入先 テスト電子
+set C2,C3 URL https://example.com/parts/TEST-C47P
+set C2,C3 単価 ¥15
+set R1 MPN TEST-R-1K
+set R1 Supplier ExampleParts
+set R1 Price $0.12
+set C1 型番 TEST-CP47U

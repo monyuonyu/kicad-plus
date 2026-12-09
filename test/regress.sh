@@ -221,6 +221,22 @@ chk "kicad-plus bom check: 説明文の品番(C9)とアキシャル(R1)は未確
 chk "部品表の見出しのふりがな(<rPh>)を読まない(品番の列が見つかる)" "python3 -c \"import sys; sys.path.insert(0, '$KICAD_LOCAL_HOME/tools'); import kbom; b=kbom.read_bom('now/bom/bom.xlsx'); assert b['cols']['pn']==2 and b['cols']['ref']==0, b['cols']\""
 chk "kicad-plus bom update(R3 の 22K だけ 10K に、ほかの中身はそのまま)" "kicad-plus bom update sch/interf_u.kicad_sch now/bom/bom.xlsx -o now/bom/new.xlsx > now/bom/update.log 2>&1 && grep -q '行 4(R3): 22K → 10K' now/bom/update.log && kicad-plus bom check sch/interf_u.kicad_sch --bom now/bom/new.xlsx 2>/dev/null | grep -q '値の違い: 0 件' && python3 -c \"import zipfile; a=zipfile.ZipFile('now/bom/bom.xlsx'); b=zipfile.ZipFile('now/bom/new.xlsx'); assert [n for n in a.namelist() if a.read(n)!=b.read(n)]==['xl/worksheets/sheet1.xml']\""
 
+# 部品の欄からの部品表（現場のレポート 2026-12-09 の KiCad 4）: interf_u の C2・C3 に型番・購入先・URL・単価（¥15）、
+# R1 に $0.12、C1 は型番だけ。同じ部品は 1 行（C2, C3 で 2 個・小計 30）、足りない欄の一覧、xlsx は bom check の読み方で読める
+mkdir -p now/bomx && cp sch/* now/bomx/ && kicad-plus sch now/bomx/interf_u.kicad_sch now/bomx/fields.kicad_sch bom/fields.txt --no-check > /dev/null 2>&1
+chk "kicad-plus bom export(欄から xlsx と CSV、同じ部品は 1 行、通貨ごとの合計、足りない欄)" "kicad-plus bom export now/bomx/fields.kicad_sch --json > now/bomx/export.json && python3 -c \"
+import json, csv, sys, zipfile
+sys.path.insert(0, '$KICAD_LOCAL_HOME/tools'); import kbom
+d = json.load(open('now/bomx/export.json'))
+assert d['totals'] == {'JPY': 30, 'USD': 0.12}, d['totals']
+assert 'C1' in d['missing']['購入先'] and 'C1' not in d['missing']['型番'] and not [r for r in d['missing']['型番'] if 'C2' in r]
+rows = list(csv.reader(open('now/bomx/fields_部品表.csv', encoding='utf-8-sig')))
+c2 = next(r for r in rows if r[1] == 'C2, C3'); assert c2[2] == '2' and c2[5] == 'TEST-C47P-50V' and c2[7] == 'テスト電子' and c2[12] == '30', c2
+b = kbom.read_bom('now/bomx/fields_部品表.xlsx'); assert b['refs']['C3']['pn'] == 'TEST-C47P-50V' and b['refs']['C3']['count'] == 2
+assert 'C4*K4' in zipfile.ZipFile('now/bomx/fields_部品表.xlsx').read('xl/worksheets/sheet1.xml').decode()
+\""
+chk "kicad-plus bom export --check-urls の確かめ方(開ける・HEAD を受けない店・404。ネットにはつながない)" "python3 tests/url_check_test.py $KICAD_LOCAL_HOME/tools | grep -q ok"
+
 # 入稿データ: デモの基板はドリルマーク「小さい印」と DRC の要確認があるので、確認で止まり(終了コード 3・zip なし)、
 # --force で作ると外形・レジストを含む 9 ファイル、ドリルは 1 本(mm)
 chk "kicad-plus fab(確認で止まる。--force で外形とレジストのある zip、ドリル 1 本)" "rm -rf now/fab && mkdir -p now/fab && cp in.kicad_pcb in.kicad_pro now/fab/; kicad-plus fab now/fab/in.kicad_pcb --json > now/fab/check.json; test \$? -eq 3 && test ! -e now/fab/in_入稿.zip && python3 -c \"import json; d=json.load(open('now/fab/check.json')); assert {c['kind'] for c in d['checks']}=={'drill_marks','drc'}, d\" && kicad-plus fab now/fab/in.kicad_pcb --force > now/fab/force.log; test \$? -eq 1 && test -s now/fab/in_入稿.zip && grep -q '^→ 入稿の zip: now/fab/in_入稿.zip' now/fab/force.log && python3 -c \"import zipfile; n=zipfile.ZipFile('now/fab/in_入稿.zip').namelist(); assert any(x.endswith('.gm1') for x in n) and any(x.endswith('.gts') for x in n) and [x for x in n if x.endswith('.drl')]==['in.drl'], n\" && grep -q 'unit\\|METRIC' <(unzip -p now/fab/in_入稿.zip in.drl)"

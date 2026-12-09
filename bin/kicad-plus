@@ -53,6 +53,10 @@ kicad-plus: 改良した KiCad の道具をまとめた入口(保存形式は元
                                                 データシート PDF から候補の行を示す(--strict で未確認も終了コード 1)
   kicad-plus bom record <品番> <間隔mm> --src "出典" [--dir 案件のフォルダ]
                                                 確かめた間隔を案件の記録(kbom_確認済み.toml)に。次の check から使う
+  kicad-plus bom export <回路図|基板> [-o 部品表.xlsx] [-o 部品表.csv] [--check-urls] [--strict] [--json]
+                                                部品の欄(型番・購入先・購入先の品番・URL・単価・数量)から、同じ部品を
+                                                まとめた部品表を xlsx と CSV に(別の JSON で持たなくてよい)。足りない欄を
+                                                一覧に。店は読みに行かない。--check-urls で URL が開けるかだけ確かめる
   kicad-plus bom update <回路図> <部品表.xlsx> [-o 出力.xlsx] [--dry-run]
                                                 部品表の値の列を回路図に合わせる(変わるセルだけ。書式はそのまま)
   kicad-plus models <基板> [--all] [--json] [--map 3dmodels.toml]

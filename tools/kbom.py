@@ -8,6 +8,8 @@ kbom: 部品表(BOM)と回路図・基板の照合(kicad-plus bom。2026-10-29)
       食い違いがあれば終了コード 1
   kicad-plus bom update <回路図> <部品表.xlsx> [-o 出力.xlsx] [--dry-run]
       部品表の値の列を回路図の値に合わせる(変わるセルだけ書き換え、ほかの中身・書式はそのまま)
+  kicad-plus bom export <回路図|基板> [-o 部品表.xlsx] [-o 部品表.csv] [--check-urls] [--strict] [--json]
+      部品の欄(型番・購入先・URL・単価)から部品表を書き出す(tools/kbomx.py。kicad-plus bom export --help)
   kicad-plus bom record <品番> <間隔 mm> --src "出典" [--dir 案件のフォルダ]
       確かめたリード間隔を案件の記録(kbom_確認済み.toml)に残す。次の check から使う
 
@@ -420,6 +422,8 @@ def main():
     rc.add_argument("pitch", type=float)
     rc.add_argument("--src", required=True, help="出典(データシートの名前と頁など)")
     rc.add_argument("--dir", default=".", help="案件のフォルダ(回路図・基板のあるところ。既定はいまの場所)")
+    import kbomx
+    kbomx.add_parser(sub)
     u = sub.add_parser("update", help="部品表の値の列を回路図に合わせる")
     u.add_argument("sch")
     u.add_argument("xlsx")
@@ -427,6 +431,8 @@ def main():
     u.add_argument("--dry-run", action="store_true")
     u.add_argument("--json", action="store_true")
     a = ap.parse_args()
+    if a.cmd == "export":
+        return kbomx.run(a)
     if a.cmd == "record":
         path = record(a.dir, a.pn, a.pitch, a.src)
         print(f"記録した: {a.pn} = {a.pitch:g}mm({a.src})→ {path}")

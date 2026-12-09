@@ -76,6 +76,18 @@ def from_sch(sch):
     return {"source": "schematic", "file": sch, "components": list(comps.values()), "nets": nets}
 
 
+def _fp_props(f):
+    """部品の属性（回路図の kicadxml の property と同じ名前で。値は空）"""
+    props = {}
+    for name, meth in (("exclude_from_bom", "IsExcludedFromBOM"), ("dnp", "IsDNP")):
+        try:
+            if getattr(f, meth)():
+                props[name] = ""
+        except AttributeError:
+            pass
+    return props
+
+
 def from_pcb(pcb, board=None):
     import pcbnew
     b = board or pcbnew.LoadBoard(pcb)
@@ -95,7 +107,7 @@ def from_pcb(pcb, board=None):
                       "side": "bottom" if f.IsFlipped() else "top",
                       "position": [round(pcbnew.ToMM(pos.x), 4), round(pcbnew.ToMM(pos.y), 4)],
                       "rotation": round(f.GetOrientationDegrees(), 3),
-                      "fields": fields, "pins": pins})
+                      "fields": fields, "pins": pins, "properties": _fp_props(f)})
     codes = {}
     for name, ni in b.GetNetsByName().items():
         codes[unescape(str(name))] = ni.GetNetCode()

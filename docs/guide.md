@@ -202,7 +202,7 @@ Datasheet は使わない）、単価（単価・Price…。「¥120」「120円
   （細かい図の手直しは `tools/sx.py` と `geo.py` でスクリプトも書ける）
 - シミュレーションのモデルはデータシートに当てはめた自作(`ksim/models/base.lib`、根拠つき)。
   メーカー配布のモデルがあれば `ksim/models/vendor/` に置いて差し替える。手順ファイルの書き方は `ksim/README.md`。
-- 部品の定格は `ksim/models/ratings.toml`（出典つき）。新しい部品は、データシートで確かめてから足す。
+- 部品の定格は `ksim/models/ratings.toml`（出典つき）と、手順ファイルの `[ratings]`（`file =` で同じ形のファイル、`[ratings.ref.R5]` で部品番号ごと）。新しい部品は、データシートで確かめてから足す。
 - `[corners]` で条件の総当たり(最悪の条件つき)、`[parasitics]` で基板の配線の L・R を入れた計算(`ksim/pcbpar.py`)。
   モデルが無くて外した部品は実行時に「！」で出るので必ず見る(TVS が外れたまま計算して誤った例あり)。
 

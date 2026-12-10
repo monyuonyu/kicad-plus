@@ -366,6 +366,9 @@ chk "kicad-cli の引数の誤りを最後にもう一度(標準エラー、終�
 # 例題の回路図は KiCad 10 の形式。KiCad 8 の版では開けないので飛ばす
 if [ "$(kicad-cli-plus version 2>/dev/null | tail -1 | cut -d. -f1)" -ge 10 ] 2>/dev/null; then
   chk "kicad-plus sim: 例題 examples/rc が回る(1ms の出力 3.16V、判定 OK)" "rm -rf now/ksim_rc; (cd $KICAD_LOCAL_HOME/tools/ksim/examples/rc && kicad-plus sim run 手順.toml --out $PWD/now/ksim_rc --runs 5) > now/ksim_rc.log 2>&1 && grep -q '1ms の出力: 3.16 V' now/ksim_rc.log && grep -q '| 1ms の出力 | 3.16 V .* OK' now/ksim_rc/結果.md"
+  # 手順の書き方（試用のレポート）: dc の電源の名前の大文字小文字、dc での i(電源)、[extra] の素子の i()、名前の重なり、
+  # ngspice の誤りをそのまま、[ratings] で定格を足す・上書き
+  chk "kicad-plus sim: dc の名前は大文字小文字を問わない・i(電源)・i([extra] の素子)・名前の重なり・ngspice の誤り・[ratings]" "bash tests/ksim_runfile_test.sh $KICAD_LOCAL_HOME/tools/ksim $PWD/now/ksim_rf | grep -qx ok"
 else
   echo "  --  kicad-plus sim: 例題 examples/rc(回路図が KiCad 10 の形式なので KiCad 8 の版では飛ばす)"
 fi

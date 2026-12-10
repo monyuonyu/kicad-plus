@@ -54,6 +54,8 @@ note = """結果.md の冒頭に載せる説明(前提・仮定)"""
 
 [analysis]
 tran = "10u 10m"                        # または dc = "VBAT 0 30 0.1" / 無ければ op
+                                        # dc の電源の名前は大文字小文字を区別しない。[[sources]] の名前(BAT)だけでも、
+                                        # 頭文字を付けた VBAT でもよい
 options = "method=gear"                 # 必要なら
 
 [[sources]]                             # 電源・信号源(plus/minus は ネット名 / 部品.端子 / GND / 補助の点)
@@ -69,7 +71,8 @@ shift = { nominal = 0, abs = 0.15 }     # 絶対 ±0.15
 [extra]                                 # 追加の SPICE 行。{net:名前} でノード、{p:名前} で値
 spice = """
 RGPIO gpio {net:A1.9} 40
-"""
+"""                                     # 名前が回路図から作る素子(頭文字+部品番号: R1 → RR1、SW2 → RSW2)や
+                                        # [[sources]](V+名前)とぶつかると、計算の前にどれとどれかを言って止める
 
 [parts]                                 # 部品ごとの上書き
 SW1 = { state = "closed" }
@@ -79,7 +82,8 @@ DD7 {n:2} d7k 1N5231B""" }             # {n:端子番号} でその端子のノ�
 
 [[measure]]                             # kind: at / max / min / avg / final / pp / integral / integral_pos / integral_abs / absmax
 name = "出力の電流"
-signal = "i(VSENSE)"                    # v(ネット) v(A,B) v(部品.端子) i(電源名) i(部品番号) @素子[量]
+signal = "i(VSENSE)"                    # v(ネット) v(A,B) v(部品.端子) i(電源名) i(部品番号) i([extra] の素子) @素子[量]
+                                        # i() の中は大文字小文字を区別しない。tran・dc・op のどれでも同じ書き方
 kind = "at"
 at = 5e-3
 unit = "A"
@@ -91,6 +95,15 @@ title = "波形"
 signals = ["i(VSENSE)"]
 scale = 1000
 ylabel = "電流 [mA]"
+
+[ratings]                               # 部品の定格を足す・上書きする(models/ratings.toml に重ねる。同じ鍵は手順が勝つ)
+file = "my_ratings.toml"                # ratings.toml と同じ形のファイル(手順のフォルダからの相対。["a.toml", "b.toml"] も可)
+[ratings.rating."2SC2712"]              # ratings.toml と同じ形をその場で(rating・resistor・capacitor・derating)
+vceo = 50
+ic = 0.15
+src = "データシート"                     # 出典(省くと「手順の [ratings]」)
+[ratings.ref.R5]                        # 部品番号で(いちばん強い)
+p = 0.25
 
 [montecarlo]
 runs = 100                              # 回路図の Tolerance 欄(無い抵抗 ±5%、C・L ±20%)と [params] を一様分布で振る
@@ -115,8 +128,9 @@ parts = { R28 = { value = "1k" } }
 | MOSFET | Vds・Vgs・Id・損失 |
 | ヒューズ・PTC | 電流(実効値) |
 
-- 定格の出どころ: `models/ratings.toml`(値・MPN で引く。出典つき)→ MPN や値の「1/4W」「/50V」→ 回路図の Power・Voltage 欄。
-  分からない部品は「判定できなかったもの」に並ぶので、ratings.toml に足す。
+- 定格の出どころ: 手順の `[ratings.ref.部品番号]` → `models/ratings.toml` と手順の `[ratings]`(値・MPN で引く。出典つき)
+  → MPN や値の「1/4W」「/50V」→ 回路図の Power・Voltage 欄。
+  分からない部品は「判定できなかったもの」に並ぶので、手順の `[ratings]` か ratings.toml に足す。
 - 余裕の目安(ratings.toml の `[derating]`、手順ファイルの `[stress.derating]` で変更可): 損失 50%・電圧 80%・電流 80%・パルス 80%
   以下で OK、100% までは注意、超えたら NG(NG は全体の判定も NG)。部品ごとに `derate = 0.75` も書ける。
 - `[stress] kind = "pulse"`: 静電気・サージなど瞬間の現象用。電圧と、TVS のパルスのエネルギー(10/1000µs の尖頭電力×1.44ms を定格とみなす)で判定。
@@ -170,3 +184,13 @@ override = { "D7.1" = 1.0 }     # (任意)配置を変えた場合の L [nH]。[
 - DCDC は振る舞いモデル(入力が足りる間は一定電圧・効率一定)。起動・過電流保護・リップルは含まない。
 - PTC・ヒューズはトリップ・溶断を含まない(抵抗だけ)。
 - `.options rshunt=1e12` を自動で付ける(マイコン端子だけにつながる浮いたノード対策)。
+
+## 誤りの出し方
+
+- `i(名前)` の名前は、[[sources]] の名前 → 部品番号 → [extra] の素子の順に探す(大文字小文字は区別しない)。
+  電圧源・制御電圧源・コイル(V・E・H・L・F・B)は ngspice の枝の電流 `i(名前)`、抵抗・コンデンサ・電流源・半導体
+  (R・C・I・D・Q・M など)は `@名前[i]`(電流源は `[current]`、ダイオード・MOSFET は `[id]`、トランジスタは `[ic]`)に
+  読み替えて保存する。ほかの量は `@素子[量]` で直接。
+- 素子の名前の重なり(SPICE は大文字小文字を区別しない)は、計算の前に名前と、回路図・[[sources]]・[extra] の
+  どの行かを出して止める(ngspice は「circuit not parsed」で回路を読まず、前は「no such vector」しか出なかった)。
+- ngspice が回路を読めない・解析が失敗した(dc の電源が無いなど)ときは、ngspice の言葉のまま出して止める。

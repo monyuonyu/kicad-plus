@@ -336,7 +336,7 @@ class Builder:
         if c["lib"].split(":")[-1] not in ("C_Polarized", "CP"):
             return None, ""
         if not hasattr(self, "_caps"):
-            self._caps = tomllib.loads((MODELS / "ratings.toml").read_text(encoding="utf-8")).get("capacitor", {})
+            self._caps = load_ratings(self.spec).get("capacitor", {})
         mpn = part_number(c)
         d = next((d for k, d in self._caps.items() if mpn and k in mpn), None)
         if d:
@@ -474,7 +474,7 @@ def load_parasitics(spec, comps):
 
 def translate_signal(sig, b):
     """v(ネット名) v(A,B) i(R1) i(V名) → ngspice のベクトル名。@素子[i] は .save が要る"""
-    m = re.match(r'^v\((.+)\)$', sig)
+    m = re.match(r'^v\((.+)\)$', sig, re.I)
     if m:
         parts = [p.strip() for p in m.group(1).split(",")]
         nodes = [b.net(p) for p in parts]
@@ -484,9 +484,11 @@ def translate_signal(sig, b):
         return f"v({nodes[0]})", []
     if sig.startswith("@"):   # @dup[id] のように ngspice の書き方で直接指定
         return sig.lower(), [sig.lower()]
-    m = re.match(r'^i\((.+)\)$', sig)
+    m = re.match(r'^i\((.+)\)$', sig, re.I)
     if m:
-        name = m.group(1)
+        name = m.group(1).strip()
+        if name not in b.comps:   # 部品番号も大文字小文字を区別しない(i(r3) と i(R3))
+            name = next((r for r in b.comps if r.lower() == name.lower()), name)
         if name in b.comps:
             kind = b.comps[name]["lib"].split(":")[-1]
             letter, key = ("R", "i")
@@ -508,11 +510,85 @@ def translate_signal(sig, b):
                     vec = f"@i{src['name']}[current]".lower()
                     return vec, [vec]
                 return f"i(v{src['name'].lower()})", []
-        if re.match(r'^[A-Za-z][A-Za-z0-9_]*$', name) and name.upper()[0] in "VIEHBRLC":
-            return f"i({name})", []   # [extra] に書いた素子(VSENSE など)
+        ex = extra_elements(b.spec)
+        if name.lower() in ex:   # [extra] に書いた素子(VSENSE・RCOIL など)
+            return extra_current(name)
         raise SystemExit(f"電流の信号 i({name}) の {name} が分からない: 電源の名前({', '.join(s['name'] for s in b.spec.get('sources', [])) or 'なし'})"
-                         f"、部品番号(例 R3)、[extra] に書いた素子(V・I・R・L・C で始まる名前)のどれか")
+                         f"、部品番号(例 R3)、[extra] に書いた素子({', '.join(ex.values()) or 'なし'})のどれか。"
+                         "ほかの素子の量は ngspice の書き方 @素子[量](例 @rcoil[i]、@d1[id])で直接")
     return sig, []
+
+def extra_elements(spec):
+    """[extra] の SPICE の行の素子名 {小文字: 書いたままの名前}(. で始まる命令・* の注釈・+ の続きは除く)"""
+    out = {}
+    for raw in str(spec.get("extra", {}).get("spice", "")).splitlines():
+        t = raw.strip()
+        if t and t[0] not in ".*+":
+            out.setdefault(t.split()[0].lower(), t.split()[0])
+    return out
+
+
+# 素子の頭文字 → 電流のベクトル。枝の電流を持つ素子(電圧源・制御電圧源・コイル)は i(名前)、
+# 持たない素子(抵抗・コンデンサ・電流源・半導体)は @名前[量](.save が要る)
+_EXTRA_I = {"R": "i", "C": "i", "G": "i", "I": "current", "D": "id", "Q": "ic", "M": "id", "J": "id", "S": "i", "W": "i"}
+
+
+def extra_current(name):
+    n = name.lower()
+    if n[0] in "vehlf" or n[0] == "b":
+        return f"i({n})", []
+    key = _EXTRA_I.get(n[0].upper())
+    if key is None:
+        raise SystemExit(f"i({name}): {name} の電流の取り出し方が分からない。ngspice の書き方 @{n}[量] で直接書く")
+    vec = f"@{n}[{key}]"
+    return vec, [vec]
+
+
+def check_duplicates(lines, src, extra):
+    """同じ素子名が 2 回あると ngspice は回路を読まない(circuit not parsed)。前は「no such vector」しか出なかった
+    (試用のレポート: [extra] の RSW2 が回路図の SW2 から作った RSW2 とぶつかった)。どれとどれかを言って止める"""
+    origin = {}
+    for kind, ls in (("回路図", lines), ("[[sources]]", src), ("[extra]", extra)):
+        for t in "\n".join(ls).splitlines():
+            t = t.strip()
+            if t and t[0] not in ".*+":
+                origin.setdefault(t.split()[0].lower(), []).append((kind, t))
+    dup = {k: v for k, v in origin.items() if len(v) > 1}
+    if dup:
+        msg = ["素子の名前がぶつかっている(SPICE は大文字小文字を区別しない。回路図の部品は 頭文字+部品番号 の名前になる。"
+               "例 SW2 → RSW2、R1 → RR1):"]
+        for k, v in sorted(dup.items()):
+            msg.append(f"  {k}: " + " / ".join(f"{kind} 「{t}」" for kind, t in v))
+        msg.append("  [extra]・[[sources]] の名前を変える(例 RSW2 → RSW2X)")
+        raise SystemExit("\n".join(msg))
+
+
+def analysis_line(cmd, b):
+    """解析の行(dc の掃引する電源の名前)を ngspice に通る形に: 大文字小文字を区別しない(ngspice の dc は小文字で
+    探すので「VBAT is not in the circuit」になった)。[[sources]] の名前(BAT)だけでも、頭文字を付けた VBAT でもよい"""
+    if not cmd.startswith("dc "):
+        return cmd
+    toks = cmd.split()
+    srcs = {s["name"].lower(): (s.get("type", "V").upper() + s["name"]).lower() for s in b.spec.get("sources", [])}
+    for i in (1, 5):   # dc 電源 始め 終わり 刻み [電源2 始め 終わり 刻み]
+        if i < len(toks):
+            t = toks[i].lower()
+            toks[i] = srcs.get(t, t)
+    return " ".join(toks)
+
+
+NG_ERR = re.compile(r"rror|not parsed|not in the circuit|unknown|no such|singular|abort|too small", re.I)
+
+
+def ngspice_errors(out):
+    """ngspice の出力から誤りの行(stderr の前置きは外す)"""
+    keep = []
+    for o in out:
+        t = re.sub(r"^stderr\s*", "", o).strip()
+        if t and NG_ERR.search(t) and t not in keep:
+            keep.append(t)
+    return keep
+
 
 # ---------------------------------------------------------------- 測定
 
@@ -672,13 +748,52 @@ def stress_collect(b, spec):
     return out
 
 
-def load_ratings():
-    return tomllib.loads((MODELS / "ratings.toml").read_text(encoding="utf-8"))
+RATING_SECTIONS = ("rating", "resistor", "capacitor", "derating", "ref")
+
+
+def load_ratings(spec=None):
+    """定格の表: モデルの置き場の ratings.toml に、手順ファイルの [ratings] を重ねる(同じ鍵は手順が勝つ)。
+      [ratings]
+      file = "my_ratings.toml"            # ratings.toml と同じ形のファイル(手順のフォルダからの相対。並べても可)
+      [ratings.rating."2SC2712"]          # ratings.toml と同じ形をその場で(rating・resistor・capacitor・derating)
+      vceo = 50
+      [ratings.ref.R5]                    # 部品番号で(いちばん強い)
+      p = 0.25
+    src を書かなければ出典は「手順の [ratings]」"""
+    rt = tomllib.loads((MODELS / "ratings.toml").read_text(encoding="utf-8"))
+    if not spec or not spec.get("ratings"):
+        return rt
+    over = spec["ratings"]
+    files = over.get("file", [])
+    layers = []
+    for f in [files] if isinstance(files, str) else files:
+        p = Path(os.path.expanduser(f))
+        p = p if p.is_absolute() else spec["_dir"] / p
+        try:
+            layers.append((tomllib.loads(p.read_text(encoding="utf-8")), f"{p.name}"))
+        except FileNotFoundError:
+            raise SystemExit(f"[ratings] file = {f!r} が無い({p})")
+        except tomllib.TOMLDecodeError as e:
+            raise SystemExit(f"[ratings] file = {f!r}: TOML の書き方の誤り: {e}")
+    layers.append(({k: v for k, v in over.items() if k != "file"}, "手順の [ratings]"))
+    for d, where in layers:
+        for sec, tbl in d.items():
+            if sec not in RATING_SECTIONS or not isinstance(tbl, dict):
+                raise SystemExit(f"{where}: [{sec}] は使えない(使えるのは {', '.join(RATING_SECTIONS)} と file)")
+            dst = rt.setdefault(sec, {})
+            for key, v in tbl.items():
+                if isinstance(v, dict) and sec != "derating":
+                    v = dict(v)
+                    v.setdefault("src", where)
+                dst[key] = v
+    return rt
 
 
 def rating_match(c, rt):
     """定格の表にどう当たったか: "品番" / "品番の一部 <鍵>" / "値" / None"""
     val, mpn = c["value"], part_number(c)
+    if c.get("ref") in rt.get("ref", {}):
+        return "部品番号"
     for key in rt.get("rating", {}):
         if mpn and key == mpn:
             return "品番"
@@ -695,6 +810,7 @@ def part_rating(c, rt):
     val, mpn = c["value"], part_number(c)
     kind = c["lib"].split(":")[-1]
     r = {}
+    byref = rt.get("ref", {}).get(c.get("ref"))   # 手順の [ratings.ref.部品番号] がいちばん強い
     # 品番が先(値が汎用名 D_TVS のとき、値の行で別の品物の定格になっていた)
     hit = next((d for key, d in rt.get("rating", {}).items() if mpn and key in mpn), None)
     if hit is None and not generic_value(c):
@@ -718,6 +834,12 @@ def part_rating(c, rt):
         m = re.search(r'/\s*([0-9.]+)\s*V', val) or re.search(r'([0-9.]+)\s*V', c["fields"].get("Voltage", ""))
         if m:
             r["v"], r["src"] = float(m.group(1)), "値の耐圧表記" if "/" in val else "Voltage 欄"
+    if byref:
+        before = r.get("src")
+        r.update(byref)
+        keys = [k for k in byref if k not in ("src", "derate")]
+        if before and before != byref.get("src") and any(k not in keys for k in r if k not in ("src", "derate")):
+            r["src"] = f"{byref.get('src')}({'・'.join(keys)})、ほかは {before}"
     return r
 
 
@@ -741,7 +863,7 @@ STRESS_ITEMS = {
 
 def stress_table(comps, worst, spec):
     """最悪値 {(部品, 項目): 値} → 表の行と、定格が分からない部品"""
-    rt = load_ratings()
+    rt = load_ratings(spec)
     der = dict(rt.get("derating", {}))
     der.update(spec.get("stress", {}).get("derating", {}))
     pulse = spec.get("stress", {}).get("kind", "steady") == "pulse"
@@ -916,6 +1038,7 @@ def make_circuit(b, spec, rng=None, tolerances=None):
     extra = []
     for raw in spec.get("extra", {}).get("spice", "").splitlines():
         extra.append(subst(raw, b, pv))
+    check_duplicates(lines, src, extra)
     saves = set()
     for m in spec.get("measure", []):
         _, sv = translate_signal(m["signal"], b)
@@ -943,13 +1066,23 @@ def run_once(b, spec, rng=None, tolerances=None, keep=None):
     if keep:
         Path(keep).write_text(cir, encoding="utf-8")
     an = spec.get("analysis", {})
+    ngs.OUT.clear()
     ngs.load(cir)
+    if any(re.search(r"circuit not parsed|Error on line|Error:", o) for o in ngs.OUT):
+        msgs = [re.sub(r"^stderr\s*", "", o).strip() for o in ngs.OUT if o.startswith("stderr")]
+        raise SystemExit("ngspice が回路を読めなかった(circuit.cir。ngspice の言葉のまま):\n  "
+                         + "\n  ".join([m for m in msgs if m][:20] or ngs.OUT[-20:]))
+    ngs.OUT.clear()
     if "tran" in an:
-        ngs.lib.ngSpice_Command(f"tran {an['tran']}".encode())
+        cmd = f"tran {an['tran']}"
     elif "dc" in an:
-        ngs.lib.ngSpice_Command(f"dc {an['dc']}".encode())
+        cmd = analysis_line(f"dc {an['dc']}", b)
     else:
-        ngs.lib.ngSpice_Command(b"op")
+        cmd = "op"
+    ngs.lib.ngSpice_Command(cmd.encode())
+    bad = ngspice_errors(ngs.OUT)
+    if any(re.search(r"not in the circuit|rror|no such|abort", e, re.I) for e in bad):
+        raise SystemExit(f"ngspice の解析({cmd})が失敗した:\n  " + "\n  ".join(bad[:20]))
     # 必要なベクトルを取り出す
     sigs = [m["signal"] for m in spec.get("measure", [])] + [s for p in spec.get("plot", []) for s in p["signals"]]
     vecs = {s: translate_signal(s, b)[0] for s in sigs}
@@ -1058,6 +1191,7 @@ def run_variants(spec, comps, nets, out):
 
 def cmd_run(args):
     spec = load_spec(args.spec)
+    load_ratings(spec)   # [ratings] の誤りは計算の前に
     sch = Path(args.sch).resolve() if args.sch else resolve(spec, spec["schematic"])
     spec["_sch"] = str(sch)
     comps, nets = parse_netlist(export_netlist(sch))
@@ -1200,7 +1334,7 @@ def cmd_run(args):
     srows, unknown, partial, rated = [], {}, {}, set()
     if stress_runs:
         srows, unknown, der = stress_table(comps, stress_worst(stress_runs), spec)
-        rt_all = load_ratings()
+        rt_all = load_ratings(spec)
         for ref in {t[0] for t in srows}:
             how = rating_match(comps[ref], rt_all)
             if how and how.startswith("品番の一部"):
@@ -1230,7 +1364,7 @@ def cmd_run(args):
         md += [""] + [f"[{i + 1}] {t}  " for i, t in enumerate(srcs)]
         if unknown:
             md += ["", f"**未判定 {len(unknown)} 部品**(定格が分からず判定できなかった。NG 0 でもこれらは確かめていない。"
-                   "models/ratings.toml か回路図の欄(MPN・品番)に足すと判定する): "
+                   "手順の [ratings]・models/ratings.toml か回路図の欄(MPN・品番)に足すと判定する): "
                    + "、".join(f"{r}({comps[r]['value']}: {'・'.join(sorted(n))})" for r, n in sorted(unknown.items()))]
         allok &= not any(t[7] == "NG" for t in srows)
         if partial:
@@ -1314,7 +1448,7 @@ def model_notes(b):
                    + "。抵抗 0 の L は C と鳴き続ける(DCR 欄か値に「0.12Ω」を)")
     if b.assumed_esr:
         out.append("ESR を汎用品の代表値(耐圧ごとの tanδ)にした電解: " + "、".join(sorted(b.assumed_esr))
-                   + "(品番を models/ratings.toml の [capacitor] に足すとその値)")
+                   + "(品番を手順の [ratings.capacitor] か models/ratings.toml の [capacitor] に足すとその値)")
     return out
 
 

@@ -12,7 +12,8 @@ pcbsync: 回路図の変更を基板に反映する(画面の「回路図から�
   - 「部品表から除く」「実装しない(DNP)」を回路図の記号に合わせる(画面の F8 と同じ)
   - つながりが変わったネットの配線は消す(つながりの違う配線を残すと短絡になるため) → 引き直しが要るネットとして表示
   - 値・フットプリント名の違いは表示(値は直す。フットプリントの差し替えはしない)
-  - 欄(Datasheet・MPN など回路図の欄)を写す(--no-fields で写さない)
+  - 欄(Datasheet・MPN など回路図の欄)を写す(--no-fields で写さない)。新しく足す欄は KiCad の F8 と同じく
+    隠して F.Fab/B.Fab の部品の原点に置く(シルクに印刷しない)。前の版が見える文字で足した欄も隠す
   - 基板にだけある部品は表示(--delete で消す)
   - 書いたあと回路図ともう一度照合し(部品の有無・値・フットプリント・端子のネット)、さらに本物の DRC の
     --schematic-parity でも照合する(--no-drc で省く)。残りがあれば終了コード 1
@@ -39,6 +40,7 @@ sys.path.insert(0, str(HERE))
 import knetlist
 import kwork  # noqa: E402
 FPLIB = Path("/usr/share/kicad/footprints")
+MANDATORY = ("Reference", "Value", "Footprint", "Datasheet", "Description")
 
 
 def netlist(sch):
@@ -54,18 +56,51 @@ def netlist(sch):
     return comps
 
 
+def _field(f, name):
+    for fl in f.GetFields():
+        if fl.GetName() == name:
+            return fl
+    return None
+
+
+def place_new_field(f, fl):
+    """新しく足した欄を KiCad の「回路図から基板を更新」(F8)と同じ形に: 隠す・部品の面の F.Fab/B.Fab・
+    部品の原点・部品の向き・基板の文字の大きさ（KiCad 10.0.6 の board_netlist_updater.cpp）。
+    SWIG の FOOTPRINT.SetField は見える文字を F.SilkS の (0, 0) に作るので、そのままだと部品の真ん中に
+    MPN などが印刷される（試用のレポート: silk_over_copper 120 件）"""
+    fl.SetVisible(False)
+    fl.SetLayer(pcbnew.F_Fab if f.GetLayer() == pcbnew.F_Cu else pcbnew.B_Fab)
+    fl.SetPosition(f.GetPosition())
+    fl.Rotate(f.GetPosition(), f.GetOrientation())
+    b = f.GetBoard()
+    if b is not None:
+        try:
+            fl.StyleFromSettings(b.GetDesignSettings(), True)   # 10.0.6
+        except TypeError:
+            fl.StyleFromSettings(b.GetDesignSettings())         # 8.0.9
+
+
+def stray_field(f, fl):
+    """前の pcbsync が足した形の欄（見える・シルク・部品の原点ちょうど）。KiCad の F8 はこう作らない"""
+    return (fl.IsVisible() and fl.GetLayer() in (pcbnew.F_SilkS, pcbnew.B_SilkS)
+            and fl.GetPosition() == f.GetPosition())
+
+
 def set_field(f, name, text):
+    """欄の値を書く。無ければ隠した欄として足す（place_new_field）"""
+    fl = _field(f, name)
+    if fl is not None:
+        fl.SetText(text)
+        return
     try:
         f.SetField(name, text)
     except Exception:   # 8.0.9: 無ければ作る
-        for fl in f.GetFields():
-            if fl.GetName() == name:
-                fl.SetText(text)
-                return
         fl = pcbnew.PCB_FIELD(f, f.GetNextFieldId(), name)
         fl.SetText(text)
-        fl.SetVisible(False)
         f.AddField(fl)
+    fl = _field(f, name)
+    if fl is not None:
+        place_new_field(f, fl)
 
 
 def parity(sch, pcb, board=None):
@@ -305,6 +340,14 @@ def main():
                     rep["fields"].append({"ref": ref, "field": k, "old": have.get(k), "new": v})
                     say(f"  欄 {ref}.{k}: {have.get(k)!r} → {v!r}")
                     set_field(f, k, v)
+                # 前の版の pcbsync が見える文字で足した欄（F.SilkS の部品の原点）は、KiCad の F8 と同じ隠した欄に直す
+                fl = _field(f, k) if k in have else None
+                if fl is not None and k not in MANDATORY and stray_field(f, fl):
+                    place_new_field(f, fl)
+                    rep.setdefault("hidden_fields", []).append({"ref": ref, "field": k})
+            if rep.get("hidden_fields") and rep["hidden_fields"][-1]["ref"] == ref:
+                names = [h["field"] for h in rep["hidden_fields"] if h["ref"] == ref]
+                say(f"  欄を隠した {ref}: {', '.join(names)}（前の pcbsync がシルクの部品の真ん中に見える文字で足していた）")
     for v in changed_val:
         say(f"  値 {v}")
 

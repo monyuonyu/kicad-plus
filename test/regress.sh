@@ -238,6 +238,41 @@ chk "kicad-plus pcb update-from-schematic(--dry-run は C3 の値だけ、書い
 
 chk "kicad-plus pcbsync --in-place(基板を上書き、前の版は .kicad-plus/backup/ に)" "kicad-plus pcb update-from-schematic --in-place --allow-format-upgrade --no-drc --json now/pic/in.kicad_pcb > now/pic/inplace.json; grep -q '47uF/25V' now/pic/in.kicad_pcb && ls now/pic/.kicad-plus/backup/in.001-pcbsync.kicad_pcb && ! grep -q '47uF/25V' now/pic/.kicad-plus/backup/in.001-pcbsync.kicad_pcb"
 
+# 回路図で隠した欄（MPN・Tolerance）は基板でも隠す（試用のレポート: F.SilkS の部品の原点に見える文字で足され、silk_over_copper 120 件）。
+# KiCad の F8 と同じく隠して F.Fab に置く。前の版が見える文字で足した欄（F.SilkS の原点）も 2 回目で隠す
+hidden_fields() {
+  local d=now/hf
+  rm -rf $d && mkdir -p $d && cp pic/*.kicad_sch in.kicad_pcb in.kicad_pro $d/ || return 1
+  python3 - $d/in.kicad_sch <<'PY' || return 1
+import sys
+p = sys.argv[1]; s = open(p, encoding="utf-8").read(); old = '\t\t(property "Value" "22uF/25V"'
+add = "".join(f'\t\t(property "{k}" "{v}"\n\t\t\t(at 276.86 133.35 90)\n\t\t\t(effects\n\t\t\t\t(font\n\t\t\t\t\t(size 1.27 1.27)\n'
+              f'\t\t\t\t)\n\t\t\t\t(hide yes)\n\t\t\t)\n\t\t)\n' for k, v in (("MPN", "EEU-FR1E220"), ("Tolerance", "20%")))
+assert s.count(old) == 1; open(p, "w", encoding="utf-8").write(s.replace(old, add + old))
+PY
+  kicad-plus pcb update-from-schematic -o $d/out.kicad_pcb --allow-format-upgrade --no-drc --json $d/in.kicad_pcb > $d/sync.json || return 1
+  cat > $d/fields.py <<'PY'
+import sys, pcbnew
+f = pcbnew.LoadBoard(sys.argv[1]).FindFootprintByReference("C3"); want = sys.argv[2] == "hidden"
+L = {pcbnew.F_SilkS: "F.SilkS", pcbnew.F_Fab: "F.Fab"}
+got = {fl.GetName(): (fl.IsVisible(), L.get(fl.GetLayer())) for fl in f.GetFields() if fl.GetName() in ("MPN", "Tolerance")}
+assert got == {"MPN": (not want, "F.SilkS" if not want else "F.Fab"), "Tolerance": (False, "F.Fab")}, got
+print("ok")
+PY
+  kicad-python $d/fields.py $d/out.kicad_pcb hidden 2>/dev/null | grep -q ok || return 1
+  python3 - $d/out.kicad_pcb <<'PY' || return 1
+import re, sys   # 前の版の形: MPN を F.SilkS の見える文字に
+p = sys.argv[1]; s = open(p, encoding="utf-8").read()
+s2 = re.sub(r'(\(property "MPN" "EEU-FR1E220"\s*\(at [^)]*\)(?:\s*\(unlocked yes\))?\s*)\(layer "F.Fab"\)\s*\(hide yes\)', r'\1(layer "F.SilkS")', s)
+assert s2 != s; open(p, "w", encoding="utf-8").write(s2)
+PY
+  kicad-python $d/fields.py $d/out.kicad_pcb visible 2>/dev/null | grep -q ok || return 1
+  kicad-plus pcb update-from-schematic --schematic $d/in.kicad_sch --in-place --no-drc --json $d/out.kicad_pcb > $d/again.json || return 1
+  python3 -c "import json; d=json.load(open('$d/again.json')); assert d['hidden_fields']==[{'ref':'C3','field':'MPN'}] and not d['fields'], d" || return 1
+  kicad-python $d/fields.py $d/out.kicad_pcb hidden 2>/dev/null | grep -q ok
+}
+chk "pcb update-from-schematic: 回路図で隠した欄は基板でも隠す(F.Fab)。前の版がシルクに出した欄も隠す" "hidden_fields"
+
 # 部品表: 品番のリード間隔(C5 の RDE …P1 と C7 の FG18 は 2.5mm なのに 5.0mm の穴)と、部品表の値を回路図に合わせる
 mkdir -p now/bom && kicad-python tests/make_bom.py in.kicad_pcb now/bom > /dev/null 2>&1
 chk "kicad-plus bom check(C5・C7 だけ間隔の食い違い、終了コード 1)" "kicad-plus bom check now/bom/bom.kicad_pcb --json > now/bom/check.json 2>/dev/null; test \$? -eq 1 && python3 -c \"import json; d=json.load(open('now/bom/check.json')); assert sorted(p['ref'] for p in d['pitch'] if p['ok'] is False)==['C5','C7'] and sorted(p['ref'] for p in d['pitch'] if p['ok'])==['C4','C6'], d['pitch']\""

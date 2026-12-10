@@ -151,6 +151,19 @@ inplace_flow() {
   kicad-plus clean $d >/dev/null && [ ! -e $d/.kicad-plus ]
 }
 chk "段ごとの上書き(finish・route・silkfix の出力を省く。控えは .kicad-plus/backup/、基板は 1 つ)、undo・history・clean" "inplace_flow"
+# silkfix の読み込み（試用のレポート: 読めない基板で 'NoneType' … GetBoardEdgesBoundingBox で落ちた）: 名前が .kicad_pcb で
+# 終わらなくても中身で読む（kicad-route と同じ）。読めない基板・無い部品番号は理由の 1 行と終了コード（Traceback なし）
+silkfix_load() {
+  local d=now/silkload
+  rm -rf $d && mkdir -p $d && cp in.kicad_pcb $d/a.kicad_pcb.orig || return 1
+  kicad-plus silkfix $d/a.kicad_pcb.orig $d/a.kicad_pcb R10 > $d/ok.log 2>&1 || return 1
+  grep -q 'R10: ' $d/ok.log && test -s $d/a.kicad_pcb || return 1
+  printf '\xef\xbb\xbf' | cat - in.kicad_pcb > $d/bom.kicad_pcb
+  kicad-plus silkfix $d/bom.kicad_pcb R10 > $d/bom.log 2>&1; [ $? -eq 2 ] && grep -q BOM $d/bom.log && ! grep -q Traceback $d/bom.log || return 1
+  kicad-plus silkfix $d/a.kicad_pcb ZZ9 > $d/zz.log 2>&1; [ $? -eq 1 ] && grep -q 'ZZ9: 基板に無い' $d/zz.log && ! grep -q Traceback $d/zz.log || return 1
+  kicad-plus silkfix $d/a.kicad_pcb > $d/none.log 2>&1; [ $? -eq 2 ] && ! grep -q Traceback $d/none.log
+}
+chk "kicad-plus silkfix: 名前が .kicad_pcb でない基板も読む、読めない基板・無い部品番号・部品番号なしは理由と終了コード" "silkfix_load"
 chk "kicad-plus lint(デモ回路図は要確認 0 件)" "kicad-plus lint sch/interf_u.kicad_sch | grep -q '要確認'"
 # 3D モデル: 標準のライブラリにモデルの無い JST VH 横型 2 つを見つけ、--placeholder-boxes で STEP に箱が 2 つ増える（J2 は欄 Height=9.5）
 kicad-python tests/make_vh.py now/vh.kicad_pcb >/dev/null 2>&1

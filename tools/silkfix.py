@@ -49,11 +49,24 @@ def main():
         src, dst, refs = a[0], a[1], a[2:]
     else:   # 出力を省いた: 上書き
         src, dst, refs = a[0], a[0], a[1:]
-    b = pcbnew.LoadBoard(src)
+    try:
+        b = kwork.load_board(src)
+    except kwork.BoardLoadError as e:
+        print(e, file=sys.stderr)
+        return 2
+    if not refs:
+        print("部品番号を 1 つ以上渡す（例: kicad-plus silkfix 基板.kicad_pcb R1 C3）。重なっている文字は "
+              "kicad-plus drc 基板 の silk_overlap で分かる", file=sys.stderr)
+        return 2
     edge = b.GetBoardEdgesBoundingBox()
     edge.Inflate(-FM(0.5))
+    missing = 0
     for ref in refs:
         f = b.FindFootprintByReference(ref)
+        if f is None:
+            print(f"  {ref}: 基板に無い", file=sys.stderr)
+            missing += 1
+            continue
         t = f.Reference()
         obs = [bx for L, bx in boxes(b, t) if L == "pad" or L == t.GetLayer()]
         c = f.GetBoundingBox(False, False).GetCenter() if hasattr(f, "GetBoundingBox") else f.GetPosition()
@@ -86,7 +99,7 @@ def main():
     pcbnew.SaveBoard(dst, b)
     if saved:
         print(f"→ {dst}" + kwork.note(dst, saved))
-    return 0
+    return 1 if missing else 0
 
 
 if __name__ == "__main__":

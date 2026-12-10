@@ -146,6 +146,67 @@ def other_build(major):
     return None
 
 
+class BoardLoadError(Exception):
+    """基板を読めなかった（理由つき）"""
+
+
+def load_board(path):
+    """pcbnew で基板を読む。読めなければ理由つきの BoardLoadError（試用のレポート: silkfix が
+    'NoneType' object has no attribute 'GetBoardEdgesBoundingBox' で落ちた）。
+
+    pcbnew.LoadBoard は読めないとき例外を出さずに None を返す（KiCad の pcbnew_scripting_helpers.cpp が
+    例外を全部捕まえる）。None になる主な場合:
+      - 名前が .kicad_pcb で終わらない（KiCad 4 以前の形式として読もうとする）→ 中身が (kicad_pcb なら S 式で読み直す
+      - ファイルの形式がこの pcbnew より新しい（version N が大きい）
+      - 中身の書き間違い・先頭の BOM など
+    kicad-route（kicad_route）は S 式の読み手を直接使うので、名前に関わらず読める。こちらもそれに合わせる。
+    2 回目からの wx の注意（画像の読み手の重複）は捨てる"""
+    import pcbnew
+    p = Path(path)
+    if p.is_dir() or p.suffix == ".kicad_pro":   # フォルダ・プロジェクトを渡された: 同じ名前の基板
+        cand = sorted(p.glob("*.kicad_pcb")) if p.is_dir() else [p.with_suffix(".kicad_pcb")]
+        cand = [c for c in cand if c.is_file()]
+        if len(cand) != 1:
+            raise BoardLoadError(f"基板（.kicad_pcb）を 1 つに決められない: {path}")
+        p = cand[0]
+    if not p.is_file():
+        raise BoardLoadError(f"ファイルがない: {path}")
+    try:
+        with open(p, "rb") as f:
+            head = f.read(4096)
+    except OSError as e:
+        raise BoardLoadError(f"読めない: {path}（{e}）")
+    sys.stderr.flush()
+    keep = os.dup(2)
+    null = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(null, 2)
+    try:
+        b = pcbnew.LoadBoard(str(p))
+        if b is None and p.suffix != ".kicad_pcb" and head.lstrip().startswith(b"(kicad_pcb"):
+            # 名前の違いだけ。S 式の読み手で直接（中身が (kicad_pcb で始まらないと C++ の例外で落ちるので確かめてから）
+            b = pcbnew.PCB_IO_KICAD_SEXPR().LoadBoard(str(p), None)
+    finally:
+        os.dup2(keep, 2)
+        os.close(null)
+        os.close(keep)
+    if b is not None:
+        return b
+    why = []
+    if head.startswith(b"\xef\xbb\xbf"):
+        why.append("先頭に BOM（EF BB BF）が付いている。BOM なしの UTF-8 で保存し直す")
+    elif not head.lstrip().startswith(b"(kicad_pcb"):
+        why.append("KiCad の基板の形式（(kicad_pcb で始まる S 式）ではない")
+    fv = file_version(p)
+    wv = int(getattr(pcbnew, "SEXPR_BOARD_FILE_VERSION", 0) or 0)
+    if fv and wv and fv > wv:
+        why.append(f"ファイルの形式（version {fv}、KiCad {kicad_major(fv)} 以降）がこの pcbnew（version {wv}、"
+                   f"KiCad {kicad_major(wv)}）より新しい。新しい版の kicad-plus を使う")
+    if not why:
+        why.append("pcbnew が読み込みに失敗した（中身の書き間違いなど）。KiCad で開けるか、"
+                   f"kicad-cli pcb drc {p} の誤りの表示で確かめる")
+    raise BoardLoadError(f"基板を読めない: {path}\n  " + "\n  ".join(why))
+
+
 def note(board, saved):
     """上書きしたときの 1 行の案内"""
     return f"（上書き。前の版は {os.path.relpath(saved)} に控えた。戻すには kicad-plus undo {os.path.relpath(board)}）" if saved else ""

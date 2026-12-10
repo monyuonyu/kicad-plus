@@ -158,19 +158,13 @@ _PTS_CACHE = {}
 
 
 def step_points(path):
-    """STEP の CARTESIAN_POINT 全部（mm）。モデルの外形の箱を出すため（曲面の制御点・置き方の点も入るので、
-    少し大きめになりうる。入れ子の部品の置き方（変換）は見ない）"""
+    """STEP の外形の点（mm、モデルの座標）。稜線（直線・円弧・B スプライン）の上の点と、組立品の子の置き方
+    （tools/stepgeo.py）。前は CARTESIAN_POINT を全部集めていて、円柱の部品（縦の抵抗など）の XY の箱が線になり、
+    平面・軸の置き方の点で箱が大きくなった（試用のレポート）"""
     if path in _PTS_CACHE:
         return _PTS_CACHE[path]
-    pts = []
-    try:
-        text = Path(path).read_text(errors="replace")
-    except OSError:
-        return None
-    unit = 25.4 if re.search(r"CONVERSION_BASED_UNIT\s*\(\s*'INCH'", text, re.I) else 1.0
-    for m in re.finditer(r"CARTESIAN_POINT\s*\(\s*'[^']*'\s*,\s*\(\s*([-\d.Ee+]+)\s*,\s*([-\d.Ee+]+)\s*,\s*([-\d.Ee+]+)\s*\)", text):
-        pts.append(tuple(float(v) * unit for v in m.groups()))
-    _PTS_CACHE[path] = pts or None
+    import stepgeo
+    _PTS_CACHE[path] = stepgeo.step_points(path)
     return _PTS_CACHE[path]
 
 
@@ -227,9 +221,10 @@ def model_extent(path, offset=(0, 0, 0), rotate=(0, 0, 0), scale=(1, 1, 1)):
     pts = vrml_points(path) if is_vrml(path) else step_points(path)
     if not pts:
         return None
-    xs, ys, zs = [p[0] for p in pts], [p[1] for p in pts], [p[2] for p in pts]
-    corners = [transform((x, y, z), offset, rotate, scale)
-               for x in (min(xs), max(xs)) for y in (min(ys), max(ys)) for z in (min(zs), max(zs))]
+    if len(pts) > 200000:   # 多すぎれば箱の角だけ（回転が 90° の倍数でなければ少し大きめ）
+        xs, ys, zs = [p[0] for p in pts], [p[1] for p in pts], [p[2] for p in pts]
+        pts = [(x, y, z) for x in (min(xs), max(xs)) for y in (min(ys), max(ys)) for z in (min(zs), max(zs))]
+    corners = [transform(p, offset, rotate, scale) for p in pts]
     X, Y, Z = [c[0] for c in corners], [-c[1] for c in corners], [c[2] for c in corners]
     return min(X), min(Y), max(X), max(Y), min(Z), max(Z)
 

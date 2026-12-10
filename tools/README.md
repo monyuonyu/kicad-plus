@@ -17,6 +17,7 @@
 | knetlist.py | `kicad-plus netlist 回路図|基板 [--json]` | ネットリストを JSON に(回路図は kicadxml から、基板はパッドのネットから) |
 | silkfix.py | `kicad-plus silkfix 入力 出力 部品番号 ...` | 部品番号の文字を重ならない所へ(広く探す) |
 | ksim/ | `kicad-plus sim run 手順.toml` | 回路図から自動で組む ngspice シミュレーション(`ksim/README.md`) |
+| stepgeo.py | — | STEP の外形の点（稜線の直線・円弧・B スプラインと組立品の置き方）。mech check-models・mech export の高さが使う |
 | sx.py / geo.py | — | KiCad の S 式の読み書き、記号の端子座標 |
 | ngs.py | — | libngspice を ctypes で使う最小限の部品 |
 

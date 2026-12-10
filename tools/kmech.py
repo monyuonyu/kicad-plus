@@ -12,7 +12,9 @@ kmech: 機構（箱・FreeCAD）との受け渡し（kicad-plus mech。2026-12-0
       （mating_space。表の値はおおよそ。欄 MatingSpace = "長さ+曲げ" か基板の隣の mech.toml の [mating.ref]・[mating.footprint]）
   kicad-plus mech check-models <基板> [--all] [--tol 0.5] [--center-tol 1.0] [--json]
       3D モデルの外形（置き方のあとの XY の箱）と中庭（F.CrtYd）の外形の、辺ごとのはみ出しと中心のずれ。
-      ずれ・90° の回し忘れ・単位の誤りらしいものに印（あれば終了コード 1）
+      ずれ・90° の回し忘れ・単位の誤りらしいものに印（あれば終了コード 1）。モデルの外形は KiCad と同じ置き方
+      （拡大 → X・Y・Z の回転 → ずらす。VRML は 1 = 2.54 mm）のあとの稜線の点で測る（tools/stepgeo.py）。
+      はみ出しは本物のことが多い: コネクタ・モジュールの口を基板の縁から出すなら意図どおり
   kicad-plus mech import <機構.json> [-o 出力.kicad_pcb] [--board 元の基板] [--keep-outline]
       機構の JSON（外形と穴の位置・径）から、基板の外形（Edge.Cuts）と取付穴を作る。
       --board を省くと新しい基板（-o を省くと <JSON の名前>.kicad_pcb）。--board があればその基板に足す
@@ -485,10 +487,15 @@ def check_models(a):
             flags.append("outside")
         if math.hypot(*centre) > a.center_tol:
             flags.append("offset")
-        if abs(cw - ch) > 0.2 * max(cw, ch) and abs(mw - mh) > 0.2 * max(mw, mh) and \
+        # 90° の回し忘れ: 外形もモデルも細長く、縦横を入れ替えたほうがずっと合う。どちらかの幅がほぼ 0（線・面だけの
+        # モデル）なら縦横の比べ方は当てにならないので見ない
+        thin = min(mw, mh) < 0.05 * max(mw, mh, 1e-9) or min(cw, ch) < 0.05 * max(cw, ch, 1e-9)
+        if not thin and abs(cw - ch) > 0.2 * max(cw, ch) and abs(mw - mh) > 0.2 * max(mw, mh) and \
                 abs(mw - ch) + abs(mh - cw) < 0.5 * (abs(mw - cw) + abs(mh - ch)):
             flags.append("rotated")
-        if mw * mh < 0.1 * cw * ch or mw * mh > 10 * cw * ch:
+        # 桁違い（inch と mm の 25.4 倍、m と mm の 1000 倍など）: 対角の長さの比で（面積だと線のモデルが 0 になる）
+        md, cd = math.hypot(mw, mh), math.hypot(cw, ch)
+        if cd > 0 and (md < cd / 5 or md > cd * 5):
             flags.append("scale")
         flagged += bool(flags)
         mp = info.get("mapped") if info.get("mapped") and info["mapped"]["found"] else None
@@ -501,7 +508,8 @@ def check_models(a):
     else:
         print(f"3D モデルの置き方: {len(out)} 個を中庭の外形と比べた（はみ出し mm: + は外へ、- は内側。"
               f"印は はみ出し > {a.tol:g}、中心のずれ > {a.center_tol:g}、回し忘れ・単位らしいもの）")
-        words = {"outside": "はみ出し", "offset": "中心がずれている", "rotated": "90° 回っているらしい", "scale": "大きさが桁違い（単位・拡大）"}
+        words = {"outside": "はみ出し（コネクタ・モジュールの口を縁の外へ出すなら意図どおりかも）", "offset": "中心がずれている",
+                 "rotated": "90° 回っているらしい", "scale": "大きさが桁違い（単位・拡大）"}
         for r in out:
             if not r["flags"] and not a.all:
                 continue

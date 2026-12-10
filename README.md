@@ -162,6 +162,9 @@ Not included: Python itself (`python3`, present on Ubuntu from the start) and th
   set `export KICAD_LOCAL_BUILD=<extracted folder>/build`.
 - `DEPENDS-apt.txt` lists where the bundled libraries and the libraries used from the OS came from (apt package names).
 - `kicad-plus --version` prints the kicad-plus version and the versions of the base KiCad and of upstream KiCad (also in `BUILD_INFO.txt`).
+  Releases: pass the tags you are going to publish to the `Build and test` workflow (input `tags`, e.g. `v10.0.6-plus.17 v8.0.9-plus.12`)
+  so `VERSION` is the tag; if you forget, `publish.yml` rewrites `VERSION` to the tag when the build is from the tag's commit
+  (`package/release_version.sh`) and refuses otherwise.
 - `kicad-plus test` (the regression tests) skips, with the reason, the checks that need upstream KiCad's part libraries
   (symbols, footprints and 3dmodels under `/usr/share/kicad`) when they are absent (lines starting with `--`; not counted as NG).
   Install upstream KiCad of the same series to run them all.

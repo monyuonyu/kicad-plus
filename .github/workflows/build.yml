@@ -3,6 +3,15 @@ name: Build and test
 on:
   # 非公開の間は自動ビルドの時間に上限があるので、手で走らせる（gh workflow run build.yml）
   workflow_dispatch:
+    inputs:
+      tags:
+        # 配布物の VERSION・kicad-plus --version に入れる版。リリースのタグは publish.yml が公開のときに打つので、
+        # ビルドの時点ではまだ無く、git describe だと前のタグからの「v10.0.6-plus.16-3-gd829dd6」になる（plus.17 で実際に出た）。
+        # 出すつもりのタグを渡すと、その版のものをそのまま VERSION にする（版の合わないタグは使わない）。
+        # 空ならこれまでどおり git describe（publish.yml が公開のときに直す）
+        description: "出すつもりのリリースのタグ（空白で区切って版ごとに。例 v10.0.6-plus.17 v8.0.9-plus.12）。空なら git describe"
+        required: false
+        default: ""
 
 jobs:
   build:
@@ -126,7 +135,14 @@ jobs:
       # 回帰試験が落ちても、配布物は作って確かめる（どちらも落ちれば、この回は失敗として残る）
       - name: Package (tar.gz)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: package/linux.sh "$HOME/src/build-${{ matrix.version }}" dist ${{ matrix.version }}
+        env:
+          TAGS: ${{ inputs.tags }}
+        run: |
+          for t in $TAGS; do
+            case "$t" in "v${{ matrix.version }}-plus."*) export KJP_VERSION=$t ;; esac
+          done
+          echo "VERSION: ${KJP_VERSION:-(git describe)}"
+          package/linux.sh "$HOME/src/build-${{ matrix.version }}" dist ${{ matrix.version }}
 
       - name: Test the package (extracted, with the build hidden)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

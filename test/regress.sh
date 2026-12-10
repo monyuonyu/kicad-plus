@@ -438,6 +438,15 @@ else
 fi
 chk "kicad-plus view --net PC-CLOCK*（先頭の / なし）でも強調する" "kicad-plus view now/netname/in.kicad_pcb -o now/netname/v.png --net 'PC-CLOCK*' --json > now/netname/v.json 2>/dev/null && python3 -c \"import json; d=json.load(open('now/netname/v.json')); assert d['nets'] == ['/PC-CLOCK*'] and d['net_notes'], d\""
 
+# 読むだけのコマンド（回路図の PDF 書き出し・netlist）はプロジェクトの .kicad_prl / .kicad_pro を書き換えない
+# （kicad-cli は閉じるときに書いていた。git の差分に出た: 2026-12-10 の報告）
+if [ "${kmajor:-0}" -ge 10 ] 2>/dev/null; then
+  mkdir -p now/prl && cp sch/interf_u.kicad_sch sch/interf_u.kicad_pro now/prl/ && printf '{\n  "meta": {\n    "filename": "interf_u.kicad_prl",\n    "version": 3\n  }\n}\n' > now/prl/interf_u.kicad_prl
+  chk "sch export pdf・netlist で .kicad_prl・.kicad_pro が変わらない" "(cd now/prl && md5sum interf_u.kicad_prl interf_u.kicad_pro > ../prl.md5) && kicad-plus cli sch export pdf -o now/prl/o.pdf now/prl/interf_u.kicad_sch >/dev/null 2>&1 && kicad-plus netlist now/prl/interf_u.kicad_sch --json >/dev/null 2>&1 && test -s now/prl/o.pdf && (cd now/prl && md5sum -c --quiet ../prl.md5)"
+else
+  echo "  --  読むだけのコマンドで .kicad_prl が変わらない: 材料の回路図が KiCad 10 の形式なので飛ばした（この版は ${kmajor:-?}）"; skips=$((skips+1))
+fi
+
 # プロジェクトのロック(~<名前>.kicad_pro.lck)を残さない(kicad_route は前は終わるときに外さなかった)
 chk "プロジェクトのロック(~*.kicad_pro.lck)が残っていない" "test -z \"\$(find . -name '~*.lck' -newer now/in.rpt)\""
 

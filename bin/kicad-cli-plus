@@ -37,4 +37,39 @@ export KICAD10_TEMPLATE_DIR=/usr/share/kicad/template
 if [ "$1" = pcb ] && [ "$2" = update-from-schematic ]; then
   shift 2; PATH="$KICAD_LOCAL_HOME/bin:$PATH" exec kicad-python "$KICAD_LOCAL_HOME/tools/pcbsync.py" "$@"
 fi
-exec "$KICAD_LOCAL_BUILD/kicad/kicad-cli" "$@"
+# kicad-cli writes the project's local settings (.kicad_prl, sometimes .kicad_pro) when it closes
+# the project, even for a command that only reads (sch export pdf, netlist): they showed up in git
+# (report 2026-12-10). They are put back as they were, except for the commands that are meant to
+# change files (upgrade, --save-board)
+protect=1
+case " $* " in *" upgrade "*|*" --save-board "*) protect=0 ;; esac
+saved=()
+if [ "$protect" = 1 ]; then
+  keep=$(mktemp -d)
+  for a in "$@"; do
+    case "$a" in *.kicad_sch|*.kicad_pcb|*.kicad_pro)
+      [ -f "$a" ] || continue
+      for f in "${a%.*}.kicad_prl" "${a%.*}.kicad_pro"; do
+        n=${#saved[@]}
+        if [ -f "$f" ]; then cp -p -- "$f" "$keep/$n" || continue; else : > "$keep/$n.none"; fi
+        saved+=("$f")
+      done ;;
+    esac
+  done
+fi
+if [ ${#saved[@]} -eq 0 ]; then
+  [ -n "$keep" ] && rmdir "$keep" 2>/dev/null
+  exec "$KICAD_LOCAL_BUILD/kicad/kicad-cli" "$@"
+fi
+"$KICAD_LOCAL_BUILD/kicad/kicad-cli" "$@"
+rc=$?
+for n in "${!saved[@]}"; do
+  f=${saved[$n]}
+  if [ -e "$keep/$n.none" ]; then
+    rm -f -- "$f"                                   # it was not there: not left behind
+  elif ! cmp -s -- "$keep/$n" "$f"; then
+    cp -p -- "$keep/$n" "$f"
+  fi
+done
+rm -rf -- "$keep"
+exit $rc

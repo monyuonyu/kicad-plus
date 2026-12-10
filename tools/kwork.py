@@ -181,10 +181,17 @@ def load_board(path):
     null = os.open(os.devnull, os.O_WRONLY)
     os.dup2(null, 2)
     try:
-        b = pcbnew.LoadBoard(str(p))
+        try:
+            b = pcbnew.LoadBoard(str(p))
+        except (OSError, RuntimeError):   # 8.0.9 は知らない拡張子で None でなく OSError("Unknown file type")
+            b = None
         if b is None and p.suffix != ".kicad_pcb" and head.lstrip().startswith(b"(kicad_pcb"):
             # 名前の違いだけ。S 式の読み手で直接（中身が (kicad_pcb で始まらないと C++ の例外で落ちるので確かめてから）
-            b = pcbnew.PCB_IO_KICAD_SEXPR().LoadBoard(str(p), None)
+            io = getattr(pcbnew, "PCB_IO_KICAD_SEXPR", None) or getattr(pcbnew, "PCB_PLUGIN")
+            try:
+                b = io().LoadBoard(str(p), None)
+            except (OSError, RuntimeError):
+                b = None
     finally:
         os.dup2(keep, 2)
         os.close(null)

@@ -142,6 +142,15 @@ t_step_o() {
 
 t_patches_list() { rc_is 0 kicad-plus patches; [ "$(wc -l < "$W/log")" -gt 20 ] || die "短すぎる"; }
 
+t_view_args() {
+  board 基板; local f="$W/基板.kicad_pcb"
+  rc_is 2 kicad-plus view "$f" --region 1,2 -o "$W/a.png"; said 'region'
+  rc_is 2 kicad-plus view "$f" --region 5,5,5,9 -o "$W/a.png"
+  rc_is 2 kicad-plus view "$f" --layers 無い.Cu -o "$W/a.png"; said 'top_layer'
+  rc_is 4 kicad-plus view "$f" -o "$W/a.知らない"; [ ! -e "$W/a.png" ] || die "画像を書いた"
+  rc_is 0 kicad-plus view "$f" --layers F.Cu --region 200,120,150,80 -o "$W/絵/a.png" --json; [ -s "$W/絵/a.png" ] || die "無い"
+}
+
 declare -F "t_$name" > /dev/null || die "その試験は無い: $name"
 "t_$name"
 echo ok

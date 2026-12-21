@@ -53,10 +53,25 @@ def mm(v):
 
 
 def run_drc(path):
-    out = Path(tempfile.mkdtemp()) / "drc.json"
-    subprocess.run(["kicad-cli-plus", "pcb", "drc", "--format", "json", "-o", str(out), str(path)],
-                   capture_output=True, text=True)
-    return json.loads(out.read_text(encoding="utf-8")) if out.exists() else {}
+    """DRC の結果。動かなければ理由を出して終了コード 2（違反が無いように見える画像を作らない）"""
+    with tempfile.TemporaryDirectory() as t:
+        out = Path(t) / "drc.json"
+        r = subprocess.run(["kicad-cli-plus", "pcb", "drc", "--format", "json", "-o", str(out), str(path)],
+                           capture_output=True, text=True)
+        if not out.exists():
+            sys.stderr.write(f"DRC を実行できない: {path}\n{r.stdout}{r.stderr}")
+            sys.exit(2)
+        return json.loads(out.read_text(encoding="utf-8"))
+
+
+def parse_region(text):
+    """「x0,y0,x1,y1」（mm）→ 左上・右下の順の 4 つの数。形が違えば None"""
+    try:
+        x0, y0, x1, y1 = (float(v) for v in text.split(","))
+    except ValueError:
+        return None
+    x0, y0, x1, y1 = min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)
+    return (x0, y0, x1, y1) if x1 - x0 > 0 and y1 - y0 > 0 else None
 
 
 class Canvas:
@@ -93,6 +108,9 @@ def main():
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
     path = Path(a.board)
+    region = parse_region(a.region) if a.region else None
+    if a.region and region is None:
+        ap.error(f"--region は 左,上,右,下 の 4 つの数（mm）: {a.region}")
     if not path.is_file():
         sys.stderr.write(f"基板がない: {path}\n")
         return 2
@@ -113,7 +131,11 @@ def main():
     names = {l: board.GetLayerName(l) for l in cu}
     std = {l: pcbnew.BOARD.GetStandardLayerName(l) for l in cu}
     if a.layers:
-        want = set(a.layers.split(","))
+        want = {w.strip() for w in a.layers.split(",") if w.strip()}
+        unknown = sorted(want - set(names.values()) - set(std.values()))
+        if unknown or not want:
+            sys.stderr.write(f"銅の層 {', '.join(unknown) or '（空）'} は無い。この基板の銅の層: {', '.join(names[l] for l in cu)}\n")
+            return 2
         cu = [l for l in cu if names[l] in want or std[l] in want]
     color = {}
     for i, l in enumerate(cu):
@@ -123,8 +145,8 @@ def main():
         return any(fnmatch.fnmatchcase(net, pat) or fnmatch.fnmatchcase(knetlist.unescape(net), pat) for pat in a.net)
 
     # 描く範囲
-    if a.region:
-        x0, y0, x1, y1 = (float(v) for v in a.region.split(","))
+    if region:
+        x0, y0, x1, y1 = region
     else:
         bb = board.GetBoardEdgesBoundingBox()
         if bb.GetWidth() == 0:
@@ -247,7 +269,12 @@ def main():
             c.d.ellipse([x - r, y - r, x + r, y + r], outline=MARK, width=3)
             c.d.text((x + r + 2, y - r), str(mk["no"]), fill=MARK, font=f, stroke_width=2, stroke_fill=(255, 255, 255))
 
-    c.img.save(out)
+    try:
+        out.resolve().parent.mkdir(parents=True, exist_ok=True)
+        c.img.save(out)
+    except (OSError, ValueError) as e:   # ValueError: 知らない拡張子
+        sys.stderr.write(f"画像を書けなかった: {out}（{getattr(e, 'strerror', None) or e}）\n")
+        return 4
     info = {"image": str(out), "region_mm": [round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)],
             "pixels_per_mm": round(c.scale, 3), "layers": [names[l] for l in cu], "nets": a.net, "net_notes": net_notes, "marks": marks}
     if a.json:

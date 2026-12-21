@@ -465,6 +465,8 @@ fchk view_args "kicad-plus view: --region・--layers の誤り、書けない出
 fchk view_arc "kicad-plus view: 円弧の配線を円弧で描く（両端を結ぶ直線でなく）"
 fchk net_brackets "ネット名の [ ]（DATA[0]）を --net・ネットクラスの割り当てで文字として比べる"
 fchk netclass_priority "ネットクラスが重なるネットは、KiCad と同じく優先順位の高いクラスの幅と比べる（drc --strict）"
+fchk models_order "kicad-plus models --assign: 引数の順を問わず元の基板を変えない（-o に値が無ければ使い方の誤り）"
+fchk rebuild_rc "kicad-plus rebuild: ビルドに失敗したら終了コードも失敗"
 
 # プロジェクトのロック(~<名前>.kicad_pro.lck)を残さない(kicad_route は前は終わるときに外さなかった)
 chk "プロジェクトのロック(~*.kicad_pro.lck)が残っていない" "test -z \"\$(find . -name '~*.lck' -newer now/in.rpt)\""

@@ -252,12 +252,12 @@ case "$cmd" in
   bom) exec kicad-python "$KICAD_LOCAL_HOME/tools/kbom.py" "$@" ;;
   models)
     # --assign: 割り当て表（3dmodels.toml）のモデルを基板に書き込む（-o を省くと上書き。前の版は .kicad-plus/backup/）
-    args=(); assign=""; out=""
-    while [ $# -gt 0 ]; do
-      case "$1" in --assign) assign=1 ;; -o|--output) out=$2; shift ;; *) args+=("$1") ;; esac; shift
-    done
+    # 引数の順は問わない（前は最初の引数を基板、-o の値を 2 つ目とみたので、「--json 基板 --assign -o 出力」で
+    # 出力の側を読み、基板の側に書こうとした。値の無い -o は上書きになった）
+    args=(); assign=""
+    for a in "$@"; do [ "$a" = --assign ] && assign=1 || args+=("$a"); done
     if [ -n "$assign" ]; then
-      exec kicad-python "$KICAD_LOCAL_HOME/tools/k3d.py" assign "${args[0]}" ${out:+"$out"} "${args[@]:1}"
+      exec kicad-python "$KICAD_LOCAL_HOME/tools/k3d.py" assign "${args[@]}"
     fi
     KJP_3D_ALL=1 exec kicad-python "$KICAD_LOCAL_HOME/tools/k3d.py" check "${args[@]}" ;;
   ingest) exec kicad-python "$KICAD_LOCAL_HOME/tools/kingest.py" "$@" ;;
@@ -345,7 +345,8 @@ PY
     base=10.0.6
     [ -x "$BUILD/kicad/kicad-cli" ] && case "$(KICAD_RUN_FROM_BUILD_DIR=1 "$BUILD/kicad/kicad-cli" version 2>/dev/null | tail -1)" in 8.*) base=8.0.9 ;; esac
     cat "$PATCHES/$base/README.md" ;;
-  rebuild) cd "$BUILD" && ninja -j5 kicad-cli pcbnew_kiface eeschema_kiface cvpcb_kiface kicad_route kicad_gerber pcbnew/_pcbnew.so s3d_plugin_vrml s3d_plugin_oce s3d_plugin_idf 2>&1 | tail -2 ;;
+  rebuild) cd "$BUILD" && ninja -j5 kicad-cli pcbnew_kiface eeschema_kiface cvpcb_kiface kicad_route kicad_gerber pcbnew/_pcbnew.so s3d_plugin_vrml s3d_plugin_oce s3d_plugin_idf 2>&1 | tail -20
+    exit "${PIPESTATUS[0]}" ;;   # tail でなく ninja の終了コード（前はビルドに失敗しても 0）
   test) exec "$KICAD_LOCAL_HOME/test/regress.sh" ;;
   *) echo "不明な命令: $cmd"; usage; exit 2 ;;
 esac

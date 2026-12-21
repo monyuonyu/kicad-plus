@@ -193,6 +193,20 @@ json.dump(p, open(sys.argv[1], 'w'))" "$W/基板.kicad_pro"
   grep '"net": "/pic_sockets/VCC_PIC"' -A1 "$W/log" | grep -q 強い || die "弱い方のクラスで見た"
 }
 
+t_models_order() {
+  local fp; board 基板; board 出力; : > "$W/部品.step"; cp in.kicad_pcb "$W/元"
+  printf '[ref]\nR1 = "部品.step"\n' > "$W/3dmodels.toml"
+  rc_is 2 kicad-plus models "$W/基板.kicad_pcb" --assign -o
+  rc_is 0 kicad-plus models --json "$W/基板.kicad_pcb" --assign -o "$W/出力.kicad_pcb"
+  cmp -s "$W/元" "$W/基板.kicad_pcb" || die "元の基板が変わった"
+  grep -q '部品.step' "$W/出力.kicad_pcb" || die "割り当てが入っていない"
+}
+
+t_rebuild_rc() {   # 本物のビルドはしない（偽の ninja）
+  mkdir "$W/bin"; printf '#!/bin/sh\necho だめ; exit 7\n' > "$W/bin/ninja"; chmod +x "$W/bin/ninja"
+  PATH="$W/bin:$PATH" rc_is 7 kicad-plus rebuild; said 'だめ'
+}
+
 declare -F "t_$name" > /dev/null || die "その試験は無い: $name"
 "t_$name"
 echo ok

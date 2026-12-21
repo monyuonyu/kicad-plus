@@ -717,7 +717,8 @@ def main():
     pr.add_argument("--boxes", action="store_true", help="割り当て後も無いモデルを箱に")
     pr.add_argument("--step", action="store_true",
                     help="STEP 用: VRML（.wrl）のモデルを同じ名前の STEP に差し替え、無ければ箱に（KiCad の STEP は VRML を使えない）")
-    asg = sp.add_parser("assign"); asg.add_argument("pcb"); asg.add_argument("out", nargs="?")
+    asg = sp.add_parser("assign", prog="kicad-plus models --assign"); asg.add_argument("pcb"); asg.add_argument("out", nargs="?")
+    asg.add_argument("-o", "--output", dest="output")
     asg.add_argument("--map"); asg.add_argument("--json", action="store_true")
     for q in (x, pr):
         q.add_argument("--height", type=float, default=5.0, help="欄が無い部品の箱の高さ mm(既定 5)")
@@ -748,6 +749,7 @@ def main():
         apply_map(b, rows, m)
         return 1 if show(rows, a.json) else 0
     if a.cmd == "assign":
+        a.out = a.output or a.out
         return assign(a, b, rows, m)
     boxes = a.cmd == "boxes" or a.boxes
     stepmode = a.cmd == "prepare" and a.step

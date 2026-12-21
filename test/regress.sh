@@ -450,6 +450,7 @@ fi
 # 失敗を失敗と言うか・元の物を壊さないか（tests/failures_test.sh。1 件ずつ）
 fchk() { chk "$2" "bash tests/failures_test.sh $1"; }
 fchk route_schema "kicad-route は起動のたびに schema の Error を出さない"
+fchk silkfix_help "kicad-plus silkfix --help は使い方（値の無い --r・知らない引数は終了コード 2）"
 
 # プロジェクトのロック(~<名前>.kicad_pro.lck)を残さない(kicad_route は前は終わるときに外さなかった)
 chk "プロジェクトのロック(~*.kicad_pro.lck)が残っていない" "test -z \"\$(find . -name '~*.lck' -newer now/in.rpt)\""

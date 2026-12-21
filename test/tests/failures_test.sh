@@ -23,6 +23,14 @@ t_route_schema() {   # 起動のたびに schema の Error を出さない（外
   ! grep -q 'schema file' "$W/log" || die "schema の Error が出る"
 }
 
+t_silkfix_help() {   # --help はファイルの名前でなく使い方（外部の評価の O7）。値の無い --r・知らない引数も使い方の誤り
+  rc_is 0 kicad-plus silkfix --help; said '^使い方: kicad-plus silkfix'; said '出力を省くか'
+  board 基板
+  rc_is 2 kicad-plus silkfix "$W/基板.kicad_pcb" R1 --r
+  rc_is 2 kicad-plus silkfix "$W/基板.kicad_pcb" R1 --no-such-option
+  rc_is 0 kicad-plus silkfix "$W/基板.kicad_pcb" --r 5 R1; said 'R1:'
+}
+
 declare -F "t_$name" > /dev/null || die "その試験は無い: $name"
 "t_$name"
 echo ok

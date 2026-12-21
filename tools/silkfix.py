@@ -5,11 +5,13 @@ silkfix: 部品番号の文字を、ほかのシルク・端子・基板の縁�
   出力を省くか入力と同じ名前にすると上書き（前の版は .kicad-plus/backup/ に。kicad-plus undo で戻す）
   部品の中心から近い順に、半径 r mm までの格子(0.25mm)と 横/縦 を試す。
 """
+import argparse
 import sys, math
 from pathlib import Path
 import pcbnew
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import jaargs  # noqa: E402,F401  argparse の誤り・見出しを日本語に
 import kwork  # noqa: E402
 
 MM, FM = pcbnew.ToMM, pcbnew.FromMM
@@ -38,10 +40,13 @@ def boxes(b, skip_text):
 
 
 def main():
-    a = sys.argv[1:]
-    r = 10.0
-    if "--r" in a:
-        i = a.index("--r"); r = float(a[i + 1]); del a[i:i + 2]
+    ap = argparse.ArgumentParser(prog="kicad-plus silkfix",
+                                 usage="kicad-plus silkfix <入力> [出力] 部品番号 ... [--r mm]", description=__doc__.strip().split("\n")[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__.strip().split("\n", 1)[1])
+    ap.add_argument("args", nargs="*", metavar="入力 [出力] 部品番号")
+    ap.add_argument("--r", type=float, default=10.0, metavar="mm", help="探す半径（既定 10）")
+    o = ap.parse_intermixed_args()
+    a, r = o.args, o.r
     if not a:
         print(__doc__.strip())
         return 2

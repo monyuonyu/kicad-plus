@@ -46,7 +46,9 @@ def l_plane(d):
 
 
 def analyze(board_path, net, hub):
-    b = pcbnew.LoadBoard(board_path)
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    import kwork
+    b = kwork.open_board(board_path)
     h = MM(b.GetDesignSettings().GetBoardThickness())
     cu_t = 0.035
     G = {}   # 節点 → [(相手, L nH, R mΩ, 長さ mm)]
@@ -55,7 +57,6 @@ def analyze(board_path, net, hub):
         G.setdefault(a, []).append((c, L, R, ln))
         G.setdefault(c, []).append((a, L, R, ln))
 
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     import knetlist   # GND でも /GND でも（先頭の「/」は回路図の一番上の階層の印）
     name, why = knetlist.resolve_net(b.GetNetsByName().keys(), net)
     if name and why:

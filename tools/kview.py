@@ -97,7 +97,8 @@ def main():
         sys.stderr.write(f"基板がない: {path}\n")
         return 2
     out = Path(a.out) if a.out else path.with_name(path.stem + "_view.png")
-    board = pcbnew.LoadBoard(str(path))
+    import kwork
+    board = kwork.open_board(path)
     # --net は GND でも /GND でも（回路図の一番上の階層のネットは先頭が「/」）。当たる形に読み替えて、そう言う
     import knetlist
     net_notes = []

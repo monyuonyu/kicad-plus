@@ -5,6 +5,7 @@
 set -u
 name=$1
 top=$PWD
+export KICAD_LOCAL_HOME=${KICAD_LOCAL_HOME:-$(cd .. && pwd)} PATH="${KICAD_LOCAL_HOME:-$(cd .. && pwd)}/bin:$PATH"
 W="$top/now/失敗/$name 1"
 rm -rf "$W"; mkdir -p "$W"
 die() { echo "NG: $*" >&2; exit 1; }
@@ -29,6 +30,32 @@ t_silkfix_help() {   # --help はファイルの名前でなく使い方（外�
   rc_is 2 kicad-plus silkfix "$W/基板.kicad_pcb" R1 --r
   rc_is 2 kicad-plus silkfix "$W/基板.kicad_pcb" R1 --no-such-option
   rc_is 0 kicad-plus silkfix "$W/基板.kicad_pcb" --r 5 R1; said 'R1:'
+}
+
+t_broken_board() {   # pcbnew.LoadBoard は読めないとき None を返すだけ。どの命令も理由と終了コード 2
+  local f
+  head -c 60000 in.kicad_pcb > "$W/途中.kicad_pcb"
+  : > "$W/空.kicad_pcb"
+  echo 'これは基板ではない' > "$W/文.kicad_pcb"
+  printf '{"outline":{"rect":{"width":30,"height":20}}}' > "$W/箱.json"
+  for f in 途中 空 文; do
+    f="$W/$f.kicad_pcb"
+    rc_is 2 kicad-plus view "$f" -o "$W/v.png"; said '基板を読めない'
+    rc_is 2 kicad-plus models "$f"; said '基板を読めない'
+    rc_is 2 kicad-plus netlist "$f"; said '基板を読めない'
+    rc_is 2 kicad-plus finish fill "$f" "$W/o.kicad_pcb"; said '基板を読めない'
+    rc_is 2 kicad-plus autoroute "$f" "$W/o.kicad_pcb"; said '基板を読めない'
+    rc_is 2 kicad-plus mech export "$f" -o "$W/m.json"; said '基板を読めない'
+    rc_is 2 kicad-plus mech check-models "$f"; said '基板を読めない'
+    rc_is 2 kicad-plus mech import "$W/箱.json" --board "$f" -o "$W/o.kicad_pcb"; said '基板を読めない'
+    rc_is 2 kicad-plus bom check "$f"; said '基板を読めない'
+    rc_is 2 kicad-python "$KICAD_LOCAL_HOME/tools/ksim/pcbpar.py" "$f" GND R1.1; said '基板を読めない'
+    rc_is 2 kicad-plus why "$f"
+    rc_is 2 kicad-plus step "$f" "$W/s.step"; said '基板を読めない'
+    rc_is 2 kicad-plus bom export "$f" -o "$W/b.xlsx"; said '基板を読めない'
+    rc_is 2 kicad-plus pcbsync sch/interf_u.kicad_sch "$f" "$W/o.kicad_pcb" --dry-run; said '基板を読めない'
+    [ ! -e "$W/o.kicad_pcb" ] || die "読めないのに出力がある: $f"
+  done
 }
 
 declare -F "t_$name" > /dev/null || die "その試験は無い: $name"

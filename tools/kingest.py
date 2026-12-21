@@ -38,6 +38,7 @@ import pcbnew
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import kintent  # noqa: E402
+import kwork  # noqa: E402
 import knetlist  # noqa: E402
 import sx  # noqa: E402
 
@@ -410,20 +411,6 @@ def check_placement(b, intent):
     return out
 
 
-def load_board(path):
-    """pcbnew.LoadBoard。2 回目からの wx の注意（画像の読み手の重複）は捨てる"""
-    sys.stderr.flush()
-    keep = os.dup(2)
-    null = os.open(os.devnull, os.O_WRONLY)
-    os.dup2(null, 2)
-    try:
-        return pcbnew.LoadBoard(str(path))
-    finally:
-        os.dup2(keep, 2)
-        os.close(null)
-        os.close(keep)
-
-
 SIDE_JA = {"left": "左", "right": "右", "top": "上", "bottom": "下"}
 PLACE = re.compile(r"place (\S+) (-?[\d.]+),(-?[\d.]+) (-?[\d.]+)")
 
@@ -696,7 +683,7 @@ def main():
         f"部品を足した: {len(sync.get('added') or [])} 個、消した配線: {sync.get('tracks_removed', 0)} 本")
 
     if a.outline is not None:
-        tb = load_board(out)
+        tb = kwork.open_board(out)
         if tb.GetBoardEdgesBoundingBox().GetWidth() <= 0 or not any(
                 d.GetLayer() == pcbnew.Edge_Cuts for d in tb.GetDrawings()):
             r = subprocess.run([KL, "finish", "outline", str(out), str(out), "--margin", str(a.outline), "--json"],
@@ -710,7 +697,7 @@ def main():
                 say("  ! 外形を作れなかった")
         else:
             rep["outline"] = {"made": False, "why": "外形がもうある"}
-    b = load_board(out)
+    b = kwork.open_board(out)
     if intent:
         names = [knetlist.unescape(str(n)) for n in b.GetNetsByName().keys() if str(n)]
         rep["netclasses"] = apply_netclasses(out.with_suffix(".kicad_pro"), intent, names)
@@ -727,7 +714,7 @@ def main():
                     + (f"、{x['rotated']}° 回した" if x.get("rotated") else "") + "）" if x["ok"]
                     else f"  ! {x['ref']} を動かせなかった（{where}）: {x['why']}")
             if any(x["ok"] for x in rep["placed"]):
-                b = load_board(out)
+                b = kwork.open_board(out)
                 rep["placement"] = check_placement(b, intent)
 
     rep["parts"] = check_parts(sch, out, b)

@@ -230,7 +230,7 @@ def main():
     say = (lambda *x, **k: None) if a.json else print
 
     comps = netlist(a.sch)
-    b = pcbnew.LoadBoard(a.pcb)
+    b = kwork.open_board(a.pcb)
     fps = {f.GetReference(): f for f in b.GetFootprints()}
 
     # ネット名は KiCad の中の書き方（名前の中の「/」は {slash}。階層の区切りの「/」はそのまま）でそろえる。

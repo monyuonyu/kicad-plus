@@ -214,6 +214,16 @@ def load_board(path):
     raise BoardLoadError(f"基板を読めない: {path}\n  " + "\n  ".join(why))
 
 
+def open_board(path):
+    """道具の入口で基板を読む。読めなければ理由を標準エラーに出して終了コード 2 で終わる"""
+    try:
+        return load_board(path)
+    except BoardLoadError as e:
+        sys.stderr.write(f"{e}\n")
+        sys.stderr.flush()
+        sys.exit(2)
+
+
 def note(board, saved):
     """上書きしたときの 1 行の案内"""
     return f"（上書き。前の版は {os.path.relpath(saved)} に控えた。戻すには kicad-plus undo {os.path.relpath(board)}）" if saved else ""

@@ -153,7 +153,8 @@ def main():
         sys.stderr.write(f"基板がない: {path}\n")
         return 2
     unconnected = drc_unconnected(path)
-    board = pcbnew.LoadBoard(str(path))
+    import kwork
+    board = kwork.open_board(path)
     results = []
     for v in unconnected[:a.max]:
         items = v.get("items", [])

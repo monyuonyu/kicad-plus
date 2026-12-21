@@ -457,7 +457,7 @@ def check_models(a):
     except k3d.MapError as e:
         print(e, file=sys.stderr)
         return 2
-    board = pcbnew.LoadBoard(str(board_path))
+    board = kwork.open_board(str(board_path))
     k3d.load_embedded(str(board_path))
     bdir = board_path.resolve().parent
     rows = {r["ref"]: r for r in k3d.scan(board, bdir, mapping)}
@@ -535,7 +535,7 @@ def cmd_export(a):
     except k3d.MapError as e:
         print(e, file=sys.stderr)
         return 2
-    board = pcbnew.LoadBoard(str(board_path))
+    board = kwork.open_board(str(board_path))
     k3d.load_embedded(str(board_path))
     how, ox, oy = pick_origin(board, a.origin)
     fr = Frame(ox, oy)
@@ -735,7 +735,7 @@ def cmd_import(a):
         if not src.is_file():
             print(f"基板がない: {src}", file=sys.stderr)
             return 2
-        board = pcbnew.LoadBoard(str(src))
+        board = kwork.open_board(str(src))
         inplace = kwork.in_place(src, a.output)
         out = src if inplace else Path(a.output)
     else:

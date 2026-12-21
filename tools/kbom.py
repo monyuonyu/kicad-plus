@@ -176,7 +176,8 @@ def board_pitches(pcb):
     except ImportError:
         return {}
     out = {}
-    for f in pcbnew.LoadBoard(str(pcb)).GetFootprints():
+    import kwork
+    for f in kwork.open_board(pcb).GetFootprints():
         holes = [p.GetPosition() for p in f.Pads() if p.GetDrillSize().x > 0]
         if len(holes) == 2:
             out[f.GetReference()] = round(pcbnew.ToMM(math.dist((holes[0].x, holes[0].y), (holes[1].x, holes[1].y))), 3)

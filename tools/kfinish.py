@@ -341,7 +341,7 @@ def main():
         except kintent.IntentError as e:
             sys.stderr.write(f"{e}\n")
             return 2
-    board = pcbnew.LoadBoard(str(src))
+    board = kwork.open_board(str(src))
     res = {"outline": cmd_outline, "zone": cmd_zone, "stitch": cmd_stitch, "islands": cmd_islands,
            "widen": cmd_widen, "fill": lambda b, _: (fill(b), {"ok": True})[1]}[a.what](board, a)
     if NET_NOTES:

@@ -730,7 +730,8 @@ def main():
     except MapError as e:
         print(e, file=sys.stderr)
         return 2
-    b = pcbnew.LoadBoard(a.pcb)
+    import kwork
+    b = kwork.open_board(a.pcb)
     bdir = Path(a.pcb).resolve().parent
     load_embedded(a.pcb)
     rows = scan(b, bdir, m)

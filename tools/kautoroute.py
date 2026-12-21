@@ -139,7 +139,7 @@ def main():
     if not src.is_file():
         sys.stderr.write(f"基板がない: {src}\n")
         return 2
-    board = pcbnew.LoadBoard(str(src))
+    board = kwork.open_board(str(src))
     # 基板の外に残った部品（未配置）があるまま配線しない（現場で 7 個に気づかず自動配線へ進んだ）
     try:
         un = kwork.unplaced(board)

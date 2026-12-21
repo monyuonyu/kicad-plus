@@ -157,7 +157,8 @@ def _fp_props(f):
 
 def from_pcb(pcb, board=None, raw=False):
     import pcbnew
-    b = board or pcbnew.LoadBoard(pcb)
+    import kwork
+    b = board or kwork.open_board(pcb)
     comps, nets = [], {}
     for f in b.GetFootprints():
         fields = {fl.GetName(): fl.GetText() for fl in f.GetFields()}

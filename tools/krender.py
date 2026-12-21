@@ -37,8 +37,9 @@ def prepare(pcb, boxes, height, tmp, models_map=None, step=False):
     （KiCad の STEP の書き出しは VRML を使えず、黙って抜けた）。→ (道筋, 写しを作った結果の JSON か None)"""
     mp = ["--map", models_map] if models_map else []
     r = subprocess.run(["kicad-python", str(HERE / "k3d.py"), "check", pcb, *mp], stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL if step else None)
-    if r.returncode == 2:
+                       stderr=subprocess.PIPE if step else None, text=True)
+    if r.returncode == 2:   # 基板・割り当て表を読めない: step でも理由を出す
+        sys.stderr.write(r.stderr or "")
         sys.exit(2)
     has_map = bool(models_map) or (Path(pcb).resolve().parent / "3dmodels.toml").is_file()
     if not boxes and not has_map and not step:

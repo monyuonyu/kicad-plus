@@ -54,15 +54,22 @@ def resolve_net(names, want):
     return None, f"ネットが無い: {want}" + (f"（似た名前: {', '.join(near)}）" if near else "")
 
 
+def net_match(name, pat):
+    """ネットの名前が指定に当たるか。ワイルドカードは * と ? だけ（KiCad のネットクラスの割り当てと同じ）。
+    [ ] は名前の文字としてそのまま比べる（fnmatch にそのまま渡すと DATA[0] が DATA0 の意味になり、自分に当たらない）"""
+    import fnmatch
+    p = str(pat).replace("[", "[[]")
+    return fnmatch.fnmatchcase(name, p) or fnmatch.fnmatchcase(unescape(name), p)
+
+
 def resolve_pattern(names, pat):
     """ワイルドカード（* ?）のネットの指定 → (使う形, 説明)。そのままで 1 つも当たらなければ、先頭の「/」を
     付け外しした形を試す（GND* → /GND*）。どちらも当たらなければ (pat, 説明)"""
-    import fnmatch
     names = [str(n) for n in names if str(n)]
-    if any(fnmatch.fnmatchcase(n, pat) or fnmatch.fnmatchcase(unescape(n), pat) for n in names):
+    if any(net_match(n, pat) for n in names):
         return pat, None
     alt = pat[1:] if pat.startswith("/") else "/" + pat
-    if any(fnmatch.fnmatchcase(n, alt) or fnmatch.fnmatchcase(unescape(n), alt) for n in names):
+    if any(net_match(n, alt) for n in names):
         return alt, f"ネット {pat} に当たる物が無いので {alt} を使った（先頭の「/」は回路図の一番上の階層の印）"
     return pat, f"ネット {pat} に当たる物が無い"
 

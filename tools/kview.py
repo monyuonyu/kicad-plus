@@ -19,7 +19,6 @@ try:
     import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
 except ImportError:
     pass
-import fnmatch
 import json
 import math
 import subprocess
@@ -158,7 +157,7 @@ def main():
         color[l] = LAYER_COLORS.get(std[l], INNER[i % len(INNER)])
 
     def picked(net):
-        return any(fnmatch.fnmatchcase(net, pat) or fnmatch.fnmatchcase(knetlist.unescape(net), pat) for pat in a.net)
+        return any(knetlist.net_match(net, pat) for pat in a.net)
 
     # 描く範囲
     if region:

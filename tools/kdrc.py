@@ -25,7 +25,6 @@ try:
 except ImportError:
     pass
 import collections
-import fnmatch
 import json
 import os
 import re
@@ -35,6 +34,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import knetlist  # noqa: E402
 import sx  # noqa: E402
 
 # 参考扱い（要確認に数えない）: ライブラリとの差分・シルクの警告
@@ -53,7 +53,6 @@ SPELLING_NOTE = ("ネット名の書き方だけの違い（名前の中の「/�
 def mark_spelling(d):
     """schematic_parity のうち、ネット名の書き方だけが違う net_conflict の type を net_name_spelling に変える
     （元の種類は original_type に）。変えた件数を返す。英語と日本語（配布版は翻訳入り）の文の両方を読む"""
-    import knetlist
     n = 0
     for v in d.get("schematic_parity", []):
         if v.get("type") != "net_conflict":
@@ -197,7 +196,7 @@ def class_of(net, assign, patterns):
     if net in assign and assign[net]:
         return assign[net]
     for pat, cls in patterns:
-        if pat and fnmatch.fnmatchcase(net, pat):
+        if pat and knetlist.net_match(net, pat):
             return cls
     return "Default"
 

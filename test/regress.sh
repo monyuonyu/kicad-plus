@@ -463,6 +463,7 @@ fchk step_o "kicad-plus step は -o 出力.step も受ける（ほかの命令�
 fchk patches_list "kicad-plus patches が変更の一覧を出す"
 fchk view_args "kicad-plus view: --region・--layers の誤り、書けない出力を理由と終了コードで（前は Traceback と、何も描かない画像）"
 fchk view_arc "kicad-plus view: 円弧の配線を円弧で描く（両端を結ぶ直線でなく）"
+fchk net_brackets "ネット名の [ ]（DATA[0]）を --net・ネットクラスの割り当てで文字として比べる"
 
 # プロジェクトのロック(~<名前>.kicad_pro.lck)を残さない(kicad_route は前は終わるときに外さなかった)
 chk "プロジェクトのロック(~*.kicad_pro.lck)が残っていない" "test -z \"\$(find . -name '~*.lck' -newer now/in.rpt)\""

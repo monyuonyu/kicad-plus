@@ -167,6 +167,18 @@ im = Image.open(sys.argv[1]).convert('RGB'); red = lambda x, y: im.getpixel((x, 
 assert red(300, 200) and not red(300, 400), (im.getpixel((300, 200)), im.getpixel((300, 400)))" "$W/弧.png" || die "円弧でない"
 }
 
+t_net_brackets() {   # 前は fnmatch の文字の組とみて、DATA[0] という指定が DATA[0] に当たらなかった
+  sed 's/VCC_PIC/PIC[0]/g' in.kicad_pcb > "$W/基板.kicad_pcb"; local f="$W/基板.kicad_pcb"
+  python3 -c "
+import json, sys
+p = json.load(open('in.kicad_pro')); ns = p.setdefault('net_settings', {}); base = dict(ns['classes'][0], name='太い', track_width=9.0)
+ns['classes'].append(base); ns['netclass_patterns'] = [{'netclass': '太い', 'pattern': '/pic_sockets/PIC[0]'}]
+json.dump(p, open(sys.argv[1], 'w'))" "$W/基板.kicad_pro"
+  rc_is 0 kicad-plus view "$f" --net '/pic_sockets/PIC[0]' -o "$W/a.png" --json; said '"net_notes": \[\]'
+  rc_is 1 kicad-plus drc "$f" --strict --json; said '太い'
+  rc_is 0 kicad-plus finish widen "$f" "$W/o.kicad_pcb" --net '/pic_sockets/PIC[0]' --current 3 --json; ! grep -q '"widened": 0' "$W/log" || die "太くしていない"
+}
+
 declare -F "t_$name" > /dev/null || die "その試験は無い: $name"
 "t_$name"
 echo ok

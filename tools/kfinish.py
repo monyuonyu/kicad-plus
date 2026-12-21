@@ -23,7 +23,6 @@ try:
     import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
 except ImportError:
     pass
-import fnmatch
 import json
 import math
 import sys
@@ -263,8 +262,7 @@ def widen_net(board, pattern, current, rise, copper):
     outer = {cu[0], cu[-1]}
     changed, need = 0, {}
     for t in board.GetTracks():
-        if isinstance(t, pcbnew.PCB_VIA) or not (fnmatch.fnmatchcase(t.GetNetname(), pattern)
-                                                 or fnmatch.fnmatchcase(knetlist.unescape(t.GetNetname()), pattern)):
+        if isinstance(t, pcbnew.PCB_VIA) or not knetlist.net_match(t.GetNetname(), pattern):
             continue
         w = kintent.ipc2221_width_mm(current, rise, copper, t.GetLayer() not in outer)
         need[board.GetLayerName(t.GetLayer())] = round(w, 3)

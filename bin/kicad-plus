@@ -1,6 +1,6 @@
 #!/bin/bash
 # kicad-plus: 改良した KiCad(10.0.6 か 8.0.9 をビルドしたもの)の入口。書くファイルの形式は土台の KiCad の版のもの。
-# 変更一覧: patches/README.md
+# 変更一覧: patches/<土台の版>/README.md
 # このリポジトリの場所(道具と試験を探す)と、修正版 KiCad をビルドした場所
 KICAD_LOCAL_HOME=${KICAD_LOCAL_HOME:-$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)}
 # 配布版は同梱の build/、ソースから作ったときは ~/src/build-10.0.6
@@ -341,7 +341,10 @@ print(f"変わった画素 {n}({100*n/(W*H):.2f}%)" + (f"、範囲 x{box[0]}-{bo
 PY
     [ $? -eq 0 ] || exit 4
     echo "→ $out" ;;
-  patches) sed -n '1,200p' "$PATCHES/README.md" ;;
+  patches)   # 土台の版ごとに分けてある（patches/10.0.6・patches/8.0.9）
+    base=10.0.6
+    [ -x "$BUILD/kicad/kicad-cli" ] && case "$(KICAD_RUN_FROM_BUILD_DIR=1 "$BUILD/kicad/kicad-cli" version 2>/dev/null | tail -1)" in 8.*) base=8.0.9 ;; esac
+    cat "$PATCHES/$base/README.md" ;;
   rebuild) cd "$BUILD" && ninja -j5 kicad-cli pcbnew_kiface eeschema_kiface cvpcb_kiface kicad_route kicad_gerber pcbnew/_pcbnew.so s3d_plugin_vrml s3d_plugin_oce s3d_plugin_idf 2>&1 | tail -2 ;;
   test) exec "$KICAD_LOCAL_HOME/test/regress.sh" ;;
   *) echo "不明な命令: $cmd"; usage; exit 2 ;;

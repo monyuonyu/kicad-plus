@@ -460,6 +460,7 @@ fchk diff_fails "fabdiff・renderdiff: 読めない基板・無い基板・無�
 fchk review_honest "kicad-plus review: DRC・3D・製造データを出せなければ「要確認」と終了コード 1。シルクの違いも数える"
 fchk dotted_names "名前に点のある設計（基板 v1.2）を、点の前まで同じ別の設計（基板 v1）と取り違えない（review・mech import）"
 fchk step_o "kicad-plus step は -o 出力.step も受ける（ほかの命令と同じ）"
+fchk patches_list "kicad-plus patches が変更の一覧を出す"
 
 # プロジェクトのロック(~<名前>.kicad_pro.lck)を残さない(kicad_route は前は終わるときに外さなかった)
 chk "プロジェクトのロック(~*.kicad_pro.lck)が残っていない" "test -z \"\$(find . -name '~*.lck' -newer now/in.rpt)\""

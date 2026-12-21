@@ -140,6 +140,8 @@ t_step_o() {
   rc_is 2 kicad-plus step "$W/基板.kicad_pcb" "$W/a.step" -o "$W/b.step"
 }
 
+t_patches_list() { rc_is 0 kicad-plus patches; [ "$(wc -l < "$W/log")" -gt 20 ] || die "短すぎる"; }
+
 declare -F "t_$name" > /dev/null || die "その試験は無い: $name"
 "t_$name"
 echo ok

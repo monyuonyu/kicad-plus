@@ -44,7 +44,7 @@ kicad-plus: 改良した KiCad の道具をまとめた入口
   kicad-plus render <基板> [視点,視点,...] [出力.png] [--placeholder-boxes] [--height 5]
                                                 3D 画像(既定 iso → <基板名>_iso.png)。視点は top/bottom/left/right/
                                                 front/back/iso/iso-hq、カンマで並べると 1 回で全部(視点ごとの時間も)
-  kicad-plus step <基板> [出力.step] [--placeholder-boxes] [--height 5] [--strict] [--no-vrml-subst] [pcb export step の引数...]
+  kicad-plus step <基板> [出力.step|-o 出力.step] [--placeholder-boxes] [--height 5] [--strict] [--no-vrml-subst] [pcb export step の引数...]
                                                 STEP の書き出し。どちらも 3D モデルの無い部品を先に一覧にし、
                                                 --placeholder-boxes で F.Fab/F.CrtYd の外形の箱(高さは欄 Height)で代用
                                                 (取付穴・フィデューシャル・テストポイント・ネットタイ・ロゴは箱にしない)
@@ -172,6 +172,8 @@ kicad-plus: 改良した KiCad の道具をまとめた入口
   kicad-plus eeschema [回路図]        回路図エディタ（eeschema-plus でも）
 
 前の名前（kicad-local・kicad-cli-local・kicad-ja・pcbnew-ja・eeschema-ja）も当面はそのまま動く。
+
+終了コード: 2 = 使い方の誤り・入力の基板や回路図を読めない、4 = 出力を書けない。ほかは命令ごと（上の説明）。
 
 管理:
   kicad-plus --version      kicad-plus の版と、土台の KiCad の版

@@ -49,7 +49,8 @@ def export_netlist(sch):
         r = subprocess.run([cli, "sch", "export", "netlist", "--format", "kicadsexpr", "-o", str(out), str(sch)],
                            capture_output=True, text=True)
         if not out.exists():
-            sys.exit(f"ネットリストを書き出せない: {sch}\n{r.stdout}{r.stderr}")
+            print(f"ネットリストを書き出せない: {sch}\n{r.stdout}{r.stderr}", file=sys.stderr)
+            sys.exit(2)
         return out.read_text(encoding="utf-8")
 
 

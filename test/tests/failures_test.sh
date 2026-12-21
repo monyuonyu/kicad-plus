@@ -348,6 +348,7 @@ t_bad_args() {
   rc_is 4 kicad-plus lint sch/interf_u.kicad_sch --no-3d --md "$W/無い/a.md"; said '書けなかった'
   rc_is 4 kicad-plus bom record X1 2.54 --src 実測 --dir "$W/無い"; said '記録できなかった'
   rc_is 2 kicad-plus sim parts; said '\-\-sch'
+  local x; for x in "netlist $W/無い.kicad_pcb" "netlist $W/無い.kicad_sch" "lint $W/無い.kicad_sch"; do rc_is 2 kicad-plus $x; done
   echo 'title = "x"' > "$W/無.toml"; rc_is 2 kicad-plus sim run "$W/無.toml"; said 'schematic'
 }
 

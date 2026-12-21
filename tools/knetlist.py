@@ -107,7 +107,8 @@ def from_sch(sch, raw=False):
         r = subprocess.run([cli, "sch", "export", "netlist", "--format", "kicadxml", "-o", str(out), sch],
                            capture_output=True, text=True)
         if not out.exists():
-            sys.exit(f"ネットリストを書き出せなかった: {(r.stdout + r.stderr).strip()[-500:]}")
+            print(f"ネットリストを書き出せなかった: {(r.stdout + r.stderr).strip()[-500:]}", file=sys.stderr)
+            sys.exit(2)
         root = ET.parse(out).getroot()
     rawnames = raw_net_names(sch, cli) if raw else {}
     libpins = {}
@@ -203,7 +204,8 @@ def main():
     if f.endswith(".kicad_pro"):
         f = f[:-len(".kicad_pro")] + ".kicad_sch"
     if not Path(f).is_file():
-        sys.exit(f"ファイルがない: {f}")
+        print(f"ファイルがない: {f}", file=sys.stderr)
+        sys.exit(2)   # 読めない基板と同じ番号（kwork.open_board）
     d = from_pcb(f) if f.endswith(".kicad_pcb") else from_sch(f)
     if a.output:
         Path(a.output).write_text(json.dumps(d, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")

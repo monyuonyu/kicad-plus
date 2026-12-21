@@ -134,6 +134,12 @@ t_dotted_names() {
   rc_is 0 kicad-plus mech import "$W/台 v3.4.mech.json"; [ -s "$W/台 v3.4.kicad_pcb" ] || die "名前が違う: $(ls "$W")"
 }
 
+t_step_o() {
+  board 基板
+  rc_is 0 kicad-plus step "$W/基板.kicad_pcb" -o "$W/別 名.step" --user-origin 10x10mm; [ -s "$W/別 名.step" ] || die "無い"
+  rc_is 2 kicad-plus step "$W/基板.kicad_pcb" "$W/a.step" -o "$W/b.step"
+}
+
 declare -F "t_$name" > /dev/null || die "その試験は無い: $name"
 "t_$name"
 echo ok

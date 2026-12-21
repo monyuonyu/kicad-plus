@@ -5,7 +5,7 @@ krender: kicad-plus render / step の中身(2026-10-20)
   kicad-plus render <基板> [視点,視点,...] [出力.png] [--placeholder-boxes] [--height 5] [-w 1600 -h 1200]
       視点は top / bottom / left / right / front / back / iso / iso-hq。カンマで並べると 1 回で全部描き、
       出力は <出力の名前>_<視点>.png(出力を省くと <基板名>_<視点>.png)。視点ごとの時間を表示
-  kicad-plus step <基板> [出力.step] [--placeholder-boxes] [--height 5] [--strict] [--no-vrml-subst] [kicad-cli pcb export step の引数 ...]
+  kicad-plus step <基板> [出力.step | -o 出力.step] [--placeholder-boxes] [--height 5] [--strict] [--no-vrml-subst] [kicad-cli pcb export step の引数 ...]
       VRML（.wrl）のモデルは STEP に入らない（KiCad の STEP の書き出しは VRML を使えない）ので、既定で
       同じ名前の .step/.stp（同じフォルダ → KICADn_3DMODEL_DIR・KISYS3DMOD・本家の 3dmodels の同じ道筋）に差し替え、
       無ければ箱（外形は VRML の座標、高さは欄 Height → VRML の座標）にする。終わりに部品ごとの一覧
@@ -152,12 +152,16 @@ def main():
         a = ap.parse_args(sys.argv[2:])
     else:
         ap.add_argument("out", nargs="?")
+        ap.add_argument("-o", "--output", metavar="出力.step", help="出力.step と同じ")
         ap.add_argument("--no-vrml-subst", action="store_true",
                         help="VRML(.wrl)のモデルを STEP に差し替えず、箱にもしない(KiCad のまま。VRML の部品は抜ける)")
         ap.add_argument("--strict", action="store_true", help="胴体の抜けた部品が残ったら終了コード 1")
         a, rest = ap.parse_known_args(sys.argv[2:])
         if a.out and a.out.startswith("-"):
             rest.insert(0, a.out); a.out = None
+        if a.out and a.output and a.out != a.output:
+            ap.error(f"出力が 2 つ: {a.out} と -o {a.output}")
+        a.out = a.output or a.out   # 前は -o を kicad-cli に渡していて「Duplicate argument -o」で失敗した
     if not Path(a.pcb).is_file():
         print(f"基板がない: {a.pcb}", file=sys.stderr)
         return 2

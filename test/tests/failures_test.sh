@@ -179,6 +179,20 @@ json.dump(p, open(sys.argv[1], 'w'))" "$W/基板.kicad_pro"
   rc_is 0 kicad-plus finish widen "$f" "$W/o.kicad_pcb" --net '/pic_sockets/PIC[0]' --current 3 --json; ! grep -q '"widened": 0' "$W/log" || die "太くしていない"
 }
 
+t_netclass_priority() {
+  board 基板
+  python3 -c "
+import json, sys
+p = json.load(open('in.kicad_pro')); ns = p['net_settings']; d = ns['classes'][0]
+d['priority'] = 2147483647
+ns['classes'] = [d, dict(d, name='弱い', track_width=0.01, priority=1), dict(d, name='強い', track_width=9.0, priority=0)]
+ns['netclass_assignments'] = None
+ns['netclass_patterns'] = [{'netclass': '弱い', 'pattern': '*VCC_PIC'}, {'netclass': '強い', 'pattern': '/pic_sockets/*'}]
+json.dump(p, open(sys.argv[1], 'w'))" "$W/基板.kicad_pro"
+  rc_is 1 kicad-plus drc "$W/基板.kicad_pcb" --strict --json
+  grep '"net": "/pic_sockets/VCC_PIC"' -A1 "$W/log" | grep -q 強い || die "弱い方のクラスで見た"
+}
+
 declare -F "t_$name" > /dev/null || die "その試験は無い: $name"
 "t_$name"
 echo ok

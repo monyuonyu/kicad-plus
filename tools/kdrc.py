@@ -189,6 +189,15 @@ def load_netclasses(pro_path):
     for net, cls in (ns.get("netclass_assignments") or {}).items():
         assign[net] = cls[0] if isinstance(cls, list) and cls else cls
     patterns = [(p.get("pattern"), p.get("netclass")) for p in ns.get("netclass_patterns") or []]
+    # KiCad 9 以降: 1 つのネットに複数のクラスが当たり、優先順位（priority。小さいほど強い）の順に値を決める。
+    # 前は書いてある順の最初の 1 つを使い、KiCad と違うクラスの幅と比べた
+    prio = {c.get("name"): c.get("priority") for c in ns.get("classes", [])}
+    if any(isinstance(v, int) for v in prio.values()):
+        rows = [(net, c) for net, cls in (ns.get("netclass_assignments") or {}).items()
+                for c in (cls if isinstance(cls, list) else [cls])] + patterns
+        last = 2 ** 31 - 1
+        patterns = sorted(rows, key=lambda r: (prio[r[1]] if isinstance(prio.get(r[1]), int) else last, r[1] or ""))
+        assign = {}
     return widths, assign, patterns
 
 

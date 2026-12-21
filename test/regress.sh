@@ -453,6 +453,8 @@ fchk route_schema "kicad-route は起動のたびに schema の Error を出さ�
 fchk silkfix_help "kicad-plus silkfix --help は使い方（値の無い --r・知らない引数は終了コード 2）"
 fchk broken_board "壊れた・空・別の中身の基板は、どの命令も理由と終了コード 2（Traceback や落ちて止まるのでなく）"
 fchk unwritable "書けない場所には「書いた」と言わず終了コード 4（控えを作れない上書きはしない。無いフォルダは作る）"
+fchk clean_typo "kicad-plus clean: 無い名前（打ち間違い）では何も消さず終了コード 2"
+fchk undo_keeps "undo を続けても、戻す前の版（undone/）を上書きしない。控えの番号が 999 を超えても見つける"
 
 # プロジェクトのロック(~<名前>.kicad_pro.lck)を残さない(kicad_route は前は終わるときに外さなかった)
 chk "プロジェクトのロック(~*.kicad_pro.lck)が残っていない" "test -z \"\$(find . -name '~*.lck' -newer now/in.rpt)\""

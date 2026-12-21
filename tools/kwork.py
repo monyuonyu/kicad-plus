@@ -56,7 +56,7 @@ def in_place(inp, out):
     return out is None or out == "" or same_file(inp, out)
 
 
-_NAME = re.compile(r"^(?P<stem>.+)\.(?P<n>\d{3})-(?P<step>[\w.-]+)(?P<ext>\.kicad_(?:pcb|sch))$")
+_NAME = re.compile(r"^(?P<stem>.+)\.(?P<n>\d{3,})-(?P<step>[\w.-]+)(?P<ext>\.kicad_(?:pcb|sch))$")
 
 
 def backups(board):
@@ -258,6 +258,9 @@ def note(board, saved):
 
 def cmd_history(a):
     bs = backups(a.board)
+    if not bs and not Path(a.board).exists():
+        print(f"ファイルがない: {a.board}", file=sys.stderr)
+        return 2
     if not bs:
         print(f"控えは無い（{Path(a.board).resolve().parent / WORK / 'backup'}）")
         return 0
@@ -265,6 +268,15 @@ def cmd_history(a):
         print(f"  {n:3d}  {step:12s} {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(p.stat().st_mtime))}  {os.path.relpath(p)}")
     print(f"（{len(bs)} 個。kicad-plus undo {a.board} [番号] で戻す。番号の控えは、その段を当てる前の版）")
     return 0
+
+
+def _free(p):
+    """まだ無い名前（あれば -2・-3 … を付ける）。同じ秒に続けて undo しても、前に取っておいた版を上書きしない"""
+    q, i = p, 2
+    while q.exists():
+        q = p.with_name(f"{p.stem}-{i}{p.suffix}")
+        i += 1
+    return q
 
 
 def cmd_undo(a):
@@ -283,7 +295,7 @@ def cmd_undo(a):
         # 戻す前の版は番号の列の外（backup/undone/）に置く（列に入れると、次の undo がそれに「戻して」しまう）
         ud = src.parent / "undone"
         ud.mkdir(exist_ok=True)
-        cur = ud / f"{board.stem}.{time.strftime('%Y%m%d-%H%M%S')}{board.suffix or '.kicad_pcb'}"
+        cur = _free(ud / f"{board.stem}.{time.strftime('%Y%m%d-%H%M%S')}{board.suffix or '.kicad_pcb'}")
         shutil.copy2(board, cur)
     shutil.copy2(src, board)
     # 戻した控えは消す（続けて undo すると、もう 1 つ前に戻る）。それより後の控えは undone/ へ
@@ -291,7 +303,7 @@ def cmd_undo(a):
     for m, _, later in bs:
         if m > n:
             (later.parent / "undone").mkdir(exist_ok=True)
-            later.rename(later.parent / "undone" / later.name)
+            later.rename(_free(later.parent / "undone" / later.name))
     print(f"{board} を控え {n}（{step} の前の版）に戻した" + (f"。戻す前の版は {os.path.relpath(cur)}" if cur else ""))
     return 0
 
@@ -299,6 +311,11 @@ def cmd_undo(a):
 def cmd_clean(a):
     targets = a.paths or ["."]
     found = 0
+    # 無い道筋（打ち間違い）で、その親のフォルダの控えを消さない（前は「clean 打ち間違い」がいまのフォルダの控えを全部消した）
+    gone = [t for t in targets if not Path(t).exists()]
+    if gone:
+        print("無い: " + "、".join(gone) + "（何も消していない）", file=sys.stderr)
+        return 2
     for t in targets:
         p = Path(t)
         d = (p if p.is_dir() else p.parent) / WORK

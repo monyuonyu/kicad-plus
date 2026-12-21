@@ -78,6 +78,26 @@ t_unwritable() {   # pcbnew.SaveBoard は書けなくても False を返すだ�
   rc_is 0 kicad-plus silkfix "$f" "$W/新しい 場所/o.kicad_pcb" R1; [ -s "$W/新しい 場所/o.kicad_pcb" ] || die "書いていない"
 }
 
+t_clean_typo() {   # 前は clean 打ち間違い が、いまのフォルダの .kicad-plus（控え全部）を消した
+  board 基板
+  rc_is 0 kicad-plus silkfix "$W/基板.kicad_pcb" R1
+  rc_is 2 kicad-plus clean "$W/基盤.kicad_pcb"; said '何も消していない'
+  rc_is 2 kicad-plus clean "$W/基板.kicad_pcb" "$W/無い"; [ -d "$W/.kicad-plus/backup" ] || die "控えが消えた"
+  rc_is 2 kicad-plus history "$W/基盤.kicad_pcb"
+  rc_is 0 kicad-plus clean "$W/基板.kicad_pcb"; [ ! -e "$W/.kicad-plus" ] || die "消えていない"
+}
+
+t_undo_keeps() {
+  local i n; echo 0 > "$W/基板 v1.kicad_pcb"
+  for i in 1 2 3 4; do rc_is 0 python3 ../tools/kwork.py backup "$W/基板 v1.kicad_pcb" "段$i"; echo $i > "$W/基板 v1.kicad_pcb"; done
+  for i in 1 2 3; do rc_is 0 kicad-plus undo "$W/基板 v1.kicad_pcb"; done
+  n=$(cat "$W"/.kicad-plus/backup/undone/* | sort | tr -d '\n'); [ "$n" = 234 ] || die "undone/ に残った版が $n（234 のはず）"
+  [ "$(cat "$W/基板 v1.kicad_pcb")" = 1 ] || die "戻した中身が違う"
+  cp "$W/基板 v1.kicad_pcb" "$W/.kicad-plus/backup/基板 v1.999-x.kicad_pcb"
+  for i in 1 2; do rc_is 0 python3 ../tools/kwork.py backup "$W/基板 v1.kicad_pcb" y; done
+  rc_is 0 kicad-plus history "$W/基板 v1.kicad_pcb"; said ' 1001 '
+}
+
 declare -F "t_$name" > /dev/null || die "その試験は無い: $name"
 "t_$name"
 echo ok

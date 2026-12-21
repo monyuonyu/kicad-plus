@@ -22,7 +22,7 @@ kbom: 部品表(BOM)と回路図・基板の照合(kicad-plus bom。2026-10-29)
 部品表の列は見出しから探す: 部品番号(Reference・Ref・Designator・部品番号・記号)、品番(MPN・品番・型番・
 Part Number)、値(Value・値・定数)。1 行に「C1,C2,C5-C7」のように何個も書いてあってよい。
 """
-import argparse, csv, json, math, re, subprocess, sys, tomllib, zipfile
+import argparse, csv, io, json, math, re, subprocess, sys, tomllib, zipfile
 try:
     import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
 except ImportError:
@@ -79,18 +79,31 @@ def _shared(z):
 
 
 def read_rows(path):
-    """部品表 → [(行番号, {列番号: 文字列})]"""
+    """部品表 → [(行番号, {列番号: 文字列})]。読めなければ理由を出して終了コード 2"""
+    try:
+        return _read_rows(path)
+    except (OSError, UnicodeError, zipfile.BadZipFile, KeyError, ET.ParseError, csv.Error) as e:
+        why = {FileNotFoundError: "ファイルがない", zipfile.BadZipFile: "xlsx の形式ではない（.xls や別の形式なら xlsx か CSV で保存し直す）",
+               KeyError: "xlsx の中身が足りない"}.get(type(e), str(e))
+        print(f"部品表を読めない: {path}（{why}）", file=sys.stderr)
+        sys.exit(2)
+
+
+def _read_rows(path):
     path = Path(path)
     if path.suffix.lower() in (".csv", ".tsv", ".txt"):
         raw = path.read_bytes()
         text = None
-        for enc in ("utf-8-sig", "cp932"):
+        for enc in (("utf-16",) if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else ("utf-8-sig", "cp932")):
             try:
                 text = raw.decode(enc)
                 break
             except UnicodeDecodeError:
                 pass
-        rows = list(csv.reader(text.splitlines(), delimiter="\t" if path.suffix.lower() == ".tsv" else ","))
+        if text is None:
+            raise UnicodeError("文字コードが UTF-8 でも Shift_JIS でもない。UTF-8 の CSV で保存し直す")
+        # セルの中の改行（"C1⏎C2"）を保つ（splitlines だと C1C2 とつながった）
+        rows = list(csv.reader(io.StringIO(text, newline=""), delimiter="\t" if path.suffix.lower() == ".tsv" else ","))
         return [(i + 1, dict(enumerate(r))) for i, r in enumerate(rows)]
     with zipfile.ZipFile(path) as z:
         ss = _shared(z)
@@ -144,7 +157,8 @@ def read_bom(path):
                              "value": str(c2.get(val_col, "")).strip() if val_col is not None else "",
                              "row": r2, "count": len(expand_refs(str(c2.get(ref_col, ""))))}
         return {"refs": refs, "cols": {"ref": ref_col, "pn": pn_col, "value": val_col}, "header_row": rno}
-    sys.exit(f"{path}: 部品番号の列の見出しが見つからない(見出しの例: {', '.join(HEAD_REF[:6])})")
+    print(f"{path}: 部品番号の列の見出しが見つからない(見出しの例: {', '.join(HEAD_REF[:6])})", file=sys.stderr)
+    sys.exit(2)
 
 
 # ---------------------------------------------------------------- 品番とフットプリント
@@ -333,11 +347,16 @@ def check(design, bom_path=None):
 
 
 def _norm(v):
-    return re.sub(r"\s+", "", str(v)).replace("Ω", "").replace("μ", "µ").replace("u", "µ").lower()
+    v = re.sub(r"\s+", "", str(v)).replace("Ω", "").replace("μ", "µ").replace("u", "µ")
+    # 大文字小文字の違いは見ないが、数の後ろの M（メガ）と m（ミリ）は別の値（10M と 10m を同じと言っていた）
+    return re.sub(r"(?<=\d)M", "<mega>", v).lower()
 
 
 # ---------------------------------------------------------------- 部品表の値を書き換える
 def update(sch, xlsx, out=None, dry_run=False):
+    if Path(xlsx).suffix.lower() in (".csv", ".tsv", ".txt"):
+        print(f"bom update が書き換えられるのは xlsx だけ: {xlsx}（CSV は bom export で作り直す）", file=sys.stderr)
+        sys.exit(2)
     data = knetlist.from_sch(str(sch))
     comps = {c["ref"]: c for c in data["components"]}
     bom = read_bom(xlsx)

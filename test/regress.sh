@@ -472,6 +472,7 @@ fchk sch_reads "kicad-plus sch: 引用符の中の #、壊れた回路図、無�
 fchk no_leftovers "道具が一時フォルダを残さない（drc・erc・stats・why・lint・sch・review）"
 fchk sim_values "ksim: 値の読み方（1meg・0.1u50V・読めない値）と、R_Small・R_US・C_Small など描き方の違う記号"
 fchk sim_nan "ksim: ばらつき・総当たりで測れない回（cross が届かない）があれば OK と言わない"
+fchk bom_values "kicad-plus bom: 10M と 10m を別の値とみる、セルの中の改行、読めない部品表の理由と終了コード 2"
 
 # プロジェクトのロック(~<名前>.kicad_pro.lck)を残さない(kicad_route は前は終わるときに外さなかった)
 chk "プロジェクトのロック(~*.kicad_pro.lck)が残っていない" "test -z \"\$(find . -name '~*.lck' -newer now/in.rpt)\""

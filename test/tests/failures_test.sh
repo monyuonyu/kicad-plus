@@ -297,6 +297,20 @@ T
   sed 's/^at = 4.3/at = 2/' "$W/手 順.toml" > "$W/届く.toml"; rc_is 0 kicad-plus sim run "$W/届く.toml" --runs 5 --out "$W/結果2"; said '判定: OK'
 }
 
+t_bom_values() {
+  cp sch/* "$W/"; local s="$W/interf_u.kicad_sch"
+  rc_is 0 kicad-plus sch set "$s" R1 Value 10M --no-check; rc_is 0 kicad-plus sch set "$s" R2,R3 Value 4.7k --no-check
+  printf '部品番号,値\r\nR1,10m\r\n"R2\nR3",4.7K\r\n' > "$W/部品 表.csv"
+  rc_is 1 kicad-plus bom check "$s" --bom "$W/部品 表.csv" --json
+  python3 -c "
+import json, sys; t = open(sys.argv[1]).read(); d = json.loads(t[t.index('{'):t.rindex('}') + 1])
+assert [v['ref'] for v in d['values']] == ['R1'], d['values']
+assert not {'R1', 'R2', 'R3'} & set(d['bom_missing']) and not d['bom_extra'], d" "$W/log" || die "食い違いの数え方"
+  echo 偽物 > "$W/偽.xlsx"; printf '\201\001\n' > "$W/化.csv"
+  for x in 偽.xlsx 化.csv 無い.xlsx; do rc_is 2 kicad-plus bom check "$s" --bom "$W/$x"; said '部品表を読めない'; done
+  rc_is 2 kicad-plus bom update "$s" "$W/部品 表.csv"; said 'xlsx だけ'
+}
+
 declare -F "t_$name" > /dev/null || die "その試験は無い: $name"
 "t_$name"
 echo ok

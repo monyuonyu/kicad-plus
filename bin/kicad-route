@@ -32,7 +32,10 @@ export KICAD10_3DMODEL_DIR=${KICAD10_3DMODEL_DIR:-/usr/share/kicad/3dmodels}
 pos=(); opts=()
 while [ $# -gt 0 ]; do
   case "$1" in
-    --instructions) opts+=("$1" "$2"); shift 2 ;;
+    --instructions)
+      # 値が無いと shift 2 が何もせず、同じ引数を読み続けてメモリを食い尽くした
+      [ $# -ge 2 ] || { echo "kicad-plus route: --instructions に書き出すファイルの名前が要る（使い方は kicad-plus route --help）" >&2; exit 2; }
+      opts+=("$1" "$2"); shift 2 ;;
     -h|--help|--*) opts+=("$1"); shift ;;
     *) pos+=("$1"); shift ;;
   esac

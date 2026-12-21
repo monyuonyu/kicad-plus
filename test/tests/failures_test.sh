@@ -98,6 +98,13 @@ t_undo_keeps() {
   rc_is 0 kicad-plus history "$W/基板 v1.kicad_pcb"; said ' 1001 '
 }
 
+t_route_no_value() {
+  board 基板; echo check > "$W/手順.txt"
+  ( ulimit -v 4000000; timeout 20 kicad-route "$W/基板.kicad_pcb" "$W/o.kicad_pcb" "$W/手順.txt" --instructions > "$W/log" 2>&1 )
+  [ $? -eq 2 ] || die "終了コード 2 で終わらない"
+  rc_is 0 kicad-route "$W/基板.kicad_pcb" "$W/o.kicad_pcb" "$W/手順.txt" --instructions "$W/指示 書.md"; [ -s "$W/指示 書.md" ] || die "指示書が無い"
+}
+
 declare -F "t_$name" > /dev/null || die "その試験は無い: $name"
 "t_$name"
 echo ok

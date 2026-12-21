@@ -655,7 +655,7 @@ def assign(a, b, rows, m):
     out = a.pcb if inplace else a.out
     saved = kwork.backup(a.pcb, "models") if inplace and done else None
     if done:
-        pcbnew.SaveBoard(out, b)
+        kwork.write_board(out, b)
     if a.json:
         print(json.dumps({"assigned": [{"ref": r["ref"], **r["mapped"]} for r in done],
                           "not_found": [{"ref": r["ref"], **r["mapped"]} for r in missing],
@@ -852,7 +852,7 @@ def main():
         bx = make_box(r, fps[r["ref"]])
         if bx:
             made.append(bx)
-    pcbnew.SaveBoard(str(out), b)
+    kwork.write_board(str(out), b)
     if a.json:
         print(json.dumps({"boxes": made, "vrml_substituted": subst, "vrml_boxes": vrml_boxes, "no_body_skipped": skipped,
                           "mapped": [{"ref": r["ref"], **r["mapped"]} for r in mapped], "out": str(out)},

@@ -449,7 +449,7 @@ def place_by_marker(out, b, f, row):
         lo, hi = min(ax, bx), max(ax, bx)
         dx = max(E[0] - lo, 0) - max(hi - E[2], 0)
     f.Move(pcbnew.VECTOR2I(pcbnew.FromMM(dx), pcbnew.FromMM(dy)))
-    pcbnew.SaveBoard(str(out), b)
+    kwork.write_board(str(out), b)
     rec.update(ok=True, to=[round(pcbnew.ToMM(f.GetPosition().x), 2), round(pcbnew.ToMM(f.GetPosition().y), 2)])
     return rec
 

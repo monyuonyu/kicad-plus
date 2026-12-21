@@ -28,6 +28,7 @@ import time
 from pathlib import Path
 
 WORK = ".kicad-plus"
+EXIT_NOT_WRITTEN = 4   # 書けなかった（fab・step と同じ番号）
 
 
 def work_dir(near):
@@ -76,12 +77,16 @@ def backup(board, step):
     board = Path(board).resolve()
     if not board.is_file():
         return None
-    d = work_dir(board) / "backup"
-    d.mkdir(exist_ok=True)
-    n = max((b[0] for b in backups(board)), default=0) + 1
     step = re.sub(r"[^\w.-]", "_", step) or "step"
-    dst = d / f"{board.stem}.{n:03d}-{step}{board.suffix or '.kicad_pcb'}"
-    shutil.copy2(board, dst)
+    try:
+        d = work_dir(board) / "backup"
+        d.mkdir(exist_ok=True)
+        n = max((b[0] for b in backups(board)), default=0) + 1
+        dst = d / f"{board.stem}.{n:03d}-{step}{board.suffix or '.kicad_pcb'}"
+        shutil.copy2(board, dst)
+    except OSError as e:   # 控えられないまま上書きはしない
+        sys.stderr.write(f"前の版を控えられないので書かなかった: {board}（{e.strerror or e}: {e.filename or ''}）\n")
+        sys.exit(EXIT_NOT_WRITTEN)
     return dst
 
 
@@ -222,6 +227,28 @@ def open_board(path):
         sys.stderr.write(f"{e}\n")
         sys.stderr.flush()
         sys.exit(2)
+
+
+def write_board(path, board):
+    """基板を書く。pcbnew.SaveBoard は書けなくても例外を出さず False を返すだけなので、ここで確かめる（前は
+    書けない場所でも「書いた」と言って終了コード 0 だった）。書けなければ理由を出して終了コード 4 で終わる"""
+    import pcbnew
+    p = Path(path)
+    why = ""
+    try:
+        p.resolve().parent.mkdir(parents=True, exist_ok=True)
+        ok = pcbnew.SaveBoard(str(p), board) is not False
+    except (OSError, RuntimeError) as e:
+        ok, why = False, f"（{getattr(e, 'strerror', None) or e}）"
+    if ok and p.is_file():
+        return
+    if not why and p.is_dir():
+        why = "（同じ名前のフォルダがある）"
+    elif not why and not os.access(p if p.exists() else p.resolve().parent, os.W_OK):
+        why = "（書き込みの権限が無い）"
+    sys.stderr.write(f"基板を書けなかった: {path}{why}\n")
+    sys.stderr.flush()
+    sys.exit(EXIT_NOT_WRITTEN)
 
 
 def note(board, saved):

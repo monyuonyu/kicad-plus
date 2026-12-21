@@ -33,7 +33,8 @@ kfab: 発注前の確認と、基板屋への入稿データ(kicad-plus fab。20
   1 = zip を作った。ただし確認に引っかかりがある(--force で作ったとき)
   2 = 使い方の誤り(基板が無い・--name の文字など)。zip は作らない
   3 = 確認に引っかかったので zip を作らなかった(--check-only で引っかかりがあったときも 3)
-  4 = 書き出しに失敗した(kicad-cli の失敗・要る層が出ない)。zip は作らない
+  4 = 書き出しに失敗した(kicad-cli の失敗・要る層が出ない・書けない場所)。zip は作らない
+  3・4 で同じ名前の zip が前からあれば消さずに残し、「前に作った物」と標準エラーで知らせる(JSON は old_zip)
 """
 import argparse, csv, json, os, re, shutil, subprocess, sys, tempfile, zipfile
 try:
@@ -99,6 +100,10 @@ def run(cmd):
     return r
 
 
+def part_path(out):
+    return out.with_name(out.name + ".part")
+
+
 def make(board, out, paste=False, name=None):
     text = board.read_text(encoding="utf-8")
     pp = plot_params(text)
@@ -131,8 +136,9 @@ def make(board, out, paste=False, name=None):
                              f"出たファイル: {', '.join(names) or 'なし'}")
         drills = [p for p in files if p.suffix.lower() == ".drl"]
         holes = sum(len(re.findall(r"^X[-0-9.]+Y", p.read_text(errors="replace"), re.M)) for p in drills)
+        # 仮の名前で書き、実装用の表まで全部できてから本当の名前にする（途中で失敗したとき zip を残さない）
         out.parent.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        with zipfile.ZipFile(part_path(out), "w", zipfile.ZIP_DEFLATED) as z:
             for p in files:
                 z.write(p, p.name)
         return {"zip": str(out), "files": [p.name for p in files], "drill_files": [p.name for p in drills], "holes": holes,
@@ -244,8 +250,14 @@ def main():
             result["written"] = make(board, out, a.paste, a.name)
             if a.assembly or a.jlcpcb:
                 result["assembly"] = assembly(board, out, a.name, result["written"]["drill_origin"] == "plot", a.assembly, a.jlcpcb)
-        except MakeError as e:
-            error = result["error"] = str(e)
+            os.replace(part_path(out), out)
+        except (MakeError, OSError) as e:
+            error = result["error"] = str(e) if isinstance(e, MakeError) else f"書けない: {e.filename or out}（{e.strerror or e}）"
+            result["written"] = None
+            try:
+                part_path(out).unlink(missing_ok=True)
+            except OSError:
+                pass
     if error:
         code = EXIT_FAILED
     elif result["written"]:
@@ -253,6 +265,9 @@ def main():
     else:
         code = EXIT_NOT_MADE if found else EXIT_CLEAN
     result["exit_code"] = code
+    if code in (EXIT_NOT_MADE, EXIT_FAILED) and out.is_file():   # 前の回の zip を今回の物と取り違えないように
+        result["old_zip"] = str(out)
+        print(f"注意: {out} は前に作った物（今回の結果ではない）", file=sys.stderr)
     if a.json:
         print(json.dumps(result, ensure_ascii=False, indent=1))
     else:

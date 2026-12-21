@@ -58,6 +58,26 @@ t_broken_board() {   # pcbnew.LoadBoard は読めないとき None を返すだ�
   done
 }
 
+t_unwritable() {   # pcbnew.SaveBoard は書けなくても False を返すだけ。「書いた」と言わず終了コード 4
+  [ "$(id -u)" -ne 0 ] || return 0   # root は権限の試験にならない
+  board 基板; mkdir "$W/読むだけ"; cp "$W"/基板.* "$W/読むだけ/"; chmod 555 "$W/読むだけ"; trap 'chmod 755 "$W/読むだけ"' EXIT
+  local ro="$W/読むだけ" f="$W/基板.kicad_pcb"
+  printf '{"outline":{"rect":{"width":30,"height":20}}}' > "$W/箱.json"
+  rc_is 4 kicad-plus silkfix "$f" "$ro/o.kicad_pcb" R1; said '書けなかった'
+  rc_is 4 kicad-plus finish fill "$f" "$ro/o.kicad_pcb"; said '書けなかった'
+  rc_is 4 kicad-plus mech import "$W/箱.json" -o "$ro/o.kicad_pcb"; said '書けなかった'
+  rc_is 4 kicad-plus step "$f" "$ro/o.step"; said '書けなかった'
+  rc_is 4 kicad-plus fab "$f" "$ro/o.zip" --force; said '書'
+  echo 前の zip > "$W/前.zip"
+  rc_is 3 kicad-plus fab "$f" "$W/前.zip"; said '前に作った物'
+  # 上書き: 控えを作れない所では書かない（元の基板はそのまま）
+  rc_is 4 kicad-plus finish fill "$ro/基板.kicad_pcb"; said '控えられない'
+  cmp -s in.kicad_pcb "$ro/基板.kicad_pcb" || die "元の基板が変わった"
+  [ -z "$(ls "$ro" | grep '^o')" ] || die "書けないはずの物がある"
+  # 無いフォルダは作る
+  rc_is 0 kicad-plus silkfix "$f" "$W/新しい 場所/o.kicad_pcb" R1; [ -s "$W/新しい 場所/o.kicad_pcb" ] || die "書いていない"
+}
+
 declare -F "t_$name" > /dev/null || die "その試験は無い: $name"
 "t_$name"
 echo ok

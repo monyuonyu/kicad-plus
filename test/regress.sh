@@ -452,6 +452,7 @@ fchk() { chk "$2" "bash tests/failures_test.sh $1"; }
 fchk route_schema "kicad-route は起動のたびに schema の Error を出さない"
 fchk silkfix_help "kicad-plus silkfix --help は使い方（値の無い --r・知らない引数は終了コード 2）"
 fchk broken_board "壊れた・空・別の中身の基板は、どの命令も理由と終了コード 2（Traceback や落ちて止まるのでなく）"
+fchk unwritable "書けない場所には「書いた」と言わず終了コード 4（控えを作れない上書きはしない。無いフォルダは作る）"
 
 # プロジェクトのロック(~<名前>.kicad_pro.lck)を残さない(kicad_route は前は終わるときに外さなかった)
 chk "プロジェクトのロック(~*.kicad_pro.lck)が残っていない" "test -z \"\$(find . -name '~*.lck' -newer now/in.rpt)\""

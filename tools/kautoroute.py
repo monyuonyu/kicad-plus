@@ -212,7 +212,7 @@ def main():
     if stubs:
         pcbnew.ZONE_FILLER(board).Fill(board.Zones())
     saved = kwork.backup(src, "autoroute") if inplace else None
-    pcbnew.SaveBoard(str(dst), board)
+    kwork.write_board(str(dst), board)
     pro = src.with_suffix(".kicad_pro")
     if pro.exists() and not dst.with_suffix(".kicad_pro").exists():
         shutil.copy(pro, dst.with_suffix(".kicad_pro"))

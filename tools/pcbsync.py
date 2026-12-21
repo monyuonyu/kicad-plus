@@ -424,7 +424,7 @@ def main():
             crlf = b"\r\n" in f.read(65536)
         saved = kwork.backup(a.pcb, "pcbsync") if kwork.same_file(a.pcb, a.out) else None
         rep["backup"] = str(saved) if saved else None
-        pcbnew.SaveBoard(a.out, b)
+        kwork.write_board(a.out, b)
         # 元の基板が CRLF なら CRLF のまま(KiCad の保存は LF。改行コードの違いで全行が差分になった)
         if crlf:
             with open(a.out, "rb") as f:

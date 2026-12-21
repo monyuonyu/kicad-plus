@@ -353,7 +353,7 @@ def main():
         if inplace:
             saved = kwork.backup(src, a.what)
             res["backup"] = str(saved)
-        pcbnew.SaveBoard(a.output, board)
+        kwork.write_board(a.output, board)
         pro = src.with_suffix(".kicad_pro")
         dst_pro = Path(a.output).with_suffix(".kicad_pro")
         if pro.exists() and not dst_pro.exists():

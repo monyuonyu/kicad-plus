@@ -793,7 +793,7 @@ def cmd_import(a):
         existing.append((kx, ky))
         added.append({"ref": ref, "x": h["x"], "y": h["y"], "diameter": dia, "plated": plated})
     saved = kwork.backup(src, "mech-import") if a.board and inplace else None
-    pcbnew.SaveBoard(str(out), board)
+    kwork.write_board(str(out), board)
     res = {"output": str(out), "origin_kicad": [ox, oy], "edges": edges, "edges_removed": removed,
            "holes_added": added, "holes_skipped": len(skipped), "backup": str(saved) if saved else None}
     if a.json:

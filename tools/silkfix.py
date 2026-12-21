@@ -101,7 +101,7 @@ def main():
             t.SetTextPos(orig[0]); t.SetTextAngle(orig[1])
             print(f"  {ref}: 半径 {r}mm 以内に空きが無い(そのまま)")
     saved = kwork.backup(src, "silkfix") if kwork.in_place(src, dst) else None
-    pcbnew.SaveBoard(dst, b)
+    kwork.write_board(dst, b)
     if saved:
         print(f"→ {dst}" + kwork.note(dst, saved))
     return 1 if missing else 0

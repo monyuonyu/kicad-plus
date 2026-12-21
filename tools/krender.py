@@ -52,7 +52,8 @@ def prepare(pcb, boxes, height, tmp, models_map=None, step=False):
                        + (["--boxes"] if boxes else []) + (["--step", "--json"] if step else []),
                        stdout=subprocess.PIPE if step else None, text=True)
     if r.returncode != 0 or not out.exists():
-        sys.exit("3D モデルを入れた写しを作れなかった")
+        print("3D モデルを入れた写しを作れなかった", file=sys.stderr)
+        sys.exit(4 if step else 1)
     if step:
         import json
         return str(out), json.loads(r.stdout)
@@ -115,7 +116,12 @@ def run_step(a, rest, src, prep, stem):
         log = (r.stdout + r.stderr).strip()
         written = tmp_out.is_file() and tmp_out.stat().st_size > 0
         if written:
-            shutil.move(str(tmp_out), os.path.abspath(out))
+            try:
+                Path(out).resolve().parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(tmp_out), os.path.abspath(out))
+            except OSError as e:
+                print(f"失敗: STEP を書けなかった: {out}（{e.strerror or e}）", file=sys.stderr)
+                return 4
     # kicad-cli は、モデルが 1 つでも読めないと STEP を書いたうえで終了コード 2 を返す（試用のレポート）。
     # 書けたかどうかはファイルで見て、読めなかったモデルは部品ごとの一覧に出す
     # 書けたときは、誤り・警告の行だけ（8.0.9 の kicad-cli は途中の経過も全部出す。翻訳されると日本語）

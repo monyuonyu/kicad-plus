@@ -462,6 +462,7 @@ fchk dotted_names "名前に点のある設計（基板 v1.2）を、点の前�
 fchk step_o "kicad-plus step は -o 出力.step も受ける（ほかの命令と同じ）"
 fchk patches_list "kicad-plus patches が変更の一覧を出す"
 fchk view_args "kicad-plus view: --region・--layers の誤り、書けない出力を理由と終了コードで（前は Traceback と、何も描かない画像）"
+fchk view_arc "kicad-plus view: 円弧の配線を円弧で描く（両端を結ぶ直線でなく）"
 
 # プロジェクトのロック(~<名前>.kicad_pro.lck)を残さない(kicad_route は前は終わるときに外さなかった)
 chk "プロジェクトのロック(~*.kicad_pro.lck)が残っていない" "test -z \"\$(find . -name '~*.lck' -newer now/in.rpt)\""

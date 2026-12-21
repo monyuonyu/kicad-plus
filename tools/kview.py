@@ -21,6 +21,7 @@ except ImportError:
     pass
 import fnmatch
 import json
+import math
 import subprocess
 import sys
 import tempfile
@@ -88,6 +89,21 @@ class Canvas:
 
     def px(self, mm_len):
         return max(1, int(mm_len * self.scale))
+
+
+def track_points(t):
+    """配線の通る点（mm）。円弧（PCB_ARC）は 5 度ごとの点に（前は両端を結ぶ直線で描いていた）"""
+    s, e = t.GetStart(), t.GetEnd()
+    ends = [(mm(s.x), mm(s.y)), (mm(e.x), mm(e.y))]
+    if not isinstance(t, pcbnew.PCB_ARC):
+        return ends
+    ctr, r = t.GetCenter(), mm(t.GetRadius())
+    a0, sweep = t.GetArcAngleStart().AsRadians(), t.GetAngle().AsRadians()
+    n = max(2, math.ceil(abs(math.degrees(sweep)) / 5))
+    if n > 72:   # 直線に近い円弧で中心が決まらないときなど
+        return ends
+    return ends[:1] + [(mm(ctr.x) + r * math.cos(a0 + sweep * i / n), mm(ctr.y) + r * math.sin(a0 + sweep * i / n))
+                       for i in range(1, n)] + ends[1:]
 
 
 def fade(c, amount):
@@ -206,8 +222,7 @@ def main():
             hi = a.net and picked(t.GetNetname())
             col = HIGHLIGHT if hi else fade(color[l], dim)
             w = c.px(mm(t.GetWidth())) + (2 if hi else 0)
-            c.d.line([c.p(mm(t.GetStart().x), mm(t.GetStart().y)), c.p(mm(t.GetEnd().x), mm(t.GetEnd().y))],
-                     fill=col, width=w)
+            c.d.line([c.p(x, y) for x, y in track_points(t)], fill=col, width=w, joint="curve")
     # パッド
     for fp in board.GetFootprints():
         for p in fp.Pads():

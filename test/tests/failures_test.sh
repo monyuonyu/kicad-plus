@@ -151,6 +151,22 @@ t_view_args() {
   rc_is 0 kicad-plus view "$f" --layers F.Cu --region 200,120,150,80 -o "$W/絵/a.png" --json; [ -s "$W/絵/a.png" ] || die "無い"
 }
 
+t_view_arc() {
+  kicad-python - in.kicad_pcb "$W/弧.kicad_pcb" > "$W/log" 2>&1 <<'PY' || die "$(cat "$W/log")"
+import pcbnew, sys
+b = pcbnew.LoadBoard(sys.argv[1])
+V = lambda x, y: pcbnew.VECTOR2I(pcbnew.FromMM(x), pcbnew.FromMM(y))
+a = pcbnew.PCB_ARC(b)
+a.SetStart(V(10, 40)); a.SetMid(V(30, 20)); a.SetEnd(V(50, 40)); a.SetWidth(pcbnew.FromMM(1)); a.SetLayer(pcbnew.F_Cu)
+b.Add(a); pcbnew.SaveBoard(sys.argv[2], b)
+PY
+  rc_is 0 kicad-plus view "$W/弧.kicad_pcb" --region 0,0,60,60 --size 600 -o "$W/弧.png"
+  python3 -c "
+import sys; from PIL import Image
+im = Image.open(sys.argv[1]).convert('RGB'); red = lambda x, y: im.getpixel((x, y))[0] > im.getpixel((x, y))[2] + 80
+assert red(300, 200) and not red(300, 400), (im.getpixel((300, 200)), im.getpixel((300, 400)))" "$W/弧.png" || die "円弧でない"
+}
+
 declare -F "t_$name" > /dev/null || die "その試験は無い: $name"
 "t_$name"
 echo ok

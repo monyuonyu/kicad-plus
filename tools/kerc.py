@@ -20,10 +20,10 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kwork  # noqa: E402
 import sx  # noqa: E402
 
 NOISE = ("lib_symbol_issues", "lib_symbol_mismatch", "footprint_link_issues")
@@ -131,7 +131,7 @@ def main():
     if not sch.is_file():
         sys.stderr.write(f"回路図がない: {sch}\n")
         return 2
-    out = Path(tempfile.mkdtemp()) / "erc.json"
+    out = kwork.scratch() / "erc.json"
     env = dict(os.environ, LANG="C.UTF-8", LC_ALL="C.UTF-8", LANGUAGE="")  # 項目の説明を英語で（照合のため）
     r = subprocess.run(["kicad-cli-plus", "sch", "erc", "--format", "json", "-o", str(out), str(sch)],
                        capture_output=True, text=True, env=env)

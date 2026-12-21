@@ -76,7 +76,7 @@ def find_java(jar):
 
 
 def drc(path):
-    out = Path(tempfile.mkdtemp()) / "drc.json"
+    out = kwork.scratch() / "drc.json"
     subprocess.run(["kicad-cli-plus", "pcb", "drc", "--format", "json", "-o", str(out), str(path)],
                    capture_output=True, text=True)
     return json.loads(out.read_text(encoding="utf-8")) if out.exists() else None
@@ -218,6 +218,9 @@ def main():
         shutil.copy(pro, dst.with_suffix(".kicad_pro"))
 
     after = drc(dst)
+    if after is None:
+        sys.stderr.write(f"基板は書いた（{dst}）が、DRC を実行できないので結果を確かめられない\n")
+        return 2
     new_types = types(after) - types(before)
     tracks = sum(1 for t in board.GetTracks() if not isinstance(t, pcbnew.PCB_VIA))
     vias = sum(1 for t in board.GetTracks() if isinstance(t, pcbnew.PCB_VIA))

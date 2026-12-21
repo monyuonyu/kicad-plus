@@ -30,7 +30,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 import pcbnew
@@ -61,7 +60,7 @@ def run_sch_steps(sch, steps):
     """ksch で手順を当てる（同じファイルに）"""
     if not steps:
         return True, ""
-    f = Path(tempfile.mkdtemp()) / "steps.txt"
+    f = kwork.scratch() / "steps.txt"
     f.write_text("\n".join(steps) + "\n", encoding="utf-8")
     tmp = sch.with_name(sch.stem + ".ingest-tmp.kicad_sch")
     r = subprocess.run([KL, "sch", str(sch), str(tmp), str(f), "--no-check"], capture_output=True, text=True)

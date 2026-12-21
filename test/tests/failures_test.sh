@@ -240,6 +240,15 @@ t_sch_reads() {
   [ ! -e "$W/p.kicad_sch" ] || die "失敗したのに書いた"
 }
 
+t_no_leftovers() {
+  board 基板; cp sch/* "$W/"; mkdir "$W/tmp"; export TMPDIR="$W/tmp"; local f="$W/基板.kicad_pcb"
+  rc_is 1 kicad-plus drc "$f"; rc_is 0 kicad-plus stats "$f"; rc_is 0 kicad-plus why "$f"; rc_is 0 kicad-plus view "$f" --drc -o "$W/a.png"
+  rc_is 1 kicad-plus erc "$W/interf_u.kicad_sch"; rc_is 0 kicad-plus lint "$W/interf_u.kicad_sch" --no-3d
+  rc_is 0 kicad-plus sch set "$W/interf_u.kicad_sch" R1 Value 1k; rc_is 1 kicad-plus review "$f" --out "$W/報告"
+  # KiCad 自身が作る物（org.kicad.kicad など）は数えない
+  ls "$W/tmp" | grep -v -i '^org\.kicad\|^kicad$' > "$W/残り"; [ ! -s "$W/残り" ] || die "残った: $(cat "$W/残り")"
+}
+
 declare -F "t_$name" > /dev/null || die "その試験は無い: $name"
 "t_$name"
 echo ok

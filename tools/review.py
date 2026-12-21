@@ -10,7 +10,7 @@ kicad-plus review: 新しい版を 1 回で確認して、報告を 1 枚にま�
             --sim の手順ごとに回路シミュレーション(新しい版の回路図で。部品の定格チェックつき)
   出力: <出力フォルダ>/報告.md と、その下に各結果
 """
-import argparse, collections, datetime, json, re, subprocess, sys, tempfile
+import argparse, collections, datetime, json, re, subprocess, sys
 try:
     import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
 except ImportError:
@@ -20,6 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / "ksim"))
 import ksim  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kwork  # noqa: E402
 import klint  # noqa: E402
 
 NOISE = ("lib_footprint_mismatch", "silk_edge_clearance", "silk_overlap", "silk_over_copper", "lib_symbol_issues",
@@ -208,7 +209,7 @@ def main():
     name = (sch or pcb).stem
     out = Path(a.out or f"review_{name}_{datetime.datetime.now():%Y%m%d_%H%M}").resolve()
     out.mkdir(parents=True, exist_ok=True)
-    t = Path(tempfile.mkdtemp())
+    t = kwork.scratch()
     summary, body = [], []
 
     def step(msg):

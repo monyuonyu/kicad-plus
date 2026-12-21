@@ -469,6 +469,7 @@ fchk models_order "kicad-plus models --assign: 引数の順を問わず元の基
 fchk rebuild_rc "kicad-plus rebuild: ビルドに失敗したら終了コードも失敗"
 fchk sch_units "kicad-plus sch: set・rename・delete が複数単位の部品の全部の単位に、Reference は instances にも効く。上書きは控える"
 fchk sch_reads "kicad-plus sch: 引用符の中の #、壊れた回路図、無い手順ファイル、ある番号の追加を正しく扱う"
+fchk no_leftovers "道具が一時フォルダを残さない（drc・erc・stats・why・lint・sch・review）"
 
 # プロジェクトのロック(~<名前>.kicad_pro.lck)を残さない(kicad_route は前は終わるときに外さなかった)
 chk "プロジェクトのロック(~*.kicad_pro.lck)が残っていない" "test -z \"\$(find . -name '~*.lck' -newer now/in.rpt)\""

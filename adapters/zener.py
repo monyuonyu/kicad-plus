@@ -137,14 +137,17 @@ def main():
             sys.stderr.write("Zener の KiCad の書き出しが見つからない（探した所: " + "、".join(looked) + "）。\n"
                              "先に Zener で基板を書き出すか、--pcb と --sch で指定する\n")
             return 2
-    f = Path(tempfile.mkdtemp(prefix="zener-intent-")) / "intent.json"
+    t = tempfile.TemporaryDirectory(prefix="zener-intent-")   # 終わるときに消える
+    f = Path(t.name) / "intent.json"
     f.write_text(json.dumps(intent, ensure_ascii=False, indent=1), encoding="utf-8")
     cmd = [KL, "ingest", str(sch), str(pcb), "--out", a.out, "--intent", str(f)] + (["--json"] if a.json else []) + (["--place"] if a.place else []) + (["--outline", str(a.outline)] if a.outline is not None else [])
     if not a.json:
         print(f"Zener: {Path(a.zen).name} → 回路図 {sch}、基板 {pcb}（意図: ネット {len(intent['nets'])} 本"
               + (f"、配置の約束 {len(intent.get('placement', []))} 件" if intent.get("placement") else "") + "）",
               flush=True)
-    return subprocess.call(cmd)
+    rc = subprocess.call(cmd)
+    t.cleanup()
+    return rc
 
 
 if __name__ == "__main__":

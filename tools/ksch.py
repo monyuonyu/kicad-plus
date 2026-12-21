@@ -45,7 +45,7 @@ kicad-plus sch: 画面なしで回路図を直す(ローカル道具、2026-09-2
 保存後に必ず: 元の回路図との「接続の差」「部品表の差」と ERC の結果を表示する(意図どおりか確かめる)。
 基板への反映(部品の追加・形状の変更)は kicad-plus pcbsync（KiCad の画面の「回路図から基板を更新」と同じ）で行う。
 """
-import argparse, copy, fnmatch, math, re, shlex, subprocess, sys, tempfile, uuid
+import argparse, copy, fnmatch, math, re, shlex, subprocess, sys, uuid
 try:
     import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
 except ImportError:
@@ -54,6 +54,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import kwork  # noqa: E402
 import sx  # noqa: E402
 from sx import Q  # noqa: E402
 
@@ -847,7 +848,6 @@ def _direct_edit(sch, cmd, a, flags, ap):
 
 
 def _direct_save(sch, cmd, a):
-    import kwork
     out = Path(a.output) if a.output else Path(a.schematic)
     changed = bool(sch.log)
     saved = None
@@ -865,7 +865,7 @@ def _direct_save(sch, cmd, a):
         _, after = load_nets(out)
         rows, n = review.bom_diff(before, after)
         res["net_diff"] = review.net_diff(before, after)
-        s_, lines, k = review.erc(out, Path(tempfile.mkdtemp()))
+        s_, lines, k = review.erc(out, kwork.scratch())
         res["erc"] = s_
         if not a.json:
             print(f"--- 部品表の差({n} 個)\n" + ("\n".join(rows) or "なし"))
@@ -918,14 +918,13 @@ def main():
             raise SystemExit(f"{ln} 行目「{line}」の書き方が違う({e})。kicad-plus sch --help")
 
     if a.output == "-":
-        tmp = Path(tempfile.mkdtemp()) / Path(a.input).name
+        tmp = kwork.scratch() / Path(a.input).name
         out = tmp
     else:
         out = Path(a.output)
     if not sch.log and a.output == "-":
         return 0
     sch.finish()
-    import kwork
     saved = kwork.backup(a.input, "sch") if sch.log and kwork.same_file(out, a.input) else None
     sch.save(out)
     if a.no_check:
@@ -941,7 +940,7 @@ def main():
     print("\n".join(rows) or "なし")
     print(f"--- 接続の差({len(nd)} ネット)")
     print("\n".join(nd) or "なし")
-    s, lines, k = review.erc(out, Path(tempfile.mkdtemp()))
+    s, lines, k = review.erc(out, kwork.scratch())
     print(f"--- ERC: {s}")
     if lines and k:
         print("\n".join(lines[:20]))

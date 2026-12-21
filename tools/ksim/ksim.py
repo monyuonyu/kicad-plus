@@ -41,15 +41,16 @@ def _trapz(y, x):
 # ---------------------------------------------------------------- ネットリスト
 
 def export_netlist(sch):
-    out = Path(tempfile.mkdtemp()) / "n.net"
     # 改良版の kicad-cli を先に(本家の KiCad を入れていない機械には kicad-cli が無い)
     import shutil
     cli = "kicad-cli-plus" if shutil.which("kicad-cli-plus") else "kicad-cli"
-    r = subprocess.run([cli, "sch", "export", "netlist", "--format", "kicadsexpr", "-o", str(out), str(sch)],
-                       capture_output=True, text=True)
-    if not out.exists():
-        sys.exit(f"ネットリストを書き出せない: {sch}\n{r.stdout}{r.stderr}")
-    return out.read_text(encoding="utf-8")
+    with tempfile.TemporaryDirectory() as t:
+        out = Path(t) / "n.net"
+        r = subprocess.run([cli, "sch", "export", "netlist", "--format", "kicadsexpr", "-o", str(out), str(sch)],
+                           capture_output=True, text=True)
+        if not out.exists():
+            sys.exit(f"ネットリストを書き出せない: {sch}\n{r.stdout}{r.stderr}")
+        return out.read_text(encoding="utf-8")
 
 
 def pin_name(fn, pin):

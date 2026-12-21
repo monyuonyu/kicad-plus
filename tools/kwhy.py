@@ -24,8 +24,9 @@ import collections
 import json
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
+
+import kwork
 
 import pcbnew
 
@@ -33,7 +34,7 @@ KIND_JA = {"keepout": "キープアウト（配線禁止の区域）", "other_ne
 
 
 def drc_unconnected(board_path):
-    out = Path(tempfile.mkdtemp()) / "drc.json"
+    out = kwork.scratch() / "drc.json"
     r = subprocess.run(["kicad-cli-plus", "pcb", "drc", "--format", "json", "-o", str(out), str(board_path)],
                        capture_output=True, text=True)
     if not out.exists():
@@ -153,7 +154,6 @@ def main():
         sys.stderr.write(f"基板がない: {path}\n")
         return 2
     unconnected = drc_unconnected(path)
-    import kwork
     board = kwork.open_board(path)
     results = []
     for v in unconnected[:a.max]:

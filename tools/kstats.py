@@ -17,8 +17,9 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
+
+import kwork
 
 # KiCad が「無い」の代わりに出す値（int の上限の nm）
 NO_VALUE = "2147.4836"
@@ -33,7 +34,7 @@ def value(v):
 
 
 def stats(board):
-    out = Path(tempfile.mkdtemp()) / "s.json"
+    out = kwork.scratch() / "s.json"
     env = dict(os.environ, LANG="C.UTF-8", LC_ALL="C.UTF-8", LANGUAGE="")
     r = subprocess.run(["kicad-cli-plus", "pcb", "export", "stats", "--format", "json", "-o", str(out), str(board)],
                        capture_output=True, text=True, env=env)

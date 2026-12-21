@@ -16,6 +16,7 @@ kwork: 段ごとの道具の作業用フォルダ（.kicad-plus/）と、上書�
 前のやり方（段ごとに別の名前で書く）は、出力に別の名前を渡せば今までどおり動く（.kicad_pro も横に写す）。
 """
 import argparse
+import atexit
 try:
     import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
 except ImportError:
@@ -24,6 +25,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -41,6 +43,13 @@ def work_dir(near):
         gi.write_text("# kicad-plus の作業用フォルダ（途中の基板・控え）。git に入れない。kicad-plus clean で消せる\n*\n",
                       encoding="utf-8")
     return d
+
+
+def scratch():
+    """一時フォルダ。道具が終わるときに消す（前は drc・erc・stats などを 1 回流すたびに /tmp に 1 つずつ残った）"""
+    d = tempfile.mkdtemp(prefix="kicad-plus-")
+    atexit.register(shutil.rmtree, d, True)
+    return Path(d)
 
 
 def same_file(a, b):

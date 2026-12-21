@@ -30,10 +30,10 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kwork  # noqa: E402
 import knetlist  # noqa: E402
 import sx  # noqa: E402
 
@@ -76,7 +76,7 @@ TOL_MM = 0.0005   # 幅の比べ方の許容（丸め）
 
 def run_drc(board, refill):
     """kicad-cli の DRC を JSON で。refill ならベタを塗り直してから（基板は保存しない）"""
-    out = Path(tempfile.mkdtemp()) / "drc.json"
+    out = kwork.scratch() / "drc.json"
     cmd = ["kicad-cli-plus", "pcb", "drc", "--schematic-parity", "--format", "json", "-o", str(out)]
     if refill:
         cmd.append("--refill-zones")

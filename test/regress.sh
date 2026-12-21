@@ -447,6 +447,10 @@ else
   echo "  --  読むだけのコマンドで .kicad_prl が変わらない: 材料の回路図が KiCad 10 の形式なので飛ばした（この版は ${kmajor:-?}）"; skips=$((skips+1))
 fi
 
+# 失敗を失敗と言うか・元の物を壊さないか（tests/failures_test.sh。1 件ずつ）
+fchk() { chk "$2" "bash tests/failures_test.sh $1"; }
+fchk route_schema "kicad-route は起動のたびに schema の Error を出さない"
+
 # プロジェクトのロック(~<名前>.kicad_pro.lck)を残さない(kicad_route は前は終わるときに外さなかった)
 chk "プロジェクトのロック(~*.kicad_pro.lck)が残っていない" "test -z \"\$(find . -name '~*.lck' -newer now/in.rpt)\""
 

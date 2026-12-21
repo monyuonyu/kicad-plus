@@ -22,6 +22,9 @@ export KICAD10_3DMODEL_DIR=${KICAD10_3DMODEL_DIR:-/usr/share/kicad/3dmodels}
   echo "kicad-route（配線・部品の移動・findspace・drag・silk）は改良版のビルドが要る: $KICAD_LOCAL_BUILD/qa/tools/pns/kicad_route が無い。" >&2
   echo "配布版（https://github.com/monyuonyu/kicad-plus/releases/latest）を入れるか、kicad-plus doctor で使える命令を確かめる" >&2
   exit 2; }
+# 型の説明（schemas/api.v1.schema.json）をビルドの場所から読ませる（kicad-gerber と同じ。立てないと起動のたびに
+# 「Error: schema file ... not found」と出す）。ビルドの場所の目印が schemas/ なので、それがあるときだけ
+[ -d "$KICAD_LOCAL_BUILD/schemas" ] && export KICAD_RUN_FROM_BUILD_DIR=1
 # 上書き（試用レポート 2026-12-09 の KiCad 1。途中の基板をプロジェクトに散らさない）:
 #   kicad-route <基板> <手順>          出力を省くと基板を上書き
 #   kicad-route <基板> <同じ基板> <手順> も上書き

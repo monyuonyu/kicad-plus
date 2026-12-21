@@ -297,6 +297,8 @@ case "$cmd" in
     kicad-gerber dirdiff "$t/A/gbr" "$t/B/gbr" --out "$out" > "$t/diff.log" || { cat "$t/diff.log" >&2; echo "比べられなかった" >&2; exit 4; }
     [ -s "$out/差分まとめ.md" ] || { echo "書けなかった: $out/差分まとめ.md" >&2; exit 4; }
     <"$t/diff.log" grep -E "^board|基準|差なし|差のある場所|差のあった"
+    # 片方にしか無い層（層の数の違う基板どうしなど）は kicad-gerber の数に入らず、まとめの表にだけ出る
+    sed -n 's/^| \(.*\) | — | — | \(.*\) |$/片方だけ・比べられない: \1（\2）/p' "$out/差分まとめ.md"
     # 出力設定の注意: 穴の印(drillshape)が入っているとメーカーが外形や穴と誤解するおそれ
     for k in A B; do
       ds=$(grep -o "(drillshape [0-9]*)" "$t/$k/orig.kicad_pcb" | grep -o "[0-9]*")

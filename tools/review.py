@@ -38,8 +38,11 @@ def find_design(p):
             p = pcbs[0]
         else:
             p = pros[0]
-    stem = p.with_suffix("")
-    sch, pcb = stem.with_suffix(".kicad_sch"), stem.with_suffix(".kicad_pcb")
+    # 名前に点があってもそのまま（「基板 v1.2」の拡張子を 2 回外すと「基板 v1」という別の基板を見た）
+    sch, pcb = p.with_suffix(".kicad_sch"), p.with_suffix(".kicad_pcb")
+    if not sch.exists() and not pcb.exists():
+        print(f"設計（.kicad_sch・.kicad_pcb）がない: {p}", file=sys.stderr)
+        sys.exit(2)
     return (sch if sch.exists() else None), (pcb if pcb.exists() else None)
 
 
@@ -241,13 +244,18 @@ def main():
                 s, lines, n = d[key]
                 summary.append((title, s, "要確認" if n else "OK"))
                 body += [f"## {title}", ""] + (lines or ["なし"]) + [""]
+        else:   # 前は何も書かず、まとめに DRC の行が無いまま終了コード 0 だった
+            summary.append(("DRC", "実行できない", "要確認"))
+            body += ["## DRC", "", "基板を読めないか、DRC を実行できない（kicad-plus drc で理由を）", ""]
         ds = re.search(r"\(drillshape (\d+)\)", pcb.read_text(encoding="utf-8"))
         if ds and ds.group(1) != "0":
             summary.append(("出力設定", f"穴の印(drillshape {ds.group(1)})が有効", "要確認"))
             body += ["## 出力設定", "", f"- 穴の印(drillshape {ds.group(1)})が有効。ガーバーの全層に穴の印が入る。メーカー向けは「なし」が基本。", ""]
         step("3D 画像")
-        run(["kicad-plus", "render", str(pcb), "iso", str(out / "3D_斜め.png")])
-        body += ["## 3D", "", "![](3D_斜め.png)", ""]
+        r = run(["kicad-plus", "render", str(pcb), "iso", str(out / "3D_斜め.png")])
+        if r.returncode:
+            summary.append(("3D 画像", "描けなかった", "要確認"))
+        body += ["## 3D", "", "![](3D_斜め.png)" if not r.returncode else r.stdout.strip()[-800:], ""]
 
     if a.old:
         body += [f"## 前の版との比較", "", f"前の版: `{osch or opcb}`", ""]
@@ -264,20 +272,25 @@ def main():
             step("製造データの差分")
             r = run(["kicad-plus", "fabdiff", str(opcb), str(pcb), str(out / "製造データ比較")])
             md = out / "製造データ比較" / "差分まとめ.md"
-            diff_layers = []
-            if md.exists():
-                txt = md.read_text(encoding="utf-8")
-                diff_layers = re.findall(r"^## (.+?)\s*$", txt, re.M)
+            # まとめの表から数える（シルク .gto・レジスト .gts なども、片方にしか無い層も入る）
+            files = re.findall(r"^\| ([^|]+\.\w+) \| .* \| ([^|]+) \|$", md.read_text(encoding="utf-8"), re.M) if md.exists() else []
             lines = [l for l in r.stdout.splitlines() if l.strip()]
-            files = re.findall(r"^(\S+\.(?:gbr|drl|gtl|gbl))\s*$", r.stdout, re.M)
-            changed = re.findall(r"^(\S+\.(?:gbr|drl|gtl|gbl))\s*\n.*\n\s+差のある場所", r.stdout, re.M)
+            changed = [n for n, where in files if where != "0"]
             short = [f.replace("board-", "").rsplit(".", 1)[0] for f in changed]
-            summary.append(("製造データの差", f"{len(changed)}/{len(files)} ファイル" + (f"({', '.join(short)})" if short else ""), "—"))
+            if r.returncode or not files:
+                summary.append(("製造データの差", "比べられなかった", "要確認"))
+                lines += [l for l in r.stderr.splitlines() if l.strip()]
+            else:
+                summary.append(("製造データの差", f"{len(changed)}/{len(files)} ファイル" + (f"({', '.join(short)})" if short else ""), "—"))
             body += ["### 製造データの差(層ごと)", "", "詳細と画像: `製造データ比較/差分まとめ.md`", ""] + [f"    {l}" for l in lines] + [""]
             step("3D の差分")
             for side in ("top", "bottom"):
                 png = f"3D差分_{'上面' if side == 'top' else '下面'}.png"
                 r = run(["kicad-plus", "renderdiff", str(opcb), str(pcb), side, str(out / png)])
+                if r.returncode:
+                    summary.append((f"3D の差分({'上面' if side == 'top' else '下面'})", "描けなかった", "要確認"))
+                    body += [(r.stderr.strip() or "描けなかった"), ""]
+                    continue
                 body += [f"{'上面' if side == 'top' else '下面'}: " + " ".join(l for l in r.stdout.splitlines() if "画素" in l), "", f"![]({png})", ""]
 
     if a.sim:

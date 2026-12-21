@@ -118,6 +118,14 @@ t_diff_fails() {   # 前は製造データも 3D 画像も出せないまま「�
   rc_is 0 kicad-plus renderdiff "$W/基板.kicad_pcb" "$W/基板.kicad_pcb" bottom "$W/画像/下.png"; said '差なし'; [ -s "$W/画像/下.png" ] || die "画像が無い"
 }
 
+t_review_honest() {   # 前は DRC の行が無いまま終了コード 0、シルク（.gto）だけの違いは「0/3 ファイル」
+  board 基板; head -c 60000 in.kicad_pcb > "$W/途中.kicad_pcb"; mkdir "$W/新"; cp in.kicad_pro "$W/新/基板.kicad_pro"
+  rc_is 1 kicad-plus review "$W/途中.kicad_pcb" --out "$W/報告1"; said '要確認  DRC: 実行できない'; said '要確認  3D 画像'
+  rc_is 2 kicad-plus review "$W/無い.kicad_pcb" --out "$W/報告2"; said '設計'
+  rc_is 0 kicad-plus silkfix "$W/基板.kicad_pcb" "$W/新/基板.kicad_pcb" R1 --r 20
+  rc_is 1 kicad-plus review "$W/新/基板.kicad_pcb" "$W/基板.kicad_pcb" --out "$W/報告3"; said '製造データの差: 1/5 ファイル(F_Silkscreen)'
+}
+
 declare -F "t_$name" > /dev/null || die "その試験は無い: $name"
 "t_$name"
 echo ok

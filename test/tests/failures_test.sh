@@ -207,6 +207,39 @@ t_rebuild_rc() {   # 本物のビルドはしない（偽の ninja）
   PATH="$W/bin:$PATH" rc_is 7 kicad-plus rebuild; said 'だめ'
 }
 
+t_sch_units() {   # 複数単位の部品（単位ごとに記号がある）は全部の単位を変える。前は 1 つ目だけ変わり、番号の割れた部品が残った
+  cp sch/* "$W/"; python3 - "$W/interf_u.kicad_sch" "$W/単位.kicad_sch" <<'PY'
+import copy, sys; sys.path.insert(0, '../tools'); import sx
+r = sx.parse(open(sys.argv[1], encoding='utf-8').read())
+s = next(s for s in sx.find(r, 'symbol') if sx.prop(s, 'Reference')[2] == 'R1')
+for n in (2, 3):   # R1 の 2・3 番目の単位の代わり
+    c = copy.deepcopy(s); sx.one(c, 'unit')[1] = str(n); sx.one(c, 'uuid')[1] = sx.Q(f'00000000-0000-0000-0000-00000000000{n}')
+    sx.one(c, 'at')[1] = str(300 + 20 * n); r.append(c)
+open(sys.argv[2], 'w', encoding='utf-8').write(sx.dump(r) + '\n')
+PY
+  local f="$W/単位.kicad_sch"
+  rc_is 0 kicad-plus sch set "$f" R1 Value 47k --no-check
+  [ "$(grep -c '"Value" "47k"' "$f")" -eq 3 ] || die "値: $(grep -c '"Value" "47k"' "$f") 単位だけ"
+  rc_is 0 kicad-plus sch set "$f" R1 Reference R99 --no-check
+  [ "$(grep -c '(reference "R99")' "$f")" -eq 3 ] && [ "$(grep -c '"Reference" "R99"' "$f")" -eq 3 ] || die "番号が割れた"
+  ! grep -qi 'reference"\? "R1"' "$f" || die "R1 が残った"
+  printf 'delete R99 1=A 2=B\n' > "$W/手順.txt"; rc_is 0 kicad-plus sch "$f" "$f" "$W/手順.txt" --no-check
+  ! grep -q '"R99"' "$f" || die "単位が残った"; said 'undo'   # 手順での上書きも控える
+}
+
+t_sch_reads() {
+  cp sch/* "$W/"; local f="$W/interf_u.kicad_sch"
+  printf '# 注釈\nset R1 Value "abs #3 4.7k"   # 後ろの注釈\n' > "$W/手順.txt"
+  rc_is 0 kicad-plus sch "$f" "$W/o.kicad_sch" "$W/手順.txt" --no-check; grep -q '"Value" "abs #3 4.7k"' "$W/o.kicad_sch" || die "値が違う"
+  printf 'set R1 Value "abc\n' > "$W/手順.txt"; rc_is 1 kicad-plus sch "$f" "$W/p.kicad_sch" "$W/手順.txt"; said '1 行目'
+  rc_is 2 kicad-plus sch "$f" "$W/p.kicad_sch" "$W/無い.txt"; said '手順ファイルが無い'
+  head -c 30000 "$f" > "$W/途中.kicad_sch"; : > "$W/空.kicad_sch"; echo あ > "$W/文.kicad_sch"
+  for x in 途中 空 文; do rc_is 2 kicad-plus sch set "$W/$x.kicad_sch" R1 Value 1k; said '回路図を読めない'; done
+  printf 'add R2 1k %s at 20,20\n' "$(grep -m1 -o 'interf_u_schlib:R[^"]*\|interf_u:R[^"]*' "$f")" > "$W/手順.txt"
+  rc_is 1 kicad-plus sch "$f" "$W/p.kicad_sch" "$W/手順.txt"; said 'もうある'
+  [ ! -e "$W/p.kicad_sch" ] || die "失敗したのに書いた"
+}
+
 declare -F "t_$name" > /dev/null || die "その試験は無い: $name"
 "t_$name"
 echo ok

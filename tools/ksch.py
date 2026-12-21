@@ -43,7 +43,7 @@ kicad-plus sch: 画面なしで回路図を直す(ローカル道具、2026-09-2
   基板から除くと取付穴が「回路図に無い部品」になる）
 
 保存後に必ず: 元の回路図との「接続の差」「部品表の差」と ERC の結果を表示する(意図どおりか確かめる)。
-基板への反映(部品の追加・形状の変更)は KiCad の画面の「回路図から基板を更新」で行う。
+基板への反映(部品の追加・形状の変更)は kicad-plus pcbsync（KiCad の画面の「回路図から基板を更新」と同じ）で行う。
 """
 import argparse, copy, fnmatch, math, re, shlex, subprocess, sys, tempfile, uuid
 try:
@@ -59,6 +59,28 @@ from sx import Q  # noqa: E402
 
 SYMLIB = Path("/usr/share/kicad/symbols")
 GRID = 1.27
+
+
+def fail(msg, rc=2):
+    sys.stderr.write(msg + "\n")
+    sys.exit(rc)
+
+
+def strip_comment(line):
+    """手順の 1 行から注釈（空白のあとの # から行末）を取る。引用符の中の # は値（"abs #3"）"""
+    q, i = None, 0
+    while i < len(line):
+        c = line[i]
+        if c == "\\" and q != "'":
+            i += 1
+        elif q:
+            q = None if c == q else q
+        elif c in "\"'":
+            q = c
+        elif c == "#" and (i == 0 or line[i - 1].isspace()):
+            return line[:i].strip()
+        i += 1
+    return line.strip()
 
 
 def U():
@@ -87,8 +109,14 @@ class Sch:
     def __init__(self, path):
         self.path = Path(path)
         # 変えた所だけ書き換える(全体を書き直すと値 1 つで数千行の差分になり、CRLF も LF になった)
-        self.root, self.keep = sx.read_keep(self.path)
-        self.uuid = sx.one(self.root, "uuid")[1]
+        try:
+            self.root, self.keep = sx.read_keep(self.path)
+            if self.root[0] != "kicad_sch":
+                raise ValueError("KiCad の回路図の形式（(kicad_sch で始まる S 式）ではない")
+            self.uuid = sx.one(self.root, "uuid")[1]
+        except (OSError, ValueError, IndexError, TypeError) as e:
+            why = str(e) if isinstance(e, (OSError, ValueError)) else "中身が途中で切れているか、書き間違いがある"
+            fail(f"回路図を読めない: {path}（{why}）")
         self.project = self.path.stem
         self.log = []      # 指示書(画面で同じことをする手順)
         self.new_syms = [] # 新しく置いた記号(最後に文字の置き場所を決める)
@@ -106,6 +134,13 @@ class Sch:
             if self.ref(s) == ref:
                 return s
         raise SystemExit(f"部品 {ref} が無い")
+
+    def units(self, ref):
+        """その部品番号の記号を全部（複数単位の部品は単位ごとに 1 つずつある）"""
+        out = [s for s in self.symbols() if self.ref(s) == ref]
+        if not out:
+            raise SystemExit(f"部品 {ref} が無い")
+        return out
 
     def select(self, spec):
         """'R1,R2' 'R*' 'R1-R5' → 部品のリスト(電源記号 #... は * では選ばない)"""
@@ -290,6 +325,8 @@ class Sch:
         return None
 
     def newsym(self, lib_id, ref, val, x, y, rot, fields):
+        if ref in [self.ref(s) for s in self.symbols()]:
+            raise SystemExit(f"{ref} はもうある")
         self.ensure_lib(lib_id)
         pins = self.lib_pins(lib_id)
         s = ["symbol", ["lib_id", Q(lib_id)], ["at", num(x), num(y), str(rot)], ["unit", "1"],
@@ -423,8 +460,7 @@ class Sch:
 
     # ---------------------------------------------------------------- 命令
     def cmd_info(self, a):
-        for ref in self.select(a[0]):
-            s = self.sym(ref)
+        for ref, s in [(r, s) for r in self.select(a[0]) for s in self.units(r)]:
             print(f"{ref}: {sx.one(s, 'lib_id')[1]}  位置 {sx.one(s, 'at')[1:]}")
             for p in sx.find(s, "property"):
                 if p[2]:
@@ -470,10 +506,14 @@ class Sch:
         if len(a) >= 2 and all(x.startswith("--") for x in a[1:]):
             return self.set_attrs(self.select(a[0]), a[1:])
         refs, key, val = self.select(a[0]), a[1], a[2]
+        if key == "Reference":   # 部品番号は欄だけでなく instances にもある（欄だけ変えても KiCad は元の番号に戻す）
+            if len(refs) != 1:
+                raise SystemExit(f"部品番号は 1 つずつ変える（{a[0]} は {len(refs)} 個に当たる）")
+            return self.cmd_rename([refs[0], val])
         import review
         olds = {}
         for ref in refs:
-            old = self.setprop(self.sym(ref), key, val, hide=key not in ("Reference", "Value"))
+            old = [self.setprop(s, key, val, hide=key != "Value") for s in self.units(ref)][0]
             olds.setdefault(old or "", []).append(ref)
         for old, rs in olds.items():
             self.log.append(f"{review.refs_text(rs)} の「{key}」を {'「' + old + '」から' if old else '(新しい欄)'}「{val}」に変える"
@@ -510,13 +550,23 @@ class Sch:
         self.result.setdefault("set", []).extend({"ref": r, "attribute": t, "value": v} for r, t, v in seen)
 
     def cmd_rename(self, a):
-        s = self.sym(a[0])
+        syms = self.units(a[0])
+        if a[1] == a[0]:
+            print(f"rename {a[0]}: もうその番号（変えない）")
+            return
         if a[1] in [self.ref(x) for x in self.symbols()]:
             raise SystemExit(f"{a[1]} はもうある")
-        sx.prop(s, "Reference")[2] = Q(a[1])
-        for r in self._walk(s, "reference"):
-            r[1] = Q(a[1])
+        for s in syms:
+            inst = list(self._walk(s, "reference"))
+            # 2 回以上使うシートでは、置いた所ごとに別の番号が並ぶ。その番号の所だけ変える（全部変えると番号が重なる）
+            mine = [r for r in inst if r[1] == a[0]] or (inst if len({str(r[1]) for r in inst}) == 1 else [])
+            if inst and not mine:
+                raise SystemExit(f"{a[0]} の番号がシートの置き場所ごとに違う（{', '.join(sorted({str(r[1]) for r in inst}))}）。KiCad の画面で変える")
+            for r in mine:
+                r[1] = Q(a[1])
+            sx.prop(s, "Reference")[2] = Q(a[1])
         self.log.append(f"{a[0]} の部品番号を {a[1]} に変える")
+        print(f"rename {a[0]} → {a[1]}")
 
     def _walk(self, x, name):
         for e in x:
@@ -528,11 +578,13 @@ class Sch:
     def cmd_symbol(self, a):
         lib_id = a[1]
         self.ensure_lib(lib_id)
-        for ref in self.select(a[0]):
-            s = self.sym(ref)
+        for ref, s in [(r, s) for r in self.select(a[0]) for s in self.units(r)]:
             before = {n: p[0] for n, p in self.pins(s).items()}
             old = sx.one(s, "lib_id")[1]
             sx.one(s, "lib_id")[1] = Q(lib_id)
+            ln = sx.one(s, "lib_name")
+            if ln:   # 回路図の中で書き換えた記号の名前。残すと KiCad は元の記号のまま使う
+                s.remove(ln)
             after = {n: p[0] for n, p in self.pins(s).items()}
             if before != after:
                 sx.one(s, "lib_id")[1] = Q(old)
@@ -543,9 +595,11 @@ class Sch:
     def cmd_delete(self, a):
         ref = a[0]
         names = dict(x.split("=", 1) for x in a[1:])
-        s = self.sym(ref)
+        syms = self.units(ref)
         placed = []
-        for n, (pos, d, pname) in self.pins(s).items():
+        for n, (pos, d, pname) in [kv for s in syms for kv in self.pins(s).items()]:
+            if n in [x.split("→")[0] for x in placed]:
+                continue   # どの単位にもある共通の端子
             if not self.wires_at(pos):
                 continue   # 何もつながっていない端子
             name = names.get(n)
@@ -559,7 +613,8 @@ class Sch:
                     raise SystemExit(f"{ref}.{n} のネット名が自動の名前({net})。delete {ref} {n}=名前 のように指定して")
             self.label(name, pos, self._wire_dir(pos, d))
             placed.append(f"{n}→{name}")
-        self.root.remove(s)
+        for s in syms:
+            self.root.remove(s)
         self.log.append(f"{ref} を削除し、つながっていた配線の端にラベルを置く({', '.join(placed)})")
         print(f"delete {ref}(ラベル {', '.join(placed) or 'なし'})")
 
@@ -731,7 +786,11 @@ class Sch:
                 self.place_fields(s)
 
     def save(self, out):
-        sx.write_keep(out, self.root, self.keep)
+        try:
+            Path(out).resolve().parent.mkdir(parents=True, exist_ok=True)
+            sx.write_keep(out, self.root, self.keep)
+        except OSError as e:
+            fail(f"回路図を書けなかった: {out}（{e.strerror or e}）", 4)
 
 
 def load_nets(sch):
@@ -834,15 +893,22 @@ def main():
     ap.add_argument("--no-check", action="store_true", help="保存後の接続・部品表の差と ERC を省く(ほかの道具から続けて呼ぶとき)")
     a = ap.parse_args()
 
+    if not Path(a.input).is_file():
+        ap.error(f"回路図が無い: {a.input}")
+    if a.steps != "-" and not Path(a.steps).is_file():
+        ap.error(f"手順ファイルが無い: {a.steps}")
     sch = Sch(a.input)
     sch.netname, before = load_nets(a.input)
     sch.netnodes = before[1]
     text = sys.stdin.read() if a.steps == "-" else Path(a.steps).read_text(encoding="utf-8")
     for ln, line in enumerate(text.splitlines(), 1):
-        line = line.split(" #")[0].strip() if not line.lstrip().startswith("#") else ""
+        line = strip_comment(line)
         if not line:
             continue
-        t = shlex.split(line)
+        try:
+            t = shlex.split(line)
+        except ValueError as e:
+            raise SystemExit(f"{ln} 行目「{line}」の引用符が閉じていない({e})")
         f = getattr(sch, f"cmd_{t[0]}", None)
         if not f:
             raise SystemExit(f"{ln} 行目: 命令 {t[0]} が無い(info/set/rename/symbol/delete/insert/add/label/noconnect/text/title)")
@@ -859,9 +925,11 @@ def main():
     if not sch.log and a.output == "-":
         return 0
     sch.finish()
+    import kwork
+    saved = kwork.backup(a.input, "sch") if sch.log and kwork.same_file(out, a.input) else None
     sch.save(out)
     if a.no_check:
-        print(f"→ {out}")
+        print(f"→ {out}" + kwork.note(out, saved))
         return 0
 
     # 確かめる: 接続・部品表の差と ERC
@@ -885,7 +953,7 @@ def main():
         Path(a.instructions).write_text("\n".join(md) + "\n", encoding="utf-8")
         print(f"指示書 → {a.instructions}")
     if a.output != "-":
-        print(f"→ {out}")
+        print(f"→ {out}" + kwork.note(out, saved))
     return 1 if k else 0
 
 

@@ -22,12 +22,20 @@ if [ "$1" = "dirdiff" ]; then
     if [[ "$a" == *.zip || "$a" == *.ZIP ]] && [ -f "$a" ]; then
       [ -n "$tmp" ] || { tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT; }
       d="$tmp/$(basename "${a%.*}")_$RANDOM"; mkdir -p "$d"
-      python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$a" "$d" || exit 2
+      python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$a" "$d" 2>/dev/null \
+        || { echo "kicad-gerber dirdiff: zip を開けない: $a" >&2; exit 2; }
       args+=("$d")
     else
       args+=("$a")
     fi
   done
+  # 無い・空のフォルダどうしは「差のあったファイル: 0」と終了コード 0 になっていた（打ち間違いが「差なし」に見える）
+  if [ ${#args[@]} -ge 3 ]; then
+    for i in 1 2; do
+      [ -d "${args[$i]}" ] || { echo "kicad-gerber dirdiff: 製造データのフォルダか zip がない: ${args[$i]}" >&2; exit 2; }
+      [ -n "$(ls -A "${args[$i]}")" ] || { echo "kicad-gerber dirdiff: フォルダが空: ${args[$i]}" >&2; exit 2; }
+    done
+  fi
   "$KICAD_LOCAL_BUILD/gerbview/kicad_gerber" "${args[@]}"
   exit $?
 fi

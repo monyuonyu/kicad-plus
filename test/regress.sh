@@ -476,6 +476,7 @@ fchk bom_values "kicad-plus bom: 10M と 10m を別の値とみる、セルの�
 fchk sync_inputs "pcbsync: ライブラリの指定が無い・見つからないフットプリントは一覧に出して続ける。--at・mech import の JSON の誤りは理由で"
 fchk finish_numbers "kicad-plus finish: 0・負・大きすぎる値は理由で止まる（--pitch 0 が終わらない、--round が外形より大きい）"
 fchk sch_info_json "kicad-plus sch info --json は JSON を出す"
+fchk dirdiff_missing "kicad-gerber dirdiff: 無い・空のフォルダ、壊れた zip は「差なし」と言わず終了コード 2"
 
 # プロジェクトのロック(~<名前>.kicad_pro.lck)を残さない(kicad_route は前は終わるときに外さなかった)
 chk "プロジェクトのロック(~*.kicad_pro.lck)が残っていない" "test -z \"\$(find . -name '~*.lck' -newer now/in.rpt)\""

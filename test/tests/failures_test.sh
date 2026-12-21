@@ -334,6 +334,13 @@ t_sch_info_json() {
   python3 -c "import json, sys; d = json.load(open(sys.argv[1])); assert [x['ref'] for x in d] == ['C1', 'R1'] and d[1]['pins'][0]['net'], d" "$W/log" || die "JSON でない"
 }
 
+t_dirdiff_missing() {
+  mkdir "$W/空" "$W/旧"; cp now/g/in-top_layer.gtl "$W/旧/" 2>/dev/null || kicad-cli-plus pcb export gerbers --layers F.Cu -o "$W/旧/" in.kicad_pcb > /dev/null 2>&1
+  echo x > "$W/壊.zip"
+  for x in 空 無い 壊.zip; do rc_is 2 kicad-gerber dirdiff "$W/旧" "$W/$x" --out "$W/比較"; ! grep -q '差のあった' "$W/log" || die "差を数えた"; done
+  rc_is 0 kicad-gerber dirdiff "$W/旧" "$W/旧" --out "$W/比較"; said '差のあったファイル: 0'
+}
+
 declare -F "t_$name" > /dev/null || die "その試験は無い: $name"
 "t_$name"
 echo ok

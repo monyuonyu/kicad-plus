@@ -689,6 +689,8 @@ def main():
                                capture_output=True, text=True)
             try:
                 o = json.loads(r.stdout)
+                if not o.get("ok"):
+                    raise ValueError(o.get("error"))
                 rep["outline"] = {"made": True, "outline_mm": o.get("outline_mm"), "size_mm": o.get("size_mm")}
                 say(f"  外形を作った: {o.get('size_mm')} mm（余白 {a.outline} mm）")
             except ValueError:

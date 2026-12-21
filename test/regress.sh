@@ -32,7 +32,7 @@ def summary(pcb):
     s=open(pcb).read()
     segs=re.findall(r'\(segment\s+\(start ([-\d.]+) ([-\d.]+)\)\s+\(end ([-\d.]+) ([-\d.]+)\)',s)
     L=sum(((float(a)-float(c))**2+(float(b)-float(d))**2)**.5 for a,b,c,d in segs)
-    return len(segs), s.count("(via"), round(L,1)
+    return len(segs), len(re.findall(r"\(via\s",s)), round(L,1)   # 「(viasonmask」（印刷の設定）は数えない
 def cats(rpt): return set(re.findall(r'^\[(\w+)\]',open(rpt).read(),re.M))
 def unconn(rpt):
     m=re.search(r'Found (\d+) unconnected',open(rpt).read()); return m.group(1) if m else "?"

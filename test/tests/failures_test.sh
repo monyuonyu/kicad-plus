@@ -109,12 +109,13 @@ t_diff_fails() {   # 前は製造データも 3D 画像も出せないまま「�
   board 基板; head -c 60000 in.kicad_pcb > "$W/途中.kicad_pcb"
   rc_is 2 kicad-plus fabdiff "$W/途中.kicad_pcb" "$W/途中.kicad_pcb" "$W/f"; ! grep -q '差のあった' "$W/log" || die "差を数えた"
   rc_is 2 kicad-plus fabdiff "$W/基板.kicad_pcb" "$W/無い.kicad_pcb" "$W/f"; said '基板がない'
+  rc_is 0 kicad-plus fabdiff "$W/基板.kicad_pcb" "$W/基板.kicad_pcb" "$W/比較"; said '差のあったファイル: 0'
+  [ "$(kicad-cli-plus version 2>/dev/null | tail -1 | cut -d. -f1)" -ge 10 ] || return 0   # KiCad 8 の kicad-cli に pcb render は無い
   rc_is 2 kicad-plus renderdiff "$W/基板.kicad_pcb"
   rc_is 2 kicad-plus renderdiff "$W/途中.kicad_pcb" "$W/基板.kicad_pcb" top "$W/r.png"; said '比べられない'
   rc_is 2 kicad-plus renderdiff "$W/基板.kicad_pcb" "$W/基板.kicad_pcb" 上 "$W/r.png"; said '視点'
   rc_is 4 kicad-plus renderdiff "$W/基板.kicad_pcb" "$W/基板.kicad_pcb" top "$W/r.知らない"; ! grep -q '^→' "$W/log" || die "書けたと言った"
   rc_is 0 kicad-plus renderdiff --help; said 'renderdiff'
-  rc_is 0 kicad-plus fabdiff "$W/基板.kicad_pcb" "$W/基板.kicad_pcb" "$W/比較"; said '差のあったファイル: 0'
   rc_is 0 kicad-plus renderdiff "$W/基板.kicad_pcb" "$W/基板.kicad_pcb" bottom "$W/画像/下.png"; said '差なし'; [ -s "$W/画像/下.png" ] || die "画像が無い"
 }
 
@@ -241,6 +242,7 @@ t_sch_reads() {
 }
 
 t_no_leftovers() {
+  [ "$(kicad-cli-plus version 2>/dev/null | tail -1 | cut -d. -f1)" -ge 10 ] || return 0   # 材料の回路図は KiCad 10 の形式
   board 基板; cp sch/* "$W/"; mkdir "$W/tmp"; export TMPDIR="$W/tmp"; local f="$W/基板.kicad_pcb"
   rc_is 1 kicad-plus drc "$f"; rc_is 0 kicad-plus stats "$f"; rc_is 0 kicad-plus why "$f"; rc_is 0 kicad-plus view "$f" --drc -o "$W/a.png"
   rc_is 1 kicad-plus erc "$W/interf_u.kicad_sch"; rc_is 0 kicad-plus lint "$W/interf_u.kicad_sch" --no-3d

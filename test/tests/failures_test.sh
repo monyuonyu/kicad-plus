@@ -321,6 +321,19 @@ t_sync_inputs() {
   for x in a b c; do rc_is 1 kicad-plus mech import "$W/$x.json"; [ ! -e "$W/$x.kicad_pcb" ] || die "書いた: $x"; done
 }
 
+t_finish_numbers() {
+  board 基板; local f="$W/基板.kicad_pcb" o="$W/o.kicad_pcb"
+  rc_is 2 timeout 60 kicad-plus finish stitch "$f" "$o" --net GND --pitch 0; said 'pitch'
+  rc_is 2 kicad-plus finish widen "$f" "$o" --net GND --current=-1; said 'current'
+  rc_is 1 kicad-plus finish outline "$f" "$o" --round 90; said '大きすぎる'
+  [ ! -e "$o" ] || die "書いた"
+}
+
+t_sch_info_json() {
+  rc_is 0 kicad-plus sch info sch/interf_u.kicad_sch R1,C1 --json
+  python3 -c "import json, sys; d = json.load(open(sys.argv[1])); assert [x['ref'] for x in d] == ['C1', 'R1'] and d[1]['pins'][0]['net'], d" "$W/log" || die "JSON でない"
+}
+
 declare -F "t_$name" > /dev/null || die "その試験は無い: $name"
 "t_$name"
 echo ok

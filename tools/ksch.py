@@ -460,6 +460,15 @@ class Sch:
             p[4] = eff()
 
     # ---------------------------------------------------------------- 命令
+    def info(self, spec):
+        """cmd_info と同じ中身を機械が読む形に（前は --json を受けておいて文字のままだった）"""
+        return [{"ref": ref, "lib_id": str(sx.one(s, "lib_id")[1]), "at": [float(v) for v in sx.one(s, "at")[1:]],
+                 "unit": int((sx.one(s, "unit") or [0, 1])[1]),
+                 "fields": {str(p[1]): str(p[2]) for p in sx.find(s, "property") if p[2]},
+                 "pins": [{"number": str(n), "name": str(name), "pos": list(pos), "wires": len(self.wires_at(pos)),
+                           "net": self.netname.get((ref, n))} for n, (pos, d, name) in self.pins(s).items()]}
+                for ref in self.select(spec) for s in self.units(ref)]
+
     def cmd_info(self, a):
         for ref, s in [(r, s) for r in self.select(a[0]) for s in self.units(r)]:
             print(f"{ref}: {sx.one(s, 'lib_id')[1]}  位置 {sx.one(s, 'at')[1:]}")
@@ -828,7 +837,11 @@ def direct(argv):
     if cmd in ("info", "noconnect"):   # noconnect: ラベルでほかの端子とつながる端子を見分ける
         sch.netname, (_, sch.netnodes) = load_nets(a.schematic)
     if cmd == "info":
-        sch.cmd_info([a.target])
+        if a.json:
+            import json
+            print(json.dumps(sch.info(a.target), ensure_ascii=False, indent=1))
+        else:
+            sch.cmd_info([a.target])
         return 0
     import contextlib
     with contextlib.redirect_stdout(sys.stderr if a.json else sys.stdout):   # --json のときは標準出力を JSON だけに

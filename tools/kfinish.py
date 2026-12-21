@@ -76,6 +76,10 @@ def cmd_outline(board, a):
                 removed += 1
     m, r = iu(a.margin), iu(a.round)
     x0, y0, x1, y1 = bb.GetLeft() - m, bb.GetTop() - m, bb.GetRight() + m, bb.GetBottom() + m
+    if x1 <= x0 or y1 <= y0:
+        return {"ok": False, "error": f"--margin {a.margin:g} では外形が残らない"}
+    if 2 * r > min(x1 - x0, y1 - y0):
+        return {"ok": False, "error": f"--round {a.round:g} は大きすぎる（{mm(x1 - x0)}×{mm(y1 - y0)} mm の外形では {mm(min(x1 - x0, y1 - y0) / 2)} まで）"}
     shapes = []
     if r > 0:
         # 4 辺と 4 隅の円弧
@@ -323,6 +327,14 @@ def main():
     ap.add_argument("--copper", type=float, default=35.0)
     ap.add_argument("--intent", help="widen: intent.json の nets の current があるネットを全部")
     a = ap.parse_args()
+    # 0 や負の値: --pitch 0 は終わらず、--current -1 は幅の式で Traceback になった
+    for k in ("pitch", "current", "rise", "copper", "drill", "size"):
+        v = getattr(a, k)
+        if v is not None and not v > 0:
+            ap.error(f"--{k} は正の数（{v:g}）")
+    for k in ("round", "clearance"):
+        if getattr(a, k) < 0:
+            ap.error(f"--{k} は 0 以上（{getattr(a, k):g}）")
     src = Path(a.input)
     if not src.is_file():
         sys.stderr.write(f"基板がない: {src}\n")

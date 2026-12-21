@@ -341,6 +341,16 @@ t_dirdiff_missing() {
   rc_is 0 kicad-gerber dirdiff "$W/旧" "$W/旧" --out "$W/比較"; said '差のあったファイル: 0'
 }
 
+t_bad_args() {
+  board 基板
+  rc_is 2 kicad-plus autoroute "$W/基板.kicad_pcb" "$W/o.kicad_pcb" --jar "$W/無い.jar"; said 'jar が無い'
+  [ ! -e "$W/o.kicad_pcb" ] || die "別の jar で配線した"
+  rc_is 4 kicad-plus lint sch/interf_u.kicad_sch --no-3d --md "$W/無い/a.md"; said '書けなかった'
+  rc_is 4 kicad-plus bom record X1 2.54 --src 実測 --dir "$W/無い"; said '記録できなかった'
+  rc_is 2 kicad-plus sim parts; said '\-\-sch'
+  echo 'title = "x"' > "$W/無.toml"; rc_is 2 kicad-plus sim run "$W/無.toml"; said 'schematic'
+}
+
 declare -F "t_$name" > /dev/null || die "その試験は無い: $name"
 "t_$name"
 echo ok

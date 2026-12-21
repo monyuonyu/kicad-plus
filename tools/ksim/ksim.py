@@ -1001,6 +1001,14 @@ def load_spec(path):
     return spec
 
 
+def spec_sch(spec):
+    """手順ファイルの schematic。無ければ KeyError の Traceback でなく理由と終了コード 2"""
+    if not isinstance(spec.get("schematic"), str):
+        print("手順ファイルに schematic = \"回路図.kicad_sch\" が無い（--sch でも渡せる）", file=sys.stderr)
+        sys.exit(2)
+    return spec["schematic"]
+
+
 def resolve(spec, p):
     p = Path(os.path.expanduser(p))
     if p.is_absolute():
@@ -1216,7 +1224,7 @@ def run_variants(spec, comps, nets, out):
 def cmd_run(args):
     spec = load_spec(args.spec)
     load_ratings(spec)   # [ratings] の誤りは計算の前に
-    sch = Path(args.sch).resolve() if args.sch else resolve(spec, spec["schematic"])
+    sch = Path(args.sch).resolve() if args.sch else resolve(spec, spec_sch(spec))
     spec["_sch"] = str(sch)
     comps, nets = parse_netlist(export_netlist(sch))
     b = Builder(comps, nets, spec)
@@ -1498,8 +1506,11 @@ def cmd_nets(args):
 
 
 def cmd_parts(args):
+    if not args.spec and not args.sch:
+        print("回路図を --sch で、または手順ファイルを --spec で渡す", file=sys.stderr)
+        return 2
     spec = load_spec(args.spec) if args.spec else {"_dir": Path.cwd()}
-    sch = args.sch or resolve(spec, spec["schematic"])
+    sch = args.sch or resolve(spec, spec_sch(spec))
     comps, nets = parse_netlist(export_netlist(sch))
     b = Builder(comps, nets, spec)
     for ref in sorted(comps):

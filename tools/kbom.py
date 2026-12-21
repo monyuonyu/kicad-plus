@@ -454,7 +454,11 @@ def main():
     if a.cmd == "export":
         return kbomx.run(a)
     if a.cmd == "record":
-        path = record(a.dir, a.pn, a.pitch, a.src)
+        try:
+            path = record(a.dir, a.pn, a.pitch, a.src)
+        except OSError as e:
+            print(f"記録できなかった: {Path(a.dir) / RECORD}（{e.strerror or e}）", file=sys.stderr)
+            return 4
         print(f"記録した: {a.pn} = {a.pitch:g}mm({a.src})→ {path}")
         return 0
     if a.cmd == "check":

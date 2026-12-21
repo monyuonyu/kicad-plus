@@ -153,6 +153,9 @@ def main():
         if a.json:
             print(json.dumps({"ok": False, "unplaced": [r for r, _, _ in un]}, ensure_ascii=False))
         return 1
+    if a.jar and not Path(a.jar).expanduser().is_file():   # 黙って別の jar で配線しない
+        sys.stderr.write(f"--jar の jar が無い: {a.jar}\n")
+        return 2
     jar = find_jar(a.jar)
     if jar is None:
         sys.stderr.write("Freerouting の jar が見つからない。--jar か FREEROUTING_JAR で指定する\n"

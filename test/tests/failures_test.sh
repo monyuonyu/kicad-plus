@@ -311,6 +311,16 @@ assert not {'R1', 'R2', 'R3'} & set(d['bom_missing']) and not d['bom_extra'], d"
   rc_is 2 kicad-plus bom update "$s" "$W/部品 表.csv"; said 'xlsx だけ'
 }
 
+t_sync_inputs() {
+  cp sch/* "$W/"; local s="$W/interf_u.kicad_sch" b="$W/基板.kicad_pcb"
+  printf '(kicad_pcb (version %s) (generator "pcbnew") (generator_version "9.0") (general (thickness 1.6)) (paper "A4") (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user)) (setup (pad_to_mask_clearance 0)) (net 0 ""))\n' "${BOARD_VER:-20240108}" > "$b"
+  rc_is 0 kicad-plus sch set "$s" R1 Footprint R_0603 --no-check; rc_is 0 kicad-plus sch set "$s" R2 Footprint 'x y:R_0603' --no-check
+  rc_is 0 kicad-plus pcbsync "$s" "$b" "$W/o.kicad_pcb" --dry-run; said 'R1: フットプリント R_0603 がライブラリに無い'; said 'R2: .*無い'
+  rc_is 2 kicad-plus pcbsync "$s" "$b" "$W/o.kicad_pcb" --dry-run --at 1; said '--at は x,y'
+  echo '[1]' > "$W/a.json"; echo '{"holes":3}' > "$W/b.json"; echo '{"holes":[{"x":1,"y":1,"diameter":-3}]}' > "$W/c.json"
+  for x in a b c; do rc_is 1 kicad-plus mech import "$W/$x.json"; [ ! -e "$W/$x.kicad_pcb" ] || die "書いた: $x"; done
+}
+
 declare -F "t_$name" > /dev/null || die "その試験は無い: $name"
 "t_$name"
 echo ok

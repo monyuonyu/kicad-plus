@@ -63,6 +63,12 @@ def _field(f, name):
     return None
 
 
+def load_footprint(lib, name):
+    """本家のライブラリのフットプリント。無ければ None"""
+    d = FPLIB / f"{lib}.pretty"
+    return pcbnew.FootprintLoad(str(d), name) if lib and (d / f"{name}.kicad_mod").is_file() else None
+
+
 def place_new_field(f, fl):
     """新しく足した欄を KiCad の「回路図から基板を更新」(F8)と同じ形に: 隠す・部品の面の F.Fab/B.Fab・
     部品の原点・部品の向き・基板の文字の大きさ（KiCad 10.0.6 の board_netlist_updater.cpp）。
@@ -178,6 +184,12 @@ def main():
                     help="古い版(KiCad 8 など)の基板を、この kicad-plus の版の形式で書いてよい(既定は書かずに終了コード 3)")
     ap.add_argument("--json", action="store_true", help="結果を JSON で(変更・引き直しのネット・照合の残り)")
     a = ap.parse_args()
+    if a.at:
+        try:
+            a.at = tuple(float(v) for v in a.at.split(","))
+            assert len(a.at) == 2
+        except (ValueError, AssertionError):
+            ap.error("--at は x,y の 2 つの数（mm）")
     fs = list(a.files)
     if len(fs) == 3:
         a.sch, a.pcb, a.out = fs
@@ -257,13 +269,13 @@ def main():
                 before.setdefault(nname(p), set()).add(f"{f.GetReference()}.{p.GetNumber()}")
 
     bb = b.GetBoardEdgesBoundingBox()
-    x0, y0 = (float(v) for v in a.at.split(",")) if a.at else (pcbnew.ToMM(bb.GetRight()) + 10, pcbnew.ToMM(bb.GetTop()))
+    x0, y0 = a.at if a.at else (pcbnew.ToMM(bb.GetRight()) + 10, pcbnew.ToMM(bb.GetTop()))
     added = []
     for ref, c in sorted(comps.items()):
         if ref in fps or not c["fp"] or ref.startswith("#"):
             continue
-        lib, name = c["fp"].split(":", 1)
-        f = pcbnew.FootprintLoad(str(FPLIB / f"{lib}.pretty"), name)
+        lib, _, name = c["fp"].rpartition(":")   # 「:」の無い名前（ライブラリの指定なし）は「無い」に数える
+        f = load_footprint(lib, name)
         if f is None:
             say(f"  × {ref}: フットプリント {c['fp']} がライブラリに無い")
             rep["missing_library"].append({"ref": ref, "footprint": c["fp"]})
@@ -293,8 +305,8 @@ def main():
             if not a.swap:
                 say(f"  ! {ref}: フットプリントが回路図と違う(基板 {f.GetFPIDAsString()} / 回路図 {c['fp']})。--swap で差し替え")
             else:
-                lib, name = c["fp"].split(":", 1)
-                nf = pcbnew.FootprintLoad(str(FPLIB / f"{lib}.pretty"), name)
+                lib, _, name = c["fp"].rpartition(":")   # 「:」の無い名前（ライブラリの指定なし）は「無い」に数える
+                nf = load_footprint(lib, name)
                 if nf is None:
                     say(f"  × {ref}: フットプリント {c['fp']} がライブラリに無い")
                     rep["missing_library"].append({"ref": ref, "footprint": c["fp"]})

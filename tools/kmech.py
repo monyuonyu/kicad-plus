@@ -616,11 +616,15 @@ def load_mech(path):
         d = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         raise SystemExit(f"機構の JSON を読めない: {path}（{e}）")
+    if not isinstance(d, dict) or not isinstance(d.get("holes") or [], list) or not isinstance(d.get("outline") or {}, dict):
+        raise SystemExit(f"機構の JSON の形が違う: {path}（outline は {{...}}、holes は [...]。docs/mech-bridge.md）")
     if d.get("units", "mm") != "mm":
         raise SystemExit(f"units は mm だけ（{d.get('units')}）")
     for i, h in enumerate(d.get("holes") or []):
-        if not all(isinstance(h.get(k), (int, float)) for k in ("x", "y", "diameter")):
+        if not isinstance(h, dict) or not all(isinstance(h.get(k), (int, float)) for k in ("x", "y", "diameter")):
             raise SystemExit(f"holes[{i}] に x・y・diameter（数）が要る")
+        if h["diameter"] <= 0:
+            raise SystemExit(f"holes[{i}] の diameter は正の数（{h['diameter']}）")
     return d
 
 

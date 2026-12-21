@@ -105,6 +105,19 @@ t_route_no_value() {
   rc_is 0 kicad-route "$W/基板.kicad_pcb" "$W/o.kicad_pcb" "$W/手順.txt" --instructions "$W/指示 書.md"; [ -s "$W/指示 書.md" ] || die "指示書が無い"
 }
 
+t_diff_fails() {   # 前は製造データも 3D 画像も出せないまま「差のあったファイル: 0」「→ x.png」と言って終了コード 0
+  board 基板; head -c 60000 in.kicad_pcb > "$W/途中.kicad_pcb"
+  rc_is 2 kicad-plus fabdiff "$W/途中.kicad_pcb" "$W/途中.kicad_pcb" "$W/f"; ! grep -q '差のあった' "$W/log" || die "差を数えた"
+  rc_is 2 kicad-plus fabdiff "$W/基板.kicad_pcb" "$W/無い.kicad_pcb" "$W/f"; said '基板がない'
+  rc_is 2 kicad-plus renderdiff "$W/基板.kicad_pcb"
+  rc_is 2 kicad-plus renderdiff "$W/途中.kicad_pcb" "$W/基板.kicad_pcb" top "$W/r.png"; said '比べられない'
+  rc_is 2 kicad-plus renderdiff "$W/基板.kicad_pcb" "$W/基板.kicad_pcb" 上 "$W/r.png"; said '視点'
+  rc_is 4 kicad-plus renderdiff "$W/基板.kicad_pcb" "$W/基板.kicad_pcb" top "$W/r.知らない"; ! grep -q '^→' "$W/log" || die "書けたと言った"
+  rc_is 0 kicad-plus renderdiff --help; said 'renderdiff'
+  rc_is 0 kicad-plus fabdiff "$W/基板.kicad_pcb" "$W/基板.kicad_pcb" "$W/比較"; said '差のあったファイル: 0'
+  rc_is 0 kicad-plus renderdiff "$W/基板.kicad_pcb" "$W/基板.kicad_pcb" bottom "$W/画像/下.png"; said '差なし'; [ -s "$W/画像/下.png" ] || die "画像が無い"
+}
+
 declare -F "t_$name" > /dev/null || die "その試験は無い: $name"
 "t_$name"
 echo ok

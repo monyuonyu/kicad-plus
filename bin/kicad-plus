@@ -209,6 +209,13 @@ print("(先頭が ! の項目が要確認。ライブラリ差分・シルクの
 PY
 }
 
+two_boards() {  # fabdiff・renderdiff の引数の確かめ: 命令の名前 基板A 基板B ...
+  local name=$1; shift
+  case " $* " in *" -h "*|*" --help "*) usage | grep -A 4 "^  kicad-plus $name "; exit 0 ;; esac
+  [ $# -ge 2 ] || { echo "使い方: kicad-plus $name <基板A> <基板B> ...（kicad-plus help で全部）" >&2; exit 2; }
+  local f; for f in "$1" "$2"; do [ -f "$f" ] || { echo "基板がない: $f" >&2; exit 2; }; done
+}
+
 cmd=${1:-help}; shift || true
 case "$cmd" in
   help|-h|--help) usage ;;
@@ -268,9 +275,9 @@ case "$cmd" in
   review) exec python3 "$KICAD_LOCAL_HOME/tools/review.py" "$@" ;;
   sim) exec python3 "$KICAD_LOCAL_HOME/tools/ksim/ksim.py" "$@" ;;
   fabdiff)
+    two_boards fabdiff "$@"
     a=$1; b=$2; out=${3:-"fabdiff_$(date +%Y%m%d_%H%M%S)"}
-    [ -f "$a" ] && [ -f "$b" ] || { echo "基板がない: $a / $b"; exit 2; }
-    t=$(mktemp -d); mkdir -p "$t/A" "$t/B"
+    t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; mkdir -p "$t/A" "$t/B"
     for k in A B; do
       src=$([ $k = A ] && echo "$a" || echo "$b"); n=$(basename "$src" .kicad_pcb)
       # ファイル名をそろえるため、両方を同じ名前でコピーしてから出す
@@ -280,22 +287,34 @@ case "$cmd" in
       cp "$t/$k/board.kicad_pcb" "$t/$k/orig.kicad_pcb"
       sed -i 's/(drillshape [0-9])/(drillshape 0)/' "$t/$k/board.kicad_pcb"
       mkdir -p "$t/$k/gbr"
-      (cd "$t/$k" && kicad-cli-plus pcb export gerbers --board-plot-params -o gbr/ board.kicad_pcb >/dev/null 2>&1
-                     kicad-cli-plus pcb export drill -o gbr/ board.kicad_pcb >/dev/null 2>&1)
+      # 書き出せなければ比べない（前は失敗を捨て、空どうしを比べて「差のあったファイル: 0」と終了コード 0 だった）
+      (cd "$t/$k" && kicad-cli-plus pcb export gerbers --board-plot-params -o gbr/ board.kicad_pcb >log 2>&1 \
+                  && kicad-cli-plus pcb export drill -o gbr/ board.kicad_pcb >log 2>&1) \
+        || { echo "製造データを書き出せないので比べられない: $src" >&2; tail -3 "$t/$k/log" >&2; exit 2; }
+      [ -n "$(ls "$t/$k/gbr")" ] || { echo "製造データが 1 つも出ない（出力設定の層の選び方を確かめる）: $src" >&2; exit 2; }
     done
-    mkdir -p "$out"
-    kicad-gerber dirdiff "$t/A/gbr" "$t/B/gbr" --out "$out" | grep -E "^board|基準|差なし|差のある場所|差のあった"
+    mkdir -p "$out" || exit 4
+    kicad-gerber dirdiff "$t/A/gbr" "$t/B/gbr" --out "$out" > "$t/diff.log" || { cat "$t/diff.log" >&2; echo "比べられなかった" >&2; exit 4; }
+    [ -s "$out/差分まとめ.md" ] || { echo "書けなかった: $out/差分まとめ.md" >&2; exit 4; }
+    <"$t/diff.log" grep -E "^board|基準|差なし|差のある場所|差のあった"
     # 出力設定の注意: 穴の印(drillshape)が入っているとメーカーが外形や穴と誤解するおそれ
     for k in A B; do
       ds=$(grep -o "(drillshape [0-9]*)" "$t/$k/orig.kicad_pcb" | grep -o "[0-9]*")
       [ -n "$ds" ] && [ "$ds" != "0" ] && echo "注意: $([ $k = A ] && echo "$a" || echo "$b") の出力設定で穴の印(drillshape $ds)が有効。ガーバーの全層に穴の印が入る(メーカー向けは「なし」が基本)"
     done
-    rm -rf "$t"; echo "→ $out/差分まとめ.md" ;;
+    echo "→ $out/差分まとめ.md" ;;
   renderdiff)
+    two_boards renderdiff "$@"
     a=$1; b=$2; side=${3:-top}; out=${4:-"renderdiff_$(date +%Y%m%d_%H%M%S).png"}
-    t=$(mktemp -d)
-    kicad-cli-plus pcb render --side "$side" -w 1600 -h 1200 -o "$t/a.png" "$a" >/dev/null 2>&1
-    kicad-cli-plus pcb render --side "$side" -w 1600 -h 1200 -o "$t/b.png" "$b" >/dev/null 2>&1
+    case "$side" in top|bottom|left|right|front|back) ;; *)
+      echo "視点 $side は無い。使えるのは top / bottom / left / right / front / back" >&2; exit 2 ;; esac
+    t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+    for k in a b; do
+      src=$([ $k = a ] && echo "$a" || echo "$b")
+      kicad-cli-plus pcb render --side "$side" -w 1600 -h 1200 -o "$t/$k.png" "$src" >"$t/log" 2>&1 && [ -s "$t/$k.png" ] \
+        || { echo "3D 画像を描けないので比べられない: $src" >&2; tail -3 "$t/log" >&2; exit 2; }
+    done
+    mkdir -p "$(dirname "$out")" || exit 4
     python3 - "$t/a.png" "$t/b.png" "$out" "$(basename "$a")" "$(basename "$b")" <<'PY'
 import sys
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageFilter
@@ -312,10 +331,14 @@ except Exception: f=None
 for i,(im,t) in enumerate(((a,"A: "+sys.argv[4]),(b,"B: "+sys.argv[5]),(hl,"差分(変わった所を桃色)"))):
     out.paste(im,(i*W,50)); dr.text((i*W+10,8),t,fill="black",font=f)
 n=sum(1 for p in d.getdata() if p)
-out.save(sys.argv[3])
+try:
+    out.save(sys.argv[3])
+except (OSError, ValueError) as e:
+    sys.exit(f"書けなかった: {sys.argv[3]}（{e}）")
 print(f"変わった画素 {n}({100*n/(W*H):.2f}%)" + (f"、範囲 x{box[0]}-{box[2]} y{box[1]}-{box[3]} px" if box else "、差なし"))
 PY
-    rm -rf "$t"; echo "→ $out" ;;
+    [ $? -eq 0 ] || exit 4
+    echo "→ $out" ;;
   patches) sed -n '1,200p' "$PATCHES/README.md" ;;
   rebuild) cd "$BUILD" && ninja -j5 kicad-cli pcbnew_kiface eeschema_kiface cvpcb_kiface kicad_route kicad_gerber pcbnew/_pcbnew.so s3d_plugin_vrml s3d_plugin_oce s3d_plugin_idf 2>&1 | tail -2 ;;
   test) exec "$KICAD_LOCAL_HOME/test/regress.sh" ;;

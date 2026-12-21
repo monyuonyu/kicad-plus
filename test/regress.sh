@@ -456,6 +456,7 @@ fchk unwritable "書けない場所には「書いた」と言わず終了コー
 fchk clean_typo "kicad-plus clean: 無い名前（打ち間違い）では何も消さず終了コード 2"
 fchk undo_keeps "undo を続けても、戻す前の版（undone/）を上書きしない。控えの番号が 999 を超えても見つける"
 fchk route_no_value "kicad-route ... --instructions（値なし）は使い方の誤りで終わる（止まらずメモリを食い続けない）"
+fchk diff_fails "fabdiff・renderdiff: 読めない基板・無い基板・無い視点・書けない場所は「差なし」と言わず終了コード 2・4"
 
 # プロジェクトのロック(~<名前>.kicad_pro.lck)を残さない(kicad_route は前は終わるときに外さなかった)
 chk "プロジェクトのロック(~*.kicad_pro.lck)が残っていない" "test -z \"\$(find . -name '~*.lck' -newer now/in.rpt)\""

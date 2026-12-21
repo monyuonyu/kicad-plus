@@ -249,6 +249,54 @@ t_no_leftovers() {
   ls "$W/tmp" | grep -v -i '^org\.kicad\|^kicad$' > "$W/残り"; [ ! -s "$W/残り" ] || die "残った: $(cat "$W/残り")"
 }
 
+t_sim_values() {
+  python3 - ../tools/ksim "$W" <<'PY' || die "値の読み方"
+import sys, re; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import ksim
+for s, v in (('4k7', 4700), ('4R7', 4.7), ('1meg', 1e6), ('2.2MEG', 2.2e6), ('10M', 1e7), ('10m', .01), ('0.1u50V', 1e-7),
+             ('10u50V', 1e-5), ('100n16V', 1e-7), ('10k1%', 1e4), ('5,1K', 5100), ('22µF/50V', 22e-6), ('DNP', None)):
+    got = ksim.parse_value(s); assert got == v or got and v and abs(got / v - 1) < 1e-9, (s, got, v)
+text = '''(export (components %s) (nets (net (code "1") (name "/A") %s) (net (code "2") (name "GND") %s)))'''
+parts = [('R1', 'R_Small', '1k'), ('R2', 'R_US', '2k'), ('R3', 'R_Small_US', '3k'), ('C1', 'C_Small', '1u'), ('C2', 'C_Polarized_Small', '10u/16V'),
+         ('L1', 'L_Iron', '10u'), ('C3', 'C', 'DNP'), ('L2', 'L', 'TBD')]
+comp = ' '.join('(comp (ref "%s") (value "%s") (libsource (lib "Device") (part "%s")))' % (r, v, k) for r, k, v in parts)
+node = lambda p: ' '.join('(node (ref "%s") (pin "%d") (pintype "passive"))' % (r, p) for r, _, _ in parts)
+comps, nets = ksim.parse_netlist(text % (comp, node(1), node(2)))
+b = ksim.Builder(comps, nets, {'_dir': Path('.')}); lines, skipped = b.build()
+assert sorted(skipped) == ['C3', 'L2'] and all('読めない' in w for w in skipped.values()), skipped
+assert len(lines) == 6 and lines[0].startswith('C'), lines
+PY
+}
+
+t_sim_nan() {   # 前は届かない回の NaN を min・max が飛ばし、届いた回だけで「判定: OK」
+  [ "$(kicad-cli-plus version 2>/dev/null | tail -1 | cut -d. -f1)" -ge 10 ] || return 0   # 例題の回路図は KiCad 10 の形式
+  cp ../tools/ksim/examples/rc/rc.kicad_sch "$W/"
+  cat > "$W/手 順.toml" <<'T'
+schematic = "rc.kicad_sch"
+[analysis]
+tran = "10u 2m"
+[[sources]]
+name = "IN"
+plus = "/VIN"
+minus = "GND"
+value = "PULSE(0 {p:vin} 0 1u 1u 1 2)"
+[params]
+vin = { nominal = 5, tol = 0 }
+[[measure]]
+name = "立ち上がり"
+signal = "v(/VOUT)"
+kind = "cross"
+at = 4.3
+unit = "s"
+max = 0.003
+[corners]
+vin = [5, 4, 5.5]
+[stress]
+enable = false
+T
+  rc_is 1 kicad-plus sim run "$W/手 順.toml" --runs 20 --out "$W/結果"; said '判定: NG'; said '測れない条件 1'; said '測れない回'
+  sed 's/^at = 4.3/at = 2/' "$W/手 順.toml" > "$W/届く.toml"; rc_is 0 kicad-plus sim run "$W/届く.toml" --runs 5 --out "$W/結果2"; said '判定: OK'
+}
+
 declare -F "t_$name" > /dev/null || die "その試験は無い: $name"
 "t_$name"
 echo ok

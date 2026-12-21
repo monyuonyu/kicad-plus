@@ -470,6 +470,8 @@ fchk rebuild_rc "kicad-plus rebuild: ビルドに失敗したら終了コード�
 fchk sch_units "kicad-plus sch: set・rename・delete が複数単位の部品の全部の単位に、Reference は instances にも効く。上書きは控える"
 fchk sch_reads "kicad-plus sch: 引用符の中の #、壊れた回路図、無い手順ファイル、ある番号の追加を正しく扱う"
 fchk no_leftovers "道具が一時フォルダを残さない（drc・erc・stats・why・lint・sch・review）"
+fchk sim_values "ksim: 値の読み方（1meg・0.1u50V・読めない値）と、R_Small・R_US・C_Small など描き方の違う記号"
+fchk sim_nan "ksim: ばらつき・総当たりで測れない回（cross が届かない）があれば OK と言わない"
 
 # プロジェクトのロック(~<名前>.kicad_pro.lck)を残さない(kicad_route は前は終わるときに外さなかった)
 chk "プロジェクトのロック(~*.kicad_pro.lck)が残っていない" "test -z \"\$(find . -name '~*.lck' -newer now/in.rpt)\""

@@ -65,6 +65,12 @@ def pin_name(fn, pin):
     return fn
 
 
+def plain_kind(part):
+    """描き方だけが違う記号（R_Small・R_US・C_Small・C_Polarized_Small・L_Iron など）→ もとの種類（R・C・C_Polarized・L）。
+    前はこれらを「変換規則が無い」とシミュレーションから外し、lint は引き下げ抵抗などを見落とした"""
+    return re.sub(r"^(R|C_Polarized|C|L)(?:_(?:Small|US|Iron|Ferrite))+$", r"\1", part)
+
+
 def parse_netlist(text):
     """kicad-cli の kicadsexpr ネットリストを読む。S 式として読むので、KiCad 8 の 1 行の書き方にも、
     KiCad 10 の要素ごとに改行する書き方にも対応する"""
@@ -88,7 +94,7 @@ def parse_netlist(text):
             vals = [x for x in f[1:] if not isinstance(x, list)]
             fields[name] = str(vals[0]) if vals else ""
         comps[ref] = {"ref": ref, "value": val(c, "value"), "footprint": val(c, "footprint"),
-                      "lib": f"{val(lib, 'lib')}:{val(lib, 'part')}" if lib is not None else "",
+                      "lib": f"{val(lib, 'lib')}:{plain_kind(val(lib, 'part'))}" if lib is not None else "",
                       "fields": fields, "pins": {}}
     nets = {}
     for n in sx.find(sx.one(root, "nets") or [], "net"):
@@ -112,11 +118,15 @@ def parse_value(s):
     s = s.strip().replace("Ω", "").replace("ohm", "")
     # 小数点のコンマ(欧州の書き方。KiCad のデモ pic_programmer の R10 は「5,1K」): 前は 5Ω と読んでいた
     s = re.sub(r'^(\d+),(\d{1,2})(?!\d)', r'\1.\2', s)
+    m = re.match(r'^\s*([0-9]*\.?[0-9]+)\s*(?:meg|MEG)', s)   # SPICE の書き方の M（前は 1meg を 1m と読んだ）
+    if m:
+        return float(m.group(1)) * 1e6
     m = re.match(r'^\s*([0-9]*\.?[0-9]+)\s*([fpnuµμmkKMGR]?)([0-9]*)', s)
     if not m:
         return None
     num, pre, tail = m.groups()
-    if tail and pre:  # 4k7 形式
+    # 4k7 形式。0.1u50V・10u50V・10k1% の後ろの数は耐圧・許容差で、小数ではない
+    if tail and pre and "." not in num and not re.match(r'\s*[V%]', s[m.end():]):
         num = f"{num}.{tail}"
     return float(num) * SI[pre]
 
@@ -278,6 +288,8 @@ class Builder:
             return f"R{ref} {n[0]} {n[1]} {jitter(v, 0.05):.6g}", f"{v:.4g}Ω"
         if kind in ("C", "C_Polarized", "CP"):
             v = parse_value(val)
+            if v is None:
+                return None, f"容量が読めない: {val}"
             n = [self.pin(c, num=p) for p in pins[:2]]
             cv = jitter(v, 0.20)
             esr, how = self.esr(c, cv)
@@ -287,6 +299,8 @@ class Builder:
             return f"C{ref} {n[0]} {n[1]} {cv:.6g}", f"{v:.4g}F"
         if kind == "L":
             v = parse_value(val)
+            if v is None:
+                return None, f"インダクタンスが読めない: {val}"
             n = [self.pin(c, num=p) for p in pins[:2]]
             dcr = self.dcr(c, val)
             if dcr:   # 巻線の抵抗(DCR 欄か値の「0.12Ω」)。無い L は入力の C と鳴きやすい
@@ -624,6 +638,15 @@ def measure(t, y, kind, at=None, window=None):
     if kind == "absmax":
         return float(np.abs(y).max())
     raise SystemExit(f"測定の種類が不明: {kind}(at/max/min/avg/final/pp/integral/integral_pos/integral_abs/absmax/i2t/cross)")
+
+
+def spread(vals):
+    """測定値の並び（数か (数, 条件)）→ (最小, 最大, 測れなかった回)。cross で at に届かない回などは NaN。min・max は
+    NaN を黙って飛ばすことがあり、届かない回があっても合格になった"""
+    num = lambda v: v[0] if isinstance(v, tuple) else v
+    good = [v for v in vals if not math.isnan(num(v))]
+    lost = [v for v in vals if math.isnan(num(v))]
+    return (min(good), max(good), lost) if good else (vals[0], vals[0], lost)
 
 
 def fmt(v, unit=""):
@@ -1289,16 +1312,19 @@ def cmd_run(args):
     for k, v in res.items():
         lo, hi = lim[k]
         vals = [v] + [r[k] for r in mc]
-        mn, mx = min(vals), max(vals)
-        ok = (lo is None or mn >= lo) and (hi is None or mx <= hi)
+        mn, mx, lost = spread(vals)
+        ok = (lo is None and hi is None) or not lost and (lo is None or mn >= lo) and (hi is None or mx <= hi)
         judge = "—" if lo is None and hi is None else ("OK" if ok else "**NG**")
+        if lost:
+            judge += f" 測れない回 {len(lost)}/{len(vals)}"
         if lo is not None or hi is not None:
             rng_txt = f"(基準 {fmt(lo, unit[k]) if lo is not None else ''}〜{fmt(hi, unit[k]) if hi is not None else ''})"
             judge += " " + rng_txt
         allok &= ok
         row = f"| {k} | {fmt(v, unit[k])} | "
         if mc:
-            avg = sum(vals) / len(vals)
+            good = [t for t in vals if not math.isnan(t)]
+            avg = sum(good) / len(good) if good else float("nan")
             row += f"{fmt(mn, unit[k])} | {fmt(mx, unit[k])} | {fmt(avg, unit[k])} | "
         md.append(row + judge + " |")
     if mc:
@@ -1320,11 +1346,12 @@ def cmd_run(args):
                "| 項目 | 最小 | その条件 | 最大 | その条件 | 判定 |", "|---|---:|---|---:|---|---|"]
         for k in res:
             vals = [(r[k], lab) for lab, r in crows]
-            lo_v, lo_c = min(vals)
-            hi_v, hi_c = max(vals)
+            (lo_v, lo_c), (hi_v, hi_c), lost = spread(vals)
             lo, hi = lim[k]
-            ok = (lo is None or lo_v >= lo) and (hi is None or hi_v <= hi)
+            ok = (lo is None and hi is None) or not lost and (lo is None or lo_v >= lo) and (hi is None or hi_v <= hi)
             judge = "—" if lo is None and hi is None else ("OK" if ok else "**NG**")
+            if lost:
+                judge += f" 測れない条件 {len(lost)}/{len(vals)}（{lost[0][1]} など）"
             allok &= ok
             md.append(f"| {k} | {fmt(lo_v, unit[k])} | {lo_c} | {fmt(hi_v, unit[k])} | {hi_c} | {judge} |")
         with open(out / "条件ごとの測定値.csv", "w", newline="", encoding="utf-8") as f:
@@ -1400,14 +1427,17 @@ def cmd_run(args):
         extra = ""
         if mc:
             vals = [v] + [r[k] for r in mc]
-            extra = f"  (ばらつき {runs} 回: {fmt(min(vals), unit[k])} 〜 {fmt(max(vals), unit[k])})"
+            mn, mx, lost = spread(vals)
+            extra = (f"  (ばらつき {runs} 回: {fmt(mn, unit[k])} 〜 {fmt(mx, unit[k])}"
+                     + (f"、測れない回 {len(lost)}" if lost else "") + ")")
         print(f"  {k}: {fmt(v, unit[k])}{extra}")
     if crows:
         print(f"  条件の総当たり {len(crows)} 通り:")
         for k in res:
             vals = [(r[k], lab) for lab, r in crows]
-            (lo_v, lo_c), (hi_v, hi_c) = min(vals), max(vals)
-            print(f"    {k}: {fmt(lo_v, unit[k])}({lo_c}) 〜 {fmt(hi_v, unit[k])}({hi_c})")
+            (lo_v, lo_c), (hi_v, hi_c), lost = spread(vals)
+            print(f"    {k}: {fmt(lo_v, unit[k])}({lo_c}) 〜 {fmt(hi_v, unit[k])}({hi_c})"
+                  + (f"、測れない条件 {len(lost)}（{lost[0][1]} など）" if lost else ""))
     for name, r, _, _ in vrows:
         print(f"  [{name}] " + " / ".join(f"{k} {fmt(r[k], unit[k])}" for k in r))
     if srows:

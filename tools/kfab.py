@@ -114,8 +114,8 @@ def make(board, out, paste=False, name=None):
         stem = name or board.stem
         work = t / (stem + ".kicad_pcb")
         work.write_text(re.sub(r"\(drillshape\s+\d+\)", "(drillshape 0)", text), encoding="utf-8")
-        for side in board.parent.glob(board.stem + ".kicad_pro"):
-            shutil.copy(side, t / (stem + ".kicad_pro"))
+        if board.with_suffix(".kicad_pro").is_file():   # glob だと名前の [ ] を型とみて設定を写し忘れた
+            shutil.copy(board.with_suffix(".kicad_pro"), t / (stem + ".kicad_pro"))
         g = t / "gbr"
         g.mkdir()
         # 層は入稿に要るものを決めて出す(基板の出力設定の層の選び方は人によって違い、外形やレジストが抜けていた)

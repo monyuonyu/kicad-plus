@@ -740,7 +740,8 @@ def cmd_import(a):
         out = src if inplace else Path(a.output)
     else:
         inplace = False
-        out = Path(a.output) if a.output else Path(a.json_file).with_suffix("").with_suffix(".kicad_pcb")
+        out = Path(a.output) if a.output else \
+            Path(a.json_file).with_name(re.sub(r"(\.mech)?\.json$", "", Path(a.json_file).name, flags=re.I) + ".kicad_pcb")
         if out.exists():
             print(f"出力が既にある: {out}（足すなら --board {out}）", file=sys.stderr)
             return 2

@@ -126,6 +126,14 @@ t_review_honest() {   # 前は DRC の行が無いまま終了コード 0、シ�
   rc_is 1 kicad-plus review "$W/新/基板.kicad_pcb" "$W/基板.kicad_pcb" --out "$W/報告3"; said '製造データの差: 1/5 ファイル(F_Silkscreen)'
 }
 
+t_dotted_names() {
+  board '基板 v1.2'; echo 別の物 > "$W/基板 v1.kicad_pcb"
+  rc_is 1 kicad-plus review "$W/基板 v1.2.kicad_pcb" --out "$W/報告"; grep -q '新しい版: .*基板 v1.2.kicad_pcb' "$W/報告/報告.md" || die "別の基板を見た"
+  printf '{"outline":{"rect":{"width":30,"height":20}}}' > "$W/箱 v2.1.json"; cp "$W/箱 v2.1.json" "$W/台 v3.4.mech.json"
+  rc_is 0 kicad-plus mech import "$W/箱 v2.1.json"; [ -s "$W/箱 v2.1.kicad_pcb" ] || die "名前が違う: $(ls "$W")"
+  rc_is 0 kicad-plus mech import "$W/台 v3.4.mech.json"; [ -s "$W/台 v3.4.kicad_pcb" ] || die "名前が違う: $(ls "$W")"
+}
+
 declare -F "t_$name" > /dev/null || die "その試験は無い: $name"
 "t_$name"
 echo ok

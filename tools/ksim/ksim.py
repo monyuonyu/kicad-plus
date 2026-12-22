@@ -28,6 +28,7 @@ except ModuleNotFoundError as e:  # numpy は OS の Python に入れる(README 
 sys.path.insert(1, str(HERE.parent))
 try:
     import jaargs  # noqa: F401,E402  argparse の誤り・見出しを日本語に(tools/jaargs.py)
+    import oserr  # noqa: E402
 except ImportError:
     pass
 
@@ -49,7 +50,7 @@ def export_netlist(sch):
         r = subprocess.run([cli, "sch", "export", "netlist", "--format", "kicadsexpr", "-o", str(out), str(sch)],
                            capture_output=True, text=True)
         if not out.exists():
-            print(f"ネットリストを書き出せない: {sch}\n{r.stdout}{r.stderr}", file=sys.stderr)
+            print(f"ネットリストを書き出せない: {sch}\n{oserr.cli(r.stdout + r.stderr)}", file=sys.stderr)
             sys.exit(2)
         return out.read_text(encoding="utf-8")
 
@@ -984,7 +985,7 @@ def load_spec(path):
         print(f"手順ファイルが無い: {path}", file=sys.stderr)
         sys.exit(2)
     except (OSError, UnicodeDecodeError) as e:
-        print(f"手順ファイルを読めない: {path}: {e}", file=sys.stderr)
+        print(f"手順ファイルを読めない: {path}: {oserr.why(e) if isinstance(e, OSError) else 'UTF-8 の文字のファイルではない'}", file=sys.stderr)
         sys.exit(2)
     try:
         spec = tomllib.loads(text)

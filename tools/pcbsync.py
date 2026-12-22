@@ -37,6 +37,8 @@ import pcbnew
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import kinds  # noqa: E402
+import kitrans  # noqa: E402
 import knetlist
 import kwork  # noqa: E402
 FPLIB = Path("/usr/share/kicad/footprints")
@@ -52,7 +54,8 @@ def netlist(sch):
                            "fields": {k: v for k, v in c["fields"].items() if k not in ("Footprint", "Reference", "Value")},
                            "pins": {p["number"]: p.get("net_raw") or p["net"] for p in c["pins"] if p.get("net")},
                            "exclude_from_bom": "exclude_from_bom" in c.get("properties", {}),
-                           "dnp": "dnp" in c.get("properties", {})}
+                           "dnp": "dnp" in c.get("properties", {}),
+                           "off_board": "exclude_from_board" in c.get("properties", {})}
     return comps
 
 
@@ -115,8 +118,8 @@ def parity(sch, pcb, board=None):
     b = {c["ref"]: c for c in knetlist.from_pcb(str(pcb), board, raw=True)["components"]}
     out = []
     for r in sorted(set(s) - set(b)):
-        if s[r]["footprint"]:
-            out.append({"kind": "missing_footprint", "ref": r})
+        if "exclude_from_board" not in (s[r].get("properties") or {}):
+            out.append({"kind": "missing_footprint" if s[r]["footprint"] else "no_footprint", "ref": r})
     for r in sorted(set(b) - set(s)):
         if not r.startswith(("#", "H", "kibuzzard")) and r != "REF**":
             out.append({"kind": "extra_footprint", "ref": r})
@@ -134,6 +137,18 @@ def parity(sch, pcb, board=None):
             if want and have != want:
                 out.append({"kind": "net", "ref": r, "pin": p["number"], "sch": want, "pcb": have})
     return out
+
+
+def parity_words(x):
+    """照合の残り 1 件を文に"""
+    ref = x["ref"]
+    return {"missing_footprint": f"{ref}: 基板に無い",
+            "no_footprint": f"{ref}: 基板に無い（回路図のフットプリントの欄が空）",
+            "extra_footprint": f"{ref}: 回路図に無い（--delete で消す）",
+            "value": f"{ref}: 値が違う（回路図 {x.get('sch')} / 基板 {x.get('pcb')}）",
+            "footprint": f"{ref}: フットプリントが違う（回路図 {x.get('sch')} / 基板 {x.get('pcb')}。--swap で差し替え）",
+            "net": f"{ref} の端子 {x.get('pin')}: ネットが違う（回路図 {knetlist.unescape(x.get('sch') or '')}"
+                   f" / 基板 {knetlist.unescape(x.get('pcb') or '') or 'なし'}）"}[x["kind"]]
 
 
 def drc_parity(sch, pcb, pro):
@@ -240,7 +255,7 @@ def main():
             return 3
         upgrade = {"from": fv, "to": wv, "from_kicad": major, "to_kicad": mine}
     rep = {"added": [], "values": [], "fields": [], "footprints": [], "swapped": [], "pad_nets": [],
-           "extra": [], "deleted": [], "missing_library": [], "redo_nets": [], "tracks_removed": 0}
+           "extra": [], "deleted": [], "missing_library": [], "no_footprint": [], "redo_nets": [], "tracks_removed": 0}
     say = (lambda *x, **k: None) if a.json else print
 
     comps = netlist(a.sch)
@@ -274,7 +289,11 @@ def main():
     x0, y0 = a.at if a.at else (pcbnew.ToMM(bb.GetRight()) + 10, pcbnew.ToMM(bb.GetTop()))
     added = []
     for ref, c in sorted(comps.items()):
-        if ref in fps or not c["fp"] or ref.startswith("#"):
+        if ref in fps or ref.startswith("#") or c["off_board"]:
+            continue
+        if not c["fp"]:
+            say(f"  × {ref}: フットプリントの欄が空なので基板に足せない（kicad-plus sch set <回路図> {ref} Footprint ライブラリ:名前）")
+            rep["no_footprint"].append(ref)
             continue
         lib, _, name = c["fp"].rpartition(":")   # 「:」の無い名前（ライブラリの指定なし）は「無い」に数える
         f = load_footprint(lib, name)
@@ -463,7 +482,7 @@ def main():
     if rep["parity"]:
         print(f"照合: 回路図との食い違いが {len(rep['parity'])} 件残った")
         for x in rep["parity"][:20]:
-            print("  " + " ".join(f"{k}={v}" for k, v in x.items()))
+            print("  " + parity_words(x))
     else:
         print("照合: 回路図と一致(部品の有無・値・フットプリント・端子のネット)")
     if rep["drc_parity"] is None and not a.no_drc:
@@ -471,7 +490,8 @@ def main():
     elif rep["drc_parity"] is not None:
         print(f"DRC の照合(--schematic-parity): {len(rep['drc_parity'])} 件" + ("" if rep["drc_parity"] else "(一致)"))
         for x in rep["drc_parity"][:20]:
-            print(f"  [{x['type']}] {x['description']}  {' / '.join(i for i in x['items'] if i)}")
+            print(f"  {kinds.heading(x['type'])}: {kitrans.japanese(x['description'])}  "
+                  + " / ".join(kitrans.japanese(i) for i in x["items"] if i))
     return rc
 
 

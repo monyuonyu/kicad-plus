@@ -1,0 +1,77 @@
+From bbe64ef84a0f448272ea8a7ea0d85f46a13b3946 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Tue, 22 Dec 2026 13:51:56 +0900
+Subject: [PATCH] kicad_gerber: refuse files that are neither Gerber nor drill
+
+A board or a text file was read as an empty layer and reported without a
+word. Say what is wrong with it (missing, no permission, no Gerber) and exit
+with 2.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ gerbview/kicad_gerber_main.cpp | 33 +++++++++++++++++++++++++++++++--
+ 1 file changed, 31 insertions(+), 2 deletions(-)
+
+diff --git a/gerbview/kicad_gerber_main.cpp b/gerbview/kicad_gerber_main.cpp
+index beeac5d8a..e1bc827e2 100644
+--- a/gerbview/kicad_gerber_main.cpp
++++ b/gerbview/kicad_gerber_main.cpp
+@@ -84,8 +84,31 @@ static bool isExcellon( const wxString& aPath )
+ }
+ 
+ 
++// ガーバーの命令(書式・単位・描く命令・終わり)が 1 つでもあるか。読み手は知らない行を黙って飛ばすので、
++// 基板のファイルや文章を渡しても「図形 1 個、0.00×0.00 mm」と読めたことになっていた
++static bool looksLikeGerber( const wxString& aPath )
++{
++    wxFFile f;
++
++    if( !wxFileExists( aPath ) || !wxFileName::IsFileReadable( aPath ) || !f.Open( aPath, wxS( "rb" ) ) )
++        return false;
++
++    std::string text( (size_t) std::min<wxFileOffset>( f.Length(), 1 << 20 ), '\0' );
++    text.resize( f.Read( text.data(), text.size() ) );
++
++    for( const char* word : { "%FS", "%MO", "%AD", "M02*", "M00*", "D01*", "D02*", "D03*", "D1*", "D2*", "D3*" } )
++        if( text.find( word ) != std::string::npos )
++            return true;
++
++    return false;
++}
++
++
+ static std::unique_ptr<GERBER_FILE_IMAGE> loadImage( const wxString& aPath )
+ {
++    if( !wxFileName::IsFileReadable( aPath ) )
++        return nullptr;
++
+     if( isExcellon( aPath ) )
+     {
+         auto              img = std::make_unique<EXCELLON_IMAGE>( 0 );
+@@ -97,6 +120,9 @@ static std::unique_ptr<GERBER_FILE_IMAGE> loadImage( const wxString& aPath )
+         return img;
+     }
+ 
++    if( !looksLikeGerber( aPath ) )
++        return nullptr;
++
+     auto img = std::make_unique<GERBER_FILE_IMAGE>( 0 );
+ 
+     if( !img->LoadGerberFile( aPath ) )
+@@ -355,8 +381,11 @@ static int cmdInfo( const wxString& aPath )
+ 
+     if( !img )
+     {
+-        printf( "読み込めない: %s\n", (const char*) aPath.utf8_str() );
+-        return 1;
++        const char* why = !wxFileExists( aPath )                    ? "ファイルが無い"
++                          : !wxFileName::IsFileReadable( aPath ) ? "読む権限が無い"
++                                                                 : "ガーバーでもドリル(Excellon)でもない";
++        fprintf( stderr, "読み込めない: %s(%s)\n", (const char*) aPath.utf8_str(), why );
++        return 2;
+     }
+ 
+     SHAPE_POLY_SET p = ConvertGerberToPolySet( img.get() );
+-- 
+2.43.0
+

@@ -1,7 +1,7 @@
-# 修正版 KiCad 8.0.9（ローカル）の手引き
+# kicad-plus の手引き
 
-2026-09-24〜25 に作成。KiCad 8.0.9 をソースからビルドし、画面なしで基板を扱う道具と、
-KiCad 9〜11（開発版）・MR からの機能を取り込んだもの。**保存形式は土台の版のまま**
+KiCad をソースからビルドし（いまの土台は 10.0.6。KiCad 8 の形式のまま使う人のために 8.0.9 版もある）、
+画面なしで基板を扱う道具と、新しい開発版・MR からの機能を取り込んだもの。**保存形式は土台の版のまま**
 （8.0.9 版は KiCad 8 の形式で書き、KiCad 8 で開ける。10.0.6 版は KiCad 10 の形式で書くので、KiCad 8 の基板を
 10.0.6 版で書き直すと KiCad 8 では開けなくなる。`pcb update-from-schematic` は書く前に止まり、
 `KICAD_PLUS_BUILD_8=<8.0.9 版の build>` があればそちらで書く。`--allow-format-upgrade` で新しい形式で書く）。システムの KiCad 8（apt）はそのまま残してある。
@@ -142,9 +142,6 @@ kicad-plus fab 基板.kicad_pcb --name board --assembly --jlcpcb
 「なし」以外でもそのまま作れる）。KiCad の画面のプロットもガーバーでは印なしに固定する。`kicad-cli pcb export gerbers
 --board-plot-params` だけは本家の KiCad 10.0.6 では出力設定の印をそのまま入れる。改良版の kicad-cli-plus は
 印なしに直した（パッチ 0109。本家の不具合の候補は `docs/issue-triage/local-findings.md`）。
-
-```
-```
 
 割り当て表 `3dmodels.toml`（基板の隣）の書き方:
 

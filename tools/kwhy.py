@@ -26,6 +26,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import oserr
+
 import kwork
 
 import pcbnew
@@ -38,7 +40,7 @@ def drc_unconnected(board_path):
     r = subprocess.run(["kicad-cli-plus", "pcb", "drc", "--format", "json", "-o", str(out), str(board_path)],
                        capture_output=True, text=True)
     if not out.exists():
-        sys.stderr.write(f"DRC を実行できない: {board_path}\n{r.stdout}{r.stderr}")
+        sys.stderr.write(f"DRC を実行できない: {board_path}\n{oserr.cli(r.stdout + r.stderr)}\n")
         sys.exit(2)
     return json.loads(out.read_text(encoding="utf-8")).get("unconnected_items", [])
 

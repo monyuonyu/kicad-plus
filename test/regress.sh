@@ -479,11 +479,21 @@ fchk finish_room "finish: ビアが縁に乗らない・同じベタを重ねな
 fchk outside_board "kicad-plus new で作った基板。外形の外の部品と、二重の外形を drc・fab が止める"
 if [ -d /usr/share/kicad/symbols ]; then
   fchk sch_typos "kicad-plus sch: 無い端子・欄の打ち間違い・順の取り違えを言う。出力を省くと上書き、insert は短い線を延ばす"
+  fchk sync_empty_fp "pcbsync・sch: フットプリントの欄が空の部品を黙って飛ばさない"
+  fchk sch_names "kicad-plus sch: 欄の名前の打ち間違いを断る。info でライブラリの記号の端子が見られる"
 fi
 [ "${kmajor:-10}" -ge 10 ] 2>/dev/null && fchk route_values "kicad-route: 数でない値・知らない層や指定・違うネットを、落ちたり黙って通したりせず言う"
+[ "${kmajor:-10}" -ge 10 ] 2>/dev/null && fchk route_reasons "kicad-route: 届かない理由を言う。1 つもできなければ書かない。書けなければ終了コード 4"
 fchk sch_info_json "kicad-plus sch info --json は JSON を出す"
 fchk dirdiff_missing "kicad-gerber dirdiff: 無い・空のフォルダ、壊れた zip は「差なし」と言わず終了コード 2"
 fchk bad_args "無い jar・書けない --md/--dir・入力なしの sim parts を、Traceback や黙った代役でなく理由と終了コードで断る"
+fchk bom_prices "kicad-plus bom: 1 個の値段と決められない書き方（100円/10個・1K）を合計に入れず、読めないと言う"
+fchk bom_own_export "kicad-plus bom check: 自分で書き出した部品表と食い違わない（実装しない部品・合計の行）"
+fchk finish_checks "finish: 輪の無いビア・無い層・桁違いの銅の厚さを、作る前に断る"
+fchk file_errors "読めない・書けないファイルを、英語の errno でなく日本語の理由と終了コード 2・4 で"
+fchk view_region_out "kicad-plus view: 基板から外れた --region で真っ白な画像を作らない"
+fchk fab_narrow "kicad-plus fab: ネットクラスより細い配線を、止めずに参考として知らせる"
+fchk fab_empty "kicad-plus fab: 部品も配線も無い基板で入稿の zip を作らない"
 
 # プロジェクトのロック(~<名前>.kicad_pro.lck)を残さない(kicad_route は前は終わるときに外さなかった)
 chk "プロジェクトのロック(~*.kicad_pro.lck)が残っていない" "test -z \"\$(find . -name '~*.lck' -newer now/in.rpt)\""

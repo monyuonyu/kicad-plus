@@ -301,7 +301,13 @@ case "$cmd" in
     mkdir -p "$out" || exit 4
     kicad-gerber dirdiff "$t/A/gbr" "$t/B/gbr" --out "$out" > "$t/diff.log" || { cat "$t/diff.log" >&2; echo "比べられなかった" >&2; exit 4; }
     [ -s "$out/差分まとめ.md" ] || { echo "書けなかった: $out/差分まとめ.md" >&2; exit 4; }
-    <"$t/diff.log" grep -E "^board|基準|差なし|差のある場所|差のあった"
+    # 差のある層だけ、場所の大きい順に 5 つまで（同じ層は最後に数だけ。全部は 差分まとめ.md）
+    awk '/^board/ { name = $0; next }
+         /差なし/ { same++; next }
+         /基準/ { area = $0; next }
+         /差のある場所/ { print name; print area; print; n = 0; next }
+         /^ +[0-9]+\./ { if (++n <= 5) print; else if (n == 6) print "    …（ほかは 差分まとめ.md）"; next }
+         /差のあった/ { if (same) print "差の無い層: " same; print }' "$t/diff.log"
     # 片方にしか無い層（層の数の違う基板どうしなど）は kicad-gerber の数に入らず、まとめの表にだけ出る
     sed -n 's/^| \(.*\) | — | — | \(.*\) |$/片方だけ・比べられない: \1（\2）/p' "$out/差分まとめ.md"
     # 出力設定の注意: 穴の印(drillshape)が入っているとメーカーが外形や穴と誤解するおそれ

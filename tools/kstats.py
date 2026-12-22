@@ -19,6 +19,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import oserr
+
 import kwork
 
 # KiCad が「無い」の代わりに出す値（int の上限の nm）
@@ -39,7 +41,7 @@ def stats(board):
     r = subprocess.run(["kicad-cli-plus", "pcb", "export", "stats", "--format", "json", "-o", str(out), str(board)],
                        capture_output=True, text=True, env=env)
     if not out.exists():
-        sys.stderr.write(f"統計を取れない: {board}\n{r.stdout}{r.stderr}")
+        sys.stderr.write(f"統計を取れない: {board}\n{oserr.cli(r.stdout + r.stderr)}\n")
         sys.exit(2)
     d = json.loads(out.read_text(encoding="utf-8"))
     b = d.get("board", {})
@@ -63,7 +65,8 @@ LABELS = [("width", "幅"), ("height", "高さ"), ("area", "面積"), ("board_th
           ("back_footprint_area", "裏の部品の面積")]
 PADS = {"through_hole": "スルーホール", "smd": "表面実装", "connector": "コネクタ", "npth": "めっき無しの穴",
         "castellated": "端面スルーホール", "press_fit": "プレスフィット"}
-VIAS = {"through_via": "貫通", "blind_via": "ブラインド", "buried_via": "ベリード", "micro_via": "マイクロ"}
+VIAS = {"through": "貫通", "blind": "ブラインド", "buried": "ベリード", "micro": "マイクロ",
+        "through_via": "貫通", "blind_via": "ブラインド", "buried_via": "ベリード", "micro_via": "マイクロ"}
 
 
 def show(d):

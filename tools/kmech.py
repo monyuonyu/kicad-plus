@@ -43,6 +43,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import k3d  # noqa: E402
 import kwork  # noqa: E402
+import oserr  # noqa: E402
 
 SCHEMA = "kicad-plus/mech-bridge/1"
 CONNECTOR_REF = re.compile(r"^(J|P|CN|CON|X)\d+", re.I)
@@ -615,7 +616,8 @@ def load_mech(path):
     try:
         d = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
-        raise SystemExit(f"機構の JSON を読めない: {path}（{e}）")
+        print(f"機構の JSON を読めない: {path}（{oserr.why(e) if isinstance(e, OSError) else f'JSON の書き方の誤り: {e}'}）", file=sys.stderr)
+        raise SystemExit(2)
     if not isinstance(d, dict) or not isinstance(d.get("holes") or [], list) or not isinstance(d.get("outline") or {}, dict):
         raise SystemExit(f"機構の JSON の形が違う: {path}（outline は {{...}}、holes は [...]。docs/mech-bridge.md）")
     if d.get("units", "mm") != "mm":

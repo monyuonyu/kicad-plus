@@ -178,7 +178,7 @@ ns['classes'].append(base); ns['netclass_patterns'] = [{'netclass': '太い', 'p
 json.dump(p, open(sys.argv[1], 'w'))" "$W/基板.kicad_pro"
   rc_is 0 kicad-plus view "$f" --net '/pic_sockets/PIC[0]' -o "$W/a.png" --json; said '"net_notes": \[\]'
   rc_is 1 kicad-plus drc "$f" --strict --json; said '太い'
-  rc_is 0 kicad-plus finish widen "$f" "$W/o.kicad_pcb" --net '/pic_sockets/PIC[0]' --current 3 --json; ! grep -q '"widened": 0' "$W/log" || die "太くしていない"
+  rc_is 1 kicad-plus finish widen "$f" "$W/o.kicad_pcb" --net '/pic_sockets/PIC[0]' --current 3 --json; ! grep -q '"widened": 0' "$W/log" || die "太くしていない"
 }
 
 t_netclass_priority() {
@@ -372,7 +372,7 @@ t_finish_room() {
     kicad-plus drc "$W/s$p.kicad_pcb" --json > "$W/s.json"
     python3 -c "import json, sys; d = json.load(open(sys.argv[1])); bad = [v['type'] for v in d['violations'] if v['type'] in ('copper_edge_clearance', 'clearance', 'hole_clearance', 'shorting_items')]; assert not bad and not d['unconnected_items'], bad" "$W/s.json" || die "刻み $p"
   done
-  rc_is 0 kicad-plus finish widen "$W/z.kicad_pcb" "$W/w.kicad_pcb" --net VCC --current 4; said '太くできない'
+  rc_is 1 kicad-plus finish widen "$W/z.kicad_pcb" "$W/w.kicad_pcb" --net VCC --current 4; said '太くできない'
   kicad-plus drc "$W/w.kicad_pcb" --json > "$W/s.json"
   python3 -c "import json, sys; d = json.load(open(sys.argv[1])); bad = [v['type'] for v in d['violations'] if v['type'] in ('clearance', 'shorting_items')]; assert not bad, bad" "$W/s.json" || die "太くして当たった"
 }
@@ -422,6 +422,115 @@ t_bad_args() {
   rc_is 2 kicad-plus sim parts; said '\-\-sch'
   local x; for x in "netlist $W/無い.kicad_pcb" "netlist $W/無い.kicad_sch" "lint $W/無い.kicad_sch"; do rc_is 2 kicad-plus $x; done
   echo 'title = "x"' > "$W/無.toml"; rc_is 2 kicad-plus sim run "$W/無.toml"; said 'schematic'
+}
+
+t_bom_prices() {   # 値段の頭の数だけ拾うと、違う値段で合計する（「100円/10個」を 100 円、「1K」を 1 円と数えた）
+  kicad-python - "$KICAD_LOCAL_HOME/tools" <<'PY' > "$W/log" 2>&1 || { cat "$W/log"; die "値段の読み方"; }
+import sys; sys.path.insert(0, sys.argv[1]); import kbomx
+for text, want in {"¥1,200": (1200, "JPY"), "１２０円": (120, "JPY"), "$0.35": (0.35, "USD"), "0.35米ドル": (0.35, "USD"),
+                   "12.5": (12.5, ""), "120円(税込)": (120, "JPY"), "10円/個": (10, "JPY"), "100円/10個": (None, ""),
+                   "1K": (None, ""), "1.5〜3": (None, ""), "$100円": (None, ""), "-5": (None, ""), "": (None, "")}.items():
+    assert kbomx.parse_price(text) == want, (text, kbomx.parse_price(text))
+PY
+  cp sch/* "$W/"; local s="$W/interf_u.kicad_sch"
+  rc_is 0 kicad-plus sch set "$s" R1 単価 '100円/10個' --no-check
+  rc_is 1 kicad-plus bom export "$s" -o "$W/b.csv" --strict; said '単価を読めない'
+}
+
+t_bom_own_export() {   # 自分で書き出した部品表を照合して「部品表に無い」と言わない（実装しない・除外の部品、合計の行）
+  cp sch/* "$W/"; local s="$W/interf_u.kicad_sch"
+  rc_is 0 kicad-plus sch set "$s" R1 --dnp --no-check
+  rc_is 0 kicad-plus bom export "$s" -o "$W/b.xlsx"
+  kicad-plus bom check "$s" --bom "$W/b.xlsx" --json > "$W/log" 2>&1
+  python3 -c "
+import json, sys; t = open(sys.argv[1]).read(); d = json.loads(t[t.index('{'):t.rindex('}') + 1])
+assert not d['bom_missing'] and not d['bom_extra'] and d['bom_left_out'] == ['R1'], d" "$W/log" || die "自分の部品表と合わない"
+}
+
+t_sync_empty_fp() {   # フットプリントの欄が空の部品を黙って飛ばさない。「基板に載せない」部品は言わない
+  rc_is 0 kicad-plus new "$W/回" --width 40 --height 30
+  printf 'add R1 10k Device:R at 101.6,81.28 1=VCC 2=OUT\n' > "$W/手.txt"
+  kicad-plus sch "$W/回.kicad_sch" "$W/手.txt" > "$W/log" 2>&1; said 'フットプリント'
+  kicad-plus pcbsync "$W/回.kicad_sch" "$W/回.kicad_pcb" "$W/o.kicad_pcb" > "$W/log" 2>&1; said 'R1: フットプリントの欄が空'
+}
+
+t_finish_checks() {   # 穴より小さいビア・無い層・桁違いの銅の厚さは、作る前に断る
+  board 基板; local f="$W/基板.kicad_pcb" o="$W/o.kicad_pcb"
+  rc_is 2 kicad-plus finish stitch "$f" "$o" --net GND --drill 0.6 --size 0.6
+  rc_is 2 kicad-plus finish zone "$f" "$o" --net GND --layers In1.Cu; said 'In1.Cu'
+  rc_is 2 kicad-plus finish widen "$f" "$o" --net VCC --current 1 --copper 0.035
+  [ ! -e "$o" ] || die "書いた"
+}
+
+t_file_errors() {   # 読めない・書けないファイルを、英語の errno や Traceback でなく日本語の理由で
+  [ "$(id -u)" -ne 0 ] || return 0
+  board 基板; cp sch/* "$W/"; cp "$W/基板.kicad_pcb" "$W/錠.kicad_pcb"; cp "$W/interf_u.kicad_sch" "$W/錠.kicad_sch"; chmod 000 "$W"/錠.*
+  mkdir "$W/読むだけ"; chmod 555 "$W/読むだけ"; trap 'chmod 755 "$W/読むだけ"; chmod 644 "$W"/錠.*' EXIT
+  local c ro="$W/読むだけ"
+  while read -r c; do
+    eval "set -- $c"; timeout 120 "$@" > "$W/log" 2>&1 < /dev/null; local rc=$?
+    [ $rc -eq 2 ] || { cat "$W/log"; die "終了コード $rc（2 のはず）: $c"; }
+    ! grep -q 'Traceback\|Permission denied\|Errno' "$W/log" || { cat "$W/log"; die "英語の理由: $c"; }
+  done <<'LIST'
+kicad-plus view "$W/錠.kicad_pcb" -o "$W/v.png"
+kicad-plus stats "$W/錠.kicad_pcb"
+kicad-plus drc "$W/錠.kicad_pcb"
+kicad-plus erc "$W/錠.kicad_sch"
+kicad-plus sch info "$W/錠.kicad_sch"
+kicad-plus lint "$W/錠.kicad_sch" --no-3d
+kicad-plus netlist "$W/錠.kicad_sch"
+kicad-plus bom export "$W/錠.kicad_sch" -o "$W/b.csv"
+LIST
+  while read -r c; do
+    eval "set -- $c"; timeout 120 "$@" > "$W/log" 2>&1 < /dev/null; local rc=$?
+    [ $rc -eq 4 ] || { cat "$W/log"; die "終了コード $rc（4 のはず）: $c"; }
+    ! grep -q 'Traceback\|Permission denied\|Errno' "$W/log" || { cat "$W/log"; die "英語の理由: $c"; }
+  done <<'LIST'
+kicad-plus view "$W/基板.kicad_pcb" -o "$ro/v.png"
+kicad-plus new "$ro/新"
+kicad-plus bom export "$W/interf_u.kicad_sch" -o "$ro/b.csv"
+kicad-plus finish fill "$W/基板.kicad_pcb" "$ro/o.kicad_pcb"
+LIST
+}
+
+t_route_reasons() {   # 何もできなければ書かない。何も無い所で終わる配線・無い層・基板の外は、理由を言う
+  board 基板; local f="$W/基板.kicad_pcb" o="$W/o.kicad_pcb"
+  rc_is 2 kicad-gerber info "$W/基板.kicad_pcb"; said 'ガーバーでもドリル'
+  chmod 000 "$W/基板.kicad_pro"; [ "$(id -u)" -eq 0 ] || { rc_is 2 kicad-gerber info "$W/基板.kicad_pro"; said '読む権限が無い'; }; chmod 644 "$W/基板.kicad_pro"
+  printf 'route F.Cu R1.1 80,45\nroute In3.Cu R1.1 R1.2\nplace R1 900,900\n' > "$W/手.txt"
+  rc_is 1 kicad-route "$f" "$o" "$W/手.txt"
+  said 'つなぐ相手'; said 'In3.Cu'; said '基板の外(基板は'; said '基板は書いていない'
+  [ ! -e "$o" ] || die "何もできていないのに書いた"
+  [ "$(id -u)" -eq 0 ] || {
+    mkdir "$W/読むだけ"; chmod 555 "$W/読むだけ"; trap 'chmod 755 "$W/読むだけ"' EXIT
+    echo 'unroute VCC' > "$W/手.txt"; rc_is 4 kicad-route "$f" "$W/読むだけ/o.kicad_pcb" "$W/手.txt"; said '基板を書けなかった'; }
+}
+
+t_sch_names() {   # 欄の名前の打ち間違いは断る。部品を置く前に端子の番号・名前を見られる
+  cp sch/* "$W/"; local s="$W/interf_u.kicad_sch"
+  rc_is 1 kicad-plus sch set "$s" R1 Valeu 10k --no-check; said 'Value'
+  cmp -s sch/interf_u.kicad_sch "$s" || die "断ったのに書いた"
+  rc_is 0 kicad-plus sch info "$s" Device:R; said 'Device:R'; ! grep -q ' -0\b\|,-0\b' "$W/log" || die "位置が -0"
+}
+
+t_view_region_out() {   # 基板から外れた範囲で、真っ白な画像を「描けた」と言わない
+  board 基板; rc_is 2 kicad-plus view "$W/基板.kicad_pcb" -o "$W/v.png" --region 900,900,950,950; said '何も無い'
+  [ ! -e "$W/v.png" ] || die "描いた"
+}
+
+t_fab_narrow() {   # ネットクラスより細い配線は、止めずに知らせる（止める確認には数えない）
+  board 基板
+  python3 - "$W/基板.kicad_pro" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p)); d["net_settings"]["classes"][0]["track_width"] = 2.0; json.dump(d, open(p, "w"))
+PY
+  kicad-plus fab "$W/基板.kicad_pcb" --check-only > "$W/log" 2>&1; said '参考: ネットクラスの幅より細い配線'
+}
+
+t_fab_empty() {   # 部品も配線も無い基板で入稿の zip を作らない
+  rc_is 0 kicad-plus new "$W/空板" --width 40 --height 30
+  rc_is 3 kicad-plus fab "$W/空板.kicad_pcb"; said '部品も配線もベタも無い'
+  ! ls "$W"/*.zip > /dev/null 2>&1 || die "zip を作った"
 }
 
 declare -F "t_$name" > /dev/null || die "その試験は無い: $name"

@@ -28,6 +28,8 @@ intent.json の形（どれも省ける）:
 import json
 from pathlib import Path
 
+import oserr
+
 ROLES = ("power", "ground", "signal")
 EDGES = ("any", "left", "right", "top", "bottom")
 
@@ -41,7 +43,7 @@ def load(path):
     try:
         d = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
-        raise IntentError(f"intent を読めない: {path}: {e}") from e
+        raise IntentError(f"intent を読めない: {path}: {oserr.why(e) if isinstance(e, OSError) else e}") from e
     if not isinstance(d, dict):
         raise IntentError("intent の一番外は {…} にする")
     nets = d.get("nets") or {}

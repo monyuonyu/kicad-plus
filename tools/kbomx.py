@@ -17,7 +17,8 @@ kbomx: 部品の欄から部品表を書き出す（kicad-plus bom export。2026
   購入先    Supplier・購入先・Vendor・Distributor・仕入先
   購入先の品番  Supplier Part・購入先の品番・通販コード・LCSC・Digikey・Mouser
   URL       URL・購入URL・購入先URL・Supplier URL・Link・リンク（Datasheet は使わない）
-  単価      単価・Price・Unit Price・UnitPrice・価格（「¥120」「120円」「$0.35」も読む）
+  単価      単価・Price・Unit Price・UnitPrice・価格（「¥120」「120円」「$0.35」「0.35米ドル」も読む。1 個の値段と
+            決められない「100円/10個」「1K」「1.5〜3」は合計に入れず、「単価を読めない」に出す）
   数量      数量・Qty（1 部品で何個使うか。無ければ 1）
 除くもの: 電源の記号（#PWR など）、「部品表から除外」「実装しない（DNP）」の部品（数は表示する）。
 まとめ方: 値・フットプリント・型番・メーカー・購入先・購入先の品番・URL・単価が同じ部品を 1 行に。
@@ -34,6 +35,7 @@ import csv
 import json
 import re
 import sys
+import unicodedata
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -56,6 +58,7 @@ FIELDS = {
     "qty": ("数量", "Qty", "Quantity", "個数"),
 }
 NEED = (("mpn", "型番"), ("supplier", "購入先"), ("url", "URL"), ("price", "単価"))
+UNREAD = "単価を読めない"
 LCSC_FIELDS = ("LCSC", "LCSC Part", "LCSC Part #", "LCSC_Part", "LCSC Part Number", "LCSC_PN", "JLCPCB Part", "JLC", "JLCPCB")
 HEAD = ["No", "部品番号", "数量", "値", "フットプリント", "型番", "メーカー", "購入先", "購入先の品番", "URL", "単価", "通貨", "小計", "足りない欄"]
 
@@ -69,25 +72,27 @@ def field(fields, key):
     return ""
 
 
+CURRENCY = (("JPY", r"[¥]|円|JPY|日本円"), ("USD", r"US\$|\$|USD|米ドル|ドル"), ("EUR", r"€|EUR|ユーロ"),
+            ("CNY", r"CNY|RMB|人民元|元"))
+MONEY = "|".join(p for _, p in CURRENCY)
+# 1 個あたりと分かる書き添え（「/個」「(税込)」など）は値を変えないので許す。「/10個」「1K」「1.5〜3」は読めないに数える
+PRICE = re.compile(rf"(?:約|@)?(?P<pre>{MONEY})?(?P<n>\d+(?:\.\d+)?|\.\d+)(?P<post>{MONEY})?(?:/(?:1?個|本|枚|pcs?|ea))?"
+                   r"(?:\(?税(?:込|抜|別)(?:み|き)?\)?)?", re.I)
+
+
 def parse_price(text):
-    """'¥1,200' '120円' '$0.35' '0.35 USD' '12.5' → (数, 通貨) か (None, '')"""
-    if not text:
-        return None, ""
-    t = text.replace(",", "").replace("，", "").strip()
-    cur = ""
-    if re.search(r"[¥￥]|円|JPY", t, re.I):
-        cur = "JPY"
-    elif re.search(r"\$|USD", t, re.I):
-        cur = "USD"
-    elif re.search(r"€|EUR", t, re.I):
-        cur = "EUR"
-    elif re.search(r"CNY|RMB|元", t, re.I):
-        cur = "CNY"
-    m = re.search(r"-?\d+(?:\.\d+)?", t)
+    """'¥1,200' '120円' '$0.35' '0.35 USD' '0.1米ドル' '12.5' → (数, 通貨)。
+    読めない書き方（'100円/10個'・'1K'・'1.5〜3'）は (None, '')。頭の数だけ拾うと、違う値段で合計してしまう"""
+    t = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text or ""))
+    t = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", t)
+    m = PRICE.fullmatch(t)
     if not m:
-        return None, cur
-    v = float(m.group(0))
-    return (int(v) if v == int(v) else v), cur
+        return None, ""
+    seen = {cur for part in (m["pre"], m["post"]) if part for cur, p in CURRENCY if re.fullmatch(p, part, re.I)}
+    if len(seen) > 1:   # 「$100円」
+        return None, ""
+    v = float(m["n"])
+    return (int(v) if v == int(v) else v), (seen.pop() if seen else "")
 
 
 def ref_key(ref):
@@ -118,7 +123,7 @@ def load(design):
 
 
 def build(data, default_currency="JPY"):
-    groups, excluded, dnp = {}, [], []
+    groups, excluded, dnp, bad_qty = {}, [], [], []
     for c in data["components"]:
         ref = c["ref"]
         if ref.startswith("#"):
@@ -137,9 +142,12 @@ def build(data, default_currency="JPY"):
         price, cur = parse_price(row["price"])
         row["price_num"], row["currency"] = price, (cur or (default_currency if price is not None else ""))
         try:
-            n = float(row["qty"]) if row["qty"] else 1.0
+            n = float(unicodedata.normalize("NFKC", row["qty"])) if row["qty"] else 1.0
+            if not 0 < n < 1e9:
+                raise ValueError
         except ValueError:
             n = 1.0
+            bad_qty.append({"ref": ref, "text": row["qty"]})
         key = tuple(row[k] for k in ("value", "footprint", "mpn", "manufacturer", "supplier", "supplier_pn", "url", "price"))
         g = groups.setdefault(key, dict(row, refs=[], quantity=0.0))
         g["refs"].append(ref)
@@ -154,7 +162,9 @@ def build(data, default_currency="JPY"):
         else:
             g["subtotal"] = None
         g["missing"] = [label for key, label in NEED if not g[key]]
-    return {"lines": lines, "excluded": sorted(excluded, key=ref_key), "dnp": sorted(dnp, key=ref_key)}
+        if g["price"] and g["price_num"] is None:
+            g["missing"].append(UNREAD)
+    return {"lines": lines, "bad_quantity": bad_qty, "excluded": sorted(excluded, key=ref_key), "dnp": sorted(dnp, key=ref_key)}
 
 
 def check_url(url, timeout=10):
@@ -266,7 +276,8 @@ def run_jlcpcb(a, design, data):
         else:
             with open(o, "w", encoding="utf-8", newline="") as f:
                 csv.writer(f).writerows(rows)
-    res = {"design": str(design), "format": "jlcpcb", "lines": len(rows) - 1, "no_lcsc": no_lcsc, "written": outs}
+    res = {"design": str(design), "format": "jlcpcb", "lines": len(rows) - 1, "no_lcsc": no_lcsc,
+           "excluded": sorted((c["ref"] for c in data["components"] if "exclude_from_bom" in (c.get("properties") or {})), key=ref_key), "written": outs}
     if a.json:
         print(json.dumps(res, ensure_ascii=False, indent=1))
     else:
@@ -299,10 +310,11 @@ def run(a):
             url_status = {r["url"]: r for r in ex.map(check_url, urls)}
     written = write_outputs(bom, outs, url_status)
     missing = {label: [collapse(g["refs"]) for g in bom["lines"] if label in g["missing"]] for _, label in NEED}
+    unread = [{"refs": collapse(g["refs"]), "text": g["price"]} for g in bom["lines"] if UNREAD in g["missing"]]
     res = {"design": str(design), "lines": bom["lines"], "totals": totals(bom), "excluded": bom["excluded"], "dnp": bom["dnp"],
-           "missing": missing, "written": written,
+           "missing": missing, "unread_price": unread, "bad_quantity": bom["bad_quantity"], "written": written,
            "url_check": list(url_status.values()) if url_status is not None else None}
-    rc = 1 if a.strict and any(missing.values()) else 0
+    rc = 1 if a.strict and (any(missing.values()) or unread or bom["bad_quantity"]) else 0
     if a.json:
         print(json.dumps(res, ensure_ascii=False, indent=1))
         return rc
@@ -317,6 +329,10 @@ def run(a):
     for label, refs in missing.items():
         if refs:
             print(f"  欄が無い（{label}）: {len(refs)} 行: " + " / ".join(refs[:10]) + (" …" if len(refs) > 10 else ""))
+    for u in unread:
+        print(f"  ! 単価を読めない: {u['refs']}「{u['text']}」（合計に入れていない。1 個の値段を「120円」「$0.35」のように書く）")
+    for u in bom["bad_quantity"]:
+        print(f"  ! 数量を読めない: {u['ref']}「{u['text']}」（1 個として数えた）")
     if url_status is not None:
         ng = [r for r in url_status.values() if not r["ok"]]
         print(f"URL の確認: {len(url_status)} 件、開けない {len(ng)} 件")

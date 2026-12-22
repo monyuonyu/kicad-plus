@@ -18,6 +18,7 @@
 終了コード: 0 = 作った、2 = 使い方の誤り・もうある、4 = 書けない
 """
 import argparse
+import atexit
 try:
     import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
 except ImportError:
@@ -27,6 +28,8 @@ import os
 import sys
 import uuid
 from pathlib import Path
+
+import oserr
 
 import pcbnew
 
@@ -47,14 +50,14 @@ def schematic(title):
 def main():
     ap = argparse.ArgumentParser(prog="kicad-plus new", description=__doc__.split("\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__.split("\n", 2)[2])
-    ap.add_argument("name", metavar="名前")
-    ap.add_argument("--width", type=float)
-    ap.add_argument("--height", type=float)
-    ap.add_argument("--origin", default="100,100", metavar="x,y")
-    ap.add_argument("--round", type=float, default=1.0)
-    ap.add_argument("--layers", type=int, default=2)
-    ap.add_argument("--title", default="")
-    ap.add_argument("--json", action="store_true")
+    ap.add_argument("name", metavar="名前", help="作る設計の名前（道筋も可。フォルダなら、その中にフォルダと同じ名前で）")
+    ap.add_argument("--width", type=float, metavar="mm", help="外形の幅（--height と一緒に。省くと外形なし）")
+    ap.add_argument("--height", type=float, metavar="mm", help="外形の高さ")
+    ap.add_argument("--origin", default="100,100", metavar="x,y", help="外形の左上の角の位置 mm（既定 100,100）")
+    ap.add_argument("--round", type=float, default=1.0, metavar="mm", help="角の丸みの半径（既定 1 mm。0 で角）")
+    ap.add_argument("--layers", type=int, default=2, metavar="数", help="銅の層の数（既定 2。偶数）")
+    ap.add_argument("--title", default="", metavar="文", help="表題欄の題")
+    ap.add_argument("--json", action="store_true", help="結果を JSON で")
     a = ap.parse_args()
     base = Path(a.name)
     if base.suffix in (".kicad_pcb", ".kicad_sch", ".kicad_pro"):
@@ -78,6 +81,18 @@ def main():
     if there:
         sys.stderr.write("もうあるので何も書かなかった: " + "、".join(there) + "\n")
         return 2
+    prl = base.with_name(base.name + ".kicad_prl")   # pcbnew が横に作る画面の設定。失敗したときは一緒に片づける
+    had_prl = prl.exists()
+    done = False
+
+    def tidy():
+        if not done:
+            for p in [*files.values()] + ([] if had_prl else [prl]):
+                try:
+                    p.unlink(missing_ok=True)
+                except OSError:
+                    pass
+    atexit.register(tidy)
     try:
         base.parent.mkdir(parents=True, exist_ok=True)
         board = pcbnew.NewBoard(str(files["kicad_pcb"].resolve()))
@@ -89,16 +104,18 @@ def main():
                                                               replace=False, margin=0))
             if not r["ok"]:
                 sys.stderr.write(r["error"] + "\n")
-                for p in files.values():
-                    p.unlink(missing_ok=True)
                 return 2
+        opts = board.GetPlotOptions()   # KiCad の既定はドリルマーク「小」。このままガーバーを出すと、穴に印が入る
+        opts.SetDrillMarksType(pcbnew.DRILL_MARKS_NO_DRILL_SHAPE)
+        board.SetPlotOptions(opts)
         kwork.write_board(files["kicad_pcb"], board)
         files["kicad_sch"].write_text(schematic(a.title), encoding="utf-8")
         if not files["kicad_pro"].exists():
             files["kicad_pro"].write_text(json.dumps({"meta": {"filename": files["kicad_pro"].name, "version": 1}}) + "\n", encoding="utf-8")
     except OSError as e:
-        sys.stderr.write(f"書けない: {e.filename or base}（{e.strerror or e}）\n")
+        sys.stderr.write(f"書けない: {e.filename or base}（{oserr.why(e)}）\n")
         return 4
+    done = True
     out = [str(p) for p in files.values()]
     if a.json:
         print(json.dumps({"written": out, "size_mm": [a.width, a.height] if a.width else None, "layers": a.layers}, ensure_ascii=False, indent=1))

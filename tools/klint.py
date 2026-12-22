@@ -21,6 +21,8 @@ except ImportError:
     pass
 from pathlib import Path
 
+import oserr
+
 sys.path.insert(0, str(Path(__file__).resolve().parent / "ksim"))
 import ksim  # noqa: E402
 
@@ -270,7 +272,7 @@ def main():
             Path(a.md).write_text("# 回路図の点検\n\n" + ("\n".join(lines) or "なし") + "\n"
                                   + (f"\n## 3D モデル\n\n```\n{md3d}\n```\n" if md3d else ""), encoding="utf-8")
         except OSError as e:
-            print(f"点検の結果を書けなかった: {a.md}（{e.strerror or e}）", file=sys.stderr)
+            print(f"点検の結果を書けなかった: {a.md}（{oserr.why(e)}）", file=sys.stderr)
             return 4
     return 0
 

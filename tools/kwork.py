@@ -29,6 +29,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import oserr
+
 WORK = ".kicad-plus"
 EXIT_NOT_WRITTEN = 4   # 書けなかった（fab・step と同じ番号）
 
@@ -94,7 +96,7 @@ def backup(board, step):
         dst = d / f"{board.stem}.{n:03d}-{step}{board.suffix or '.kicad_pcb'}"
         shutil.copy2(board, dst)
     except OSError as e:   # 控えられないまま上書きはしない
-        sys.stderr.write(f"前の版を控えられないので書かなかった: {board}（{e.strerror or e}: {e.filename or ''}）\n")
+        sys.stderr.write(f"前の版を控えられないので書かなかった: {board}（{oserr.why(e)}: {e.filename or ''}）\n")
         sys.exit(EXIT_NOT_WRITTEN)
     return dst
 
@@ -214,7 +216,7 @@ def load_board(path):
         with open(p, "rb") as f:
             head = f.read(4096)
     except OSError as e:
-        raise BoardLoadError(f"読めない: {path}（{e}）")
+        raise BoardLoadError(f"読めない: {path}（{oserr.why(e)}）")
     sys.stderr.flush()
     keep = os.dup(2)
     null = os.open(os.devnull, os.O_WRONLY)
@@ -273,7 +275,7 @@ def write_board(path, board):
         p.resolve().parent.mkdir(parents=True, exist_ok=True)
         ok = pcbnew.SaveBoard(str(p), board) is not False
     except (OSError, RuntimeError) as e:
-        ok, why = False, f"（{getattr(e, 'strerror', None) or e}）"
+        ok, why = False, f"（{oserr.why(e)}）"
     if ok and p.is_file():
         return
     if not why and p.is_dir():

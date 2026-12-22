@@ -29,6 +29,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+import kinds
+import kitrans
+import oserr
+
 import pcbnew
 from kwork import outside
 from PIL import Image, ImageDraw, ImageFont
@@ -63,7 +67,7 @@ def run_drc(path):
         r = subprocess.run(["kicad-cli-plus", "pcb", "drc", "--format", "json", "-o", str(out), str(path)],
                            capture_output=True, text=True)
         if not out.exists():
-            sys.stderr.write(f"DRC を実行できない: {path}\n{r.stdout}{r.stderr}")
+            sys.stderr.write(f"DRC を実行できない: {path}\n{oserr.cli(r.stdout + r.stderr)}\n")
             sys.exit(2)
         return json.loads(out.read_text(encoding="utf-8"))
 
@@ -167,6 +171,11 @@ def main():
     # 描く範囲
     if region:
         x0, y0, x1, y1 = region
+        bb = board.ComputeBoundingBox(False)
+        b = [round(mm(v), 1) for v in (bb.GetLeft(), bb.GetTop(), bb.GetRight(), bb.GetBottom())]
+        if x1 < b[0] or x0 > b[2] or y1 < b[1] or y0 > b[3]:   # 真っ白な画像を「描けた」と言わない
+            sys.stderr.write(f"--region {a.region} には何も無い（基板は {b[0]},{b[1]} 〜 {b[2]},{b[3]}）\n")
+            return 2
     else:
         bb = board.GetBoardEdgesBoundingBox()
         if bb.GetWidth() == 0:
@@ -316,7 +325,7 @@ def main():
         out.resolve().parent.mkdir(parents=True, exist_ok=True)
         c.img.save(out)
     except (OSError, ValueError) as e:   # ValueError: 知らない拡張子
-        sys.stderr.write(f"画像を書けなかった: {out}（{getattr(e, 'strerror', None) or e}）\n")
+        sys.stderr.write(f"画像を書けなかった: {out}（{oserr.why(e)}）\n")
         return 4
     info = {"image": str(out), "region_mm": [round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)],
             "pixels_per_mm": round(c.scale, 3), "layers": [names[l] for l in cu], "nets": a.net, "net_notes": net_notes, "marks": marks}
@@ -326,8 +335,8 @@ def main():
     else:
         print(f"→ {out}（{c.w}×{c.h} 画素、1mm = {c.scale:.1f} 画素）")
         for mk in marks:
-            print(f"  {mk['no']:3d}. {mk['type']}  ({mk['pos']['x']:.2f}, {mk['pos']['y']:.2f}) {mk.get('layer', '')} "
-                  f"{mk['description'][:80]}")
+            print(f"  {mk['no']:3d}. {kinds.heading(mk['type'])}  ({mk['pos']['x']:.2f}, {mk['pos']['y']:.2f}) {mk.get('layer', '')} "
+                  + " ⇔ ".join(kitrans.japanese(t) for t in mk["description"].split(" ⇔ "))[:100])
     return 1 if missing else 0   # 打ち間違えた --net を、光らせる物が無い画像で済ませない
 
 

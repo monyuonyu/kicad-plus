@@ -16,8 +16,12 @@
   kicad-plus finish widen <入力> <出力> --intent intent.json   （nets の current があるネットを全部。tools/kintent.py）
       流す電流（A）から IPC-2221 の式で必要な幅を出し、そのネットの細い配線を太くする
       （--rise 許す温度上昇 ℃、--copper 銅の厚さ µm。内層は外層の半分の電流で計算）
+      太くしきれない配線が残れば、書いたうえで終了コード 1
   kicad-plus finish fill <入力> <出力>
       ベタを塗り直す
+
+終了コード: 0 = 書いた、1 = できなかった（書いていない）か、書いたが太くしきれない配線が残った（widen）、
+            2 = 使い方の誤り、4 = 書けない場所
 """
 import argparse
 try:
@@ -115,17 +119,53 @@ def cmd_outline(board, a):
         s.SetLayer(pcbnew.Edge_Cuts)
         s.SetWidth(iu(0.1))
         board.Add(s)
+    away = [r["ref"] for r in kwork.outside(board)]
     return {"ok": True, "outline_mm": [mm(x0), mm(y0), mm(x1), mm(y1)],
-            "size_mm": [mm(x1 - x0), mm(y1 - y0)], "removed_edges": removed}
+            "size_mm": [mm(x1 - x0), mm(y1 - y0)], "removed_edges": removed, **({"outside": away} if away else {})}
+
+
+def words(what, r):
+    """結果を文に"""
+    if what == "outline":
+        x0, y0, x1, y1 = r["outline_mm"]
+        w, h = r["size_mm"]
+        s = f"外形 {w:g} × {h:g} mm（左上 ({x0:g}, {y0:g})、右下 ({x1:g}, {y1:g})）"
+        s += f"。前の外形の線 {r['removed_edges']} 本を消した" if r["removed_edges"] else ""
+        return s + (f"\n注意: 外形の外に部品が {len(r['outside'])} 個: " + "、".join(r["outside"][:12])
+                    + ("…" if len(r["outside"]) > 12 else "") if r.get("outside") else "")
+    if what == "zone":
+        return f"{r['net']} のベタを {'・'.join(r['layers'])} に作って塗った"
+    if what == "stitch":
+        return (f"{r['net']} のビアを {r['placed']} 個置いた（外径 {r['via_mm'][0]:g}・穴 {r['via_mm'][1]:g} mm、"
+                f"{r['pitch_mm']:g} mm おき、ほかの銅から {r['clearance_mm']:g} mm 以上）"
+                + ("" if r["placed"] else "。両面のベタが重なる空きが無い（--pitch を小さくしてみる）"))
+    if what == "islands":
+        return f"ベタ {r['zones']} 枚を「つながらない島は消す」にして塗り直した"
+    if what == "widen":
+        rows = r.get("nets") or [r]
+        out = []
+        for n in rows:
+            need = "、".join(f"{k} {v:g} mm" for k, v in n["required_width_mm"].items()) or "配線なし"
+            out.append(f"{n['net']}: {n['current_a']:g} A に要る幅は {need}。太くした配線 {n['widened']} 本")
+        if r.get("missing_nets"):
+            out.append("基板に無いネット: " + "、".join(r["missing_nets"]))
+        return "\n".join(out) + f"\n（{r['rise_c']:g} ℃ の上昇・銅 {r['copper_um']:g} µm で計算。{r['note']}）"
+    return "ベタを塗り直した"
 
 
 def layer_ids(board, names):
+    """--layers の名前 → この基板で使っている銅の層の番号。使っていない層（2 層の基板の In1.Cu）に描いた
+    ベタは、発注のデータに出ないまま消えるので断る"""
+    cu = {}
+    for lid in board.GetEnabledLayers().CuStack():
+        cu[pcbnew.LayerName(lid)] = cu[str(board.GetLayerName(lid))] = lid   # 元の名前と、付け直した名前
     out = []
-    for n in names.split(","):
-        lid = board.GetLayerID(n)
-        if lid < 0:
-            raise SystemExit(f"層が無い: {n}")
-        out.append(lid)
+    for n in (x.strip() for x in names.split(",") if x.strip()):
+        if n not in cu:
+            have = "・".join(str(board.GetLayerName(l)) for l in board.GetEnabledLayers().CuStack())
+            sys.stderr.write(f"この基板に銅の層 {n} は無い（ある層: {have}）\n")
+            sys.exit(2)
+        out.append(cu[n])
     return out
 
 
@@ -203,6 +243,15 @@ def cmd_stitch(board, a):
     # ビアの大きさ: 指定が無ければ今のビアの設定。基板の最小値は下回らない
     size = max(iu(a.size) if a.size else bds.GetCurrentViaSize(), bds.m_ViasMinSize)
     drill = max(iu(a.drill) if a.drill else bds.GetCurrentViaDrill(), bds.m_MinThroughDrill)
+    ring = bds.m_ViasMinAnnularWidth
+    if (size - drill) // 2 < max(ring, iu(0.05)):
+        return {"ok": False, "usage": True, "error": f"ビアの外径 {mm(size)} mm と穴 {mm(drill)} mm では、銅の輪が "
+                f"{mm((size - drill) / 2):g} mm しか残らない（{mm(max(ring, iu(0.05)))} mm 以上要る）。--size を "
+                f"{mm(drill + 2 * max(ring, iu(0.1)))} 以上にするか、--drill を小さくする"}
+    raised = [f"{label} {mm(iu(want)):g} → {mm(got):g} mm" for label, want, got in
+              (("外径", a.size, size), ("穴", a.drill, drill)) if want and got > iu(want)]
+    if raised:
+        sys.stderr.write(f"注意: 基板の設定の最小値に合わせて大きくした（{'、'.join(raised)}）\n")
     r, hr = size // 2, drill // 2
     nc_clear = netclass_clearance_mm(a.input, a.net)
     base_clear = max(bds.m_MinClearance, iu(nc_clear) if nc_clear else 0) + iu(0.02)
@@ -284,10 +333,15 @@ def say_net(why):
     sys.stderr.write(why + "\n")
 
 
-def apart(a, b, reach):
-    """2 つの箱が reach より離れているか（BOX2I.Intersects は Python からだと当たっていても False を返すことがある）"""
-    return (a.GetLeft() - reach > b.GetRight() or b.GetLeft() - reach > a.GetRight()
-            or a.GetTop() - reach > b.GetBottom() or b.GetTop() - reach > a.GetBottom())
+def too_wide(board, current, rise, copper):
+    """要る幅が基板の短い辺を超えるなら、配線では流せない（アンペアとミリアンペアの取り違えのことが多い）"""
+    w = kintent.ipc2221_width_mm(current, rise, copper, False)
+    bb = edge_bbox(board) or board.ComputeBoundingBox(False)
+    short = mm(min(bb.GetWidth(), bb.GetHeight()))
+    if w > short:
+        return (f"{current:g} A を {copper:g} µm の銅で流すには幅 {w:.0f} mm が要り、基板（短い辺 {short:g} mm）に入らない。"
+                "電流の単位はアンペア、銅の厚さは µm")
+    return None
 
 
 def widen_net(board, pattern, current, rise, copper):
@@ -295,15 +349,17 @@ def widen_net(board, pattern, current, rise, copper):
     outer = {cu[0], cu[-1]}
     changed, need = 0, {}
     base = max(board.GetDesignSettings().m_MinClearance, 0)
-    pads = [p for f in board.GetFootprints() for p in f.Pads()]
+    others = list(board.GetTracks()) + [p for f in board.GetFootprints() for p in f.Pads()]
+    boxes = [(b.GetLeft(), b.GetTop(), b.GetRight(), b.GetBottom()) for b in (o.GetBoundingBox() for o in others)]
 
     def fits(t, w):
         """この幅にしても、ほかのネットの銅に近づきすぎないか"""
         lay = t.GetLayer()
         me = pcbnew.SHAPE_SEGMENT(t.GetStart(), t.GetEnd(), w)
-        near, reach = t.GetBoundingBox(), w + iu(2)
-        for o in list(board.GetTracks()) + pads:
-            if o.GetNetCode() == t.GetNetCode() or not o.IsOnLayer(lay) or apart(near, o.GetBoundingBox(), reach):
+        nb, reach = t.GetBoundingBox(), w + iu(2)
+        x0, y0, x1, y1 = nb.GetLeft() - reach, nb.GetTop() - reach, nb.GetRight() + reach, nb.GetBottom() + reach
+        for o, (l, tp, r, b) in zip(others, boxes):   # （BOX2I.Intersects は Python からだと当たりを見落とすことがある）
+            if l > x1 or r < x0 or tp > y1 or b < y0 or o.GetNetCode() == t.GetNetCode() or not o.IsOnLayer(lay):
                 continue
             if o.GetEffectiveShape(lay).Collide(me, max(base, t.GetOwnClearance(lay), o.GetOwnClearance(lay))):
                 return False
@@ -317,8 +373,12 @@ def widen_net(board, pattern, current, rise, copper):
         if t.GetWidth() < iu(w):
             old, new = t.GetWidth(), iu(math.ceil(w * 100) / 100)
             if type(t) is pcbnew.PCB_TRACK:   # （円弧は形が違うので、そのまま太くして DRC に任せる）
-                while new > old and not fits(t, new):
-                    new -= iu(0.05)
+                if not fits(t, new):   # 当たらない、いちばん太い幅を二分で探す（0.01mm まで）
+                    lo, hi = old, new
+                    while hi - lo > iu(0.01):
+                        mid = (lo + hi) // 2
+                        lo, hi = (mid, hi) if fits(t, mid) else (lo, mid)
+                    new = max(old, lo - lo % iu(0.01))
                 if new < iu(w):   # ここだけ細い
                     new = max(new, old)
                     c = t.GetPosition()
@@ -352,6 +412,9 @@ def cmd_widen(board, a):
                 (nets.append((hit, v["current"])) if hit else missing.append(want))
         res = []
         for net, cur in nets:
+            why = too_wide(board, cur, a.rise, a.copper)
+            if why:
+                return {"ok": False, "error": f"{net}: {why}"}
             ch, need = widen_net(board, net, cur, a.rise, a.copper)
             res.append({"net": net, "current_a": cur, "required_width_mm": need, "widened": ch})
         fill(board)
@@ -363,7 +426,12 @@ def cmd_widen(board, a):
     if why:
         say_net(why)
         a.net = pat
+    why = too_wide(board, a.current, a.rise, a.copper)
+    if why:
+        return {"ok": False, "error": why}
     changed, need = widen_net(board, a.net, a.current, a.rise, a.copper)
+    if not need:
+        return {"ok": False, "error": f"{a.net} の配線が 1 本も無い（先に配線する。ベタで流すなら finish zone）"}
     fill(board)
     return {"ok": True, "net": a.net, "current_a": a.current, "rise_c": a.rise, "copper_um": a.copper,
             "required_width_mm": need, "widened": changed, "note": note}
@@ -376,23 +444,23 @@ def main():
     ap.add_argument("input")
     ap.add_argument("output", nargs="?", help="省くか入力と同じなら上書き（前の版は .kicad-plus/backup/ に）")
     ap.add_argument("-o", dest="output_too", metavar="出力", help="出力。input の次に書くのと同じ")
-    ap.add_argument("--json", action="store_true")
-    ap.add_argument("--margin", type=float, default=3.0)
-    ap.add_argument("--round", type=float, default=1.0)
-    ap.add_argument("--replace", action="store_true")
-    ap.add_argument("--width", type=float)
-    ap.add_argument("--height", type=float)
-    ap.add_argument("--origin", metavar="x,y")
-    ap.add_argument("--net")
-    ap.add_argument("--layers", default="F.Cu,B.Cu")
-    ap.add_argument("--clearance", type=float, default=0.3)
-    ap.add_argument("--priority", type=int, default=0)
-    ap.add_argument("--pitch", type=float, default=5.0)
-    ap.add_argument("--drill", type=float)
-    ap.add_argument("--size", type=float)
-    ap.add_argument("--current", type=float)
-    ap.add_argument("--rise", type=float, default=10.0)
-    ap.add_argument("--copper", type=float, default=35.0)
+    ap.add_argument("--json", action="store_true", help="結果を JSON で")
+    ap.add_argument("--margin", type=float, default=3.0, metavar="mm", help="outline: 部品から縁までの余白（既定 3 mm）")
+    ap.add_argument("--round", type=float, default=1.0, metavar="mm", help="outline: 角の丸みの半径（既定 1 mm。0 で角）")
+    ap.add_argument("--replace", action="store_true", help="outline: 今の外形を消してから作る")
+    ap.add_argument("--width", type=float, metavar="mm", help="outline: 外形の幅（--height と一緒に）")
+    ap.add_argument("--height", type=float, metavar="mm", help="outline: 外形の高さ")
+    ap.add_argument("--origin", metavar="x,y", help="outline: 左上の角の位置 mm（省くと部品の真ん中に合わせる）")
+    ap.add_argument("--net", metavar="名前", help="zone・stitch・widen: ネットの名前")
+    ap.add_argument("--layers", default="F.Cu,B.Cu", metavar="層,層", help="zone: ベタを作る層（既定 F.Cu,B.Cu）")
+    ap.add_argument("--clearance", type=float, default=0.3, metavar="mm", help="zone: ほかの銅とのすき間（既定 0.3 mm）")
+    ap.add_argument("--priority", type=int, default=0, metavar="数", help="zone: 重なったとき大きい方が勝つ（既定 0）")
+    ap.add_argument("--pitch", type=float, default=5.0, metavar="mm", help="stitch: ビアの間隔（既定 5 mm）")
+    ap.add_argument("--drill", type=float, metavar="mm", help="stitch: ビアの穴（既定は基板の設定）")
+    ap.add_argument("--size", type=float, metavar="mm", help="stitch: ビアの外径（既定は基板の設定）")
+    ap.add_argument("--current", type=float, metavar="A", help="widen: 流す電流（アンペア）")
+    ap.add_argument("--rise", type=float, default=10.0, metavar="℃", help="widen: 許す温度の上昇（既定 10 ℃）")
+    ap.add_argument("--copper", type=float, default=35.0, metavar="µm", help="widen: 銅の厚さ（既定 35 µm）")
     ap.add_argument("--intent", help="widen: intent.json の nets の current があるネットを全部")
     a = ap.parse_args()
     a.output = a.output or a.output_too
@@ -404,6 +472,10 @@ def main():
     for k in ("round", "clearance"):
         if getattr(a, k) < 0:
             ap.error(f"--{k} は 0 以上（{getattr(a, k):g}）")
+    if not 5 <= a.copper <= 1000:
+        ap.error(f"--copper は銅の厚さ µm（ふつう 35 か 70。{a.copper:g} は範囲の外。mm で書いていないか）")
+    if a.drill and a.size and a.drill >= a.size:
+        ap.error(f"ビアの穴（--drill {a.drill:g}）が外径（--size {a.size:g}）以上")
     if bool(a.width) != bool(a.height) or a.origin and not a.width:
         ap.error("--width と --height は両方いる（--origin はその 2 つと一緒に）")
     if a.origin:
@@ -454,11 +526,12 @@ def main():
         print()
     else:
         if res.get("ok"):
-            print(" ".join(f"{k}={v}" for k, v in res.items() if k not in ("ok", "output", "backup", "net_note", "too_narrow")) + f" → {a.output}"
-                  + kwork.note(a.output, res.get("backup")))
+            print(words(a.what, res) + f"\n→ {a.output}" + kwork.note(a.output, res.get("backup")))
         else:
-            print("できなかった: " + res.get("error", ""))
-    return 0 if res.get("ok") else 1
+            print("できなかった: " + res.get("error", ""), file=sys.stderr)
+    if res.get("usage"):
+        return 2
+    return 0 if res.get("ok") and not NARROW else 1
 
 
 if __name__ == "__main__":

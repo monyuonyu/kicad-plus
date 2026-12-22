@@ -36,8 +36,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+import oserr
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kwork  # noqa: E402
+import kinds  # noqa: E402
+import kitrans  # noqa: E402
 import knetlist  # noqa: E402
 import sx  # noqa: E402
 
@@ -86,7 +90,7 @@ def run_drc(board, refill):
         cmd.append("--refill-zones")
     r = subprocess.run(cmd + [str(board)], capture_output=True, text=True)
     if not out.exists():
-        sys.stderr.write(f"DRC を実行できない: {board}\n{r.stdout}{r.stderr}")
+        sys.stderr.write(f"DRC を実行できない: {board}\n{oserr.cli(r.stdout + r.stderr)}\n")
         sys.exit(2)
     return json.loads(out.read_text(encoding="utf-8"))
 
@@ -336,7 +340,17 @@ def outside_board(board):
 
 
 def items_text(v):
-    return " ⇔ ".join(i.get("description", "")[:48 if len(v.get("items", [])) > 1 else 90] for i in v.get("items", [])[:2]) or v.get("description", "")[:120]
+    ja = kitrans.japanese
+    return " ⇔ ".join(ja(i.get("description", ""))[:60 if len(v.get("items", [])) > 1 else 90] for i in v.get("items", [])[:2]) or ja(v.get("description", ""))[:120]
+
+
+def limit_text(v):
+    """説明の括弧の中（決まりの値と今の値、短絡した 2 つのネットなど）。見出しと同じことしか言わないなら空"""
+    text = kitrans.japanese(v.get("description", ""))
+    if v.get("type") == "shorting_items":
+        return text
+    m = re.search(r"[(（](.*)[)）]\s*$", text, re.S)
+    return m.group(1) if m else ""
 
 
 def human(d, strict, note, lib):
@@ -346,14 +360,17 @@ def human(d, strict, note, lib):
         print(f"{title}: {len(arr)} 件" + (f"(うち要確認 {len(main)} 件)" if len(main) != len(arr) else ""))
         for t, n in c.most_common():
             mark = "  " if t in NOISE else "! "
-            print(f"  {mark}{t}: {n}")
+            print(f"  {mark}{kinds.heading(t)}: {n}")
             if t not in NOISE:
+                if kinds.fix(t):
+                    print(f"       直し方: {kinds.fix(t)}")
                 for v in [x for x in arr if x["type"] == t][:8]:
                     p = v.get("pos") or (v.get("items") or [{}])[0].get("pos")
                     ps = f"({p['x']:.2f}, {p['y']:.2f})" if p else ""
                     if p and not v.get("items") and not p.get("x") and not p.get("y"):
                         ps = ""   # 場所の無いもの（基板に無い部品など）
-                    print(f"       {ps} {v.get('layer', '')} {items_text(v)}")
+                    lim = limit_text(v) if v.get("items") and t != "outside_board" else ""
+                    print(f"       {ps} {items_text(v)}" + (f"  … {lim}" if lim else ""))
                 if n > 8:
                     print(f"       …ほか {n - 8} 件（--json で全部）")
     show("DRC 違反", d.get("violations", []))
@@ -370,13 +387,13 @@ def human(d, strict, note, lib):
         print(f"部品のライブラリ由来: {len(lib)} 件（1 つの部品の中だけ。配置では直せないので、製造先のルールと照らす）")
         for (ref, t), n in sorted(c.items()):
             ex = next(v for v in lib if v["footprint"] == ref and v["type"] == t)
-            print(f"    {ref} {t}: {n}  例: {items_text(ex)}")
+            print(f"    {ref} {kinds.heading(t)}: {n}  例: {items_text(ex)}")
     if strict is not None:
         print(f"厳しい確認: {len(strict)} 件")
         for kind in ("netless_pad", "narrow_track", "stale_zone_fill"):
             arr = [s for s in strict if s["kind"] == kind]
             if arr:
-                print(f"  ! {kind}: {len(arr)}")
+                print(f"  ! {kinds.heading(kind)}: {len(arr)}" + (f"  直し方: {kinds.fix(kind)}" if kinds.fix(kind) else ""))
                 for s in arr[:12]:
                     p = s.get("pos")
                     ps = f"({p['x']:.2f}, {p['y']:.2f}) " if p else ""
@@ -430,7 +447,6 @@ def main():
                "from_footprint_library": lib}
         # 人が読む日本語の「説明」を description の横に(英語の description は機械のためにそのまま)。
         # 訳は KiCad 自身の翻訳(kicad.mo)だけ。翻訳が無い環境・訳の無い文には付けない
-        import kitrans
         for key in ("violations", "unconnected_items", "schematic_parity", "from_footprint_library"):
             kitrans.add_japanese(out[key])
         if strict is not None:

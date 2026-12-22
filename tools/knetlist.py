@@ -18,6 +18,8 @@ except ImportError:
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import oserr
+
 
 _ESC = {"{slash}": "/", "{backslash}": "\\", "{lt}": "<", "{gt}": ">", "{colon}": ":", "{dblquote}": '"',
         "{comma}": ",", "{tab}": "\t", "{return}": "\n", "{space}": " "}
@@ -107,7 +109,7 @@ def from_sch(sch, raw=False):
         r = subprocess.run([cli, "sch", "export", "netlist", "--format", "kicadxml", "-o", str(out), sch],
                            capture_output=True, text=True)
         if not out.exists():
-            print(f"ネットリストを書き出せなかった: {(r.stdout + r.stderr).strip()[-500:]}", file=sys.stderr)
+            print(f"ネットリストを書き出せなかった: {oserr.cli(r.stdout + r.stderr)[-500:]}", file=sys.stderr)
             sys.exit(2)
         root = ET.parse(out).getroot()
     rawnames = raw_net_names(sch, cli) if raw else {}

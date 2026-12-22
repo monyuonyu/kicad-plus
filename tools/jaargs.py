@@ -10,6 +10,8 @@ import atexit
 import os
 import sys
 
+import oserr
+
 JA = {
     "usage: ": "使い方: ",
     "positional arguments": "引数",
@@ -71,8 +73,56 @@ def _init_with_prog(self, *args, **kw):
 
 argparse.ArgumentParser.__init__ = _init_with_prog
 
+# help を書いていない引数の説明。同じ名前は同じ意味で使っているので 1 か所に置く（add_argument に help があればそちら）
+BOARD, SCH = "基板（.kicad_pcb）", "回路図（.kicad_sch）"
+HELP = {
+    "board": BOARD, "pcb": BOARD, "schematic": SCH, "sch": SCH, "design": "回路図か基板", "input": "読む基板（.kicad_pcb）",
+    "out": "出力（省くと入力の名前から決める）", "output": "出力（省くと入力の名前から決める）", "json": "結果を JSON で",
+    "dry_run": "書かずに、することだけ表示",
+}
+HELP_OF = {
+    "kautoroute.py": {"passes": "配線をやり直す回数の上限（既定 20）", "timeout": "打ち切るまでの秒数（既定 600）",
+                      "threads": "使うスレッドの数（既定は Freerouting に任せる）", "rip_up": "今ある配線を消してから引く",
+                      "keep_stubs": "行き止まりの切れ端の配線を消さずに残す", "jar": "使う freerouting.jar"},
+    "kbom.py": {"bom": "照合する部品表（.xlsx・.csv）", "pn": "品番", "pitch": "確かめたリード間隔 mm", "xlsx": "直す部品表（.xlsx）"},
+    "kdrc.py": {"refill": "ベタを塗り直してから調べる（基板は書き換えない）",
+                "strict": "KiCad の DRC が見逃すこと（ネットの無い端子・クラスより細い配線・古いベタ）も調べる",
+                "stale": "古いベタ（塗り直すと結果が変わる）だけを足して調べる"},
+    "kfinish.py": {"what": "outline 外形／zone ベタ／stitch ビアを並べる／islands 浮いたベタを消す／widen 電流に合わせて太く／fill 塗り直す"},
+    "kingest.py": {"board": "Zener の出した基板（.kicad_pcb）", "out": "書き出すフォルダ", "intent": "設計の約束（intent.json）"},
+    "k3d.py": {"map": "割り当て表（既定は基板の隣の 3dmodels.toml）"},
+    "klint.py": {"md": "結果を Markdown でも書く先"},
+    "kmech.py": {"json_file": "機構の JSON（docs/mech-bridge.md）"},
+    "krender.py": {"views": "視点。top・bottom・left・right・front・back・iso・iso-hq（カンマで並べると複数。既定 iso）",
+                   "width": "画像の幅（既定 1600）", "height_px": "画像の高さ（既定 1200）"},
+    "ksim.py": {"spec": "手順ファイル（.toml）", "out": "結果を書くフォルダ", "runs": "ばらつきの回数（手順の値を上書き）"},
+    "kview.py": {"out": "書き出す画像（.png）", "net": "明るく描くネット（何度でも。* ? も使える）",
+                 "drc": "DRC の違反・未配線・基板の外の部品に印", "ref": "部品番号を描く", "layers": "描く銅の層（F.Cu,B.Cu。既定は全部）",
+                 "region": "拡大して描く範囲 mm（x0,y0,x1,y1）", "size": "画像の長い辺の点の数（既定 1600）"},
+    "kwork.py": {"number": "戻す控えの番号（history に出る。省くと 1 つ前）", "paths": "設計かフォルダ（省くと今のフォルダ）",
+                 "step": "控えに付ける手順の名前"},
+    "review.py": {"new": "新しい版の回路図・基板・フォルダ", "old": "比べる前の版", "out": "報告を書くフォルダ"},
+}
+_add = argparse._ActionsContainer.add_argument
 
-# 出力先が先に閉じた(kicad-plus drc … | head): Traceback を出さず、黙って終わる(後始末の finally は済んでいる)
+
+def _add_with_help(self, *args, **kw):
+    action = _add(self, *args, **kw)
+    if action.help is None:
+        own = HELP_OF.get(os.path.basename(sys.argv[0] or ""), {})
+        action.help = own.get(action.dest) or HELP.get(action.dest)
+    return action
+
+
+argparse._ActionsContainer.add_argument = _add_with_help
+
+
+# 道具の中で受けなかった読み書きの失敗(書けない場所・読めないファイル・UTF-8 でないファイル): Traceback でなく一言と
+# 終了コード(2 = 入力を読めない、4 = 書けない)。excepthook は終了コードを変えられないので、いちばん最後に走る
+# atexit(この下)で変える。出力先が先に閉じた(kicad-plus drc … | head)ときは黙って終わる
+_code = None
+
+
 def _close_quietly():
     try:
         sys.stdout.flush()
@@ -80,14 +130,27 @@ def _close_quietly():
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
     except (OSError, ValueError, AttributeError):
         pass
+    if _code is not None:
+        sys.stderr.flush()
+        os._exit(_code)
 
 
 _hook = sys.excepthook
 
 
 def _on_error(kind, value, trace):
-    if not issubclass(kind, BrokenPipeError):
-        _hook(kind, value, trace)
+    global _code
+    if issubclass(kind, BrokenPipeError):
+        return
+    if issubclass(kind, OSError) and value.errno is not None and not os.environ.get("KICAD_PLUS_TRACEBACK"):
+        text, _code = oserr.explain(value)
+        sys.stderr.write(text + "\n")
+        return
+    if issubclass(kind, UnicodeDecodeError) and not os.environ.get("KICAD_PLUS_TRACEBACK"):
+        _code = 2
+        sys.stderr.write("読めない: UTF-8 の文字のファイルではない(別の形式のファイルを渡していないか確かめる)\n")
+        return
+    _hook(kind, value, trace)
 
 
 sys.excepthook = _on_error

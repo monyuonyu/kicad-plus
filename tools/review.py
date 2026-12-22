@@ -20,6 +20,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / "ksim"))
 import ksim  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kinds  # noqa: E402
+import kitrans  # noqa: E402
 import kwork  # noqa: E402
 import klint  # noqa: E402
 
@@ -63,10 +65,10 @@ def check_list(title, arr):
     summary = f"{len(main)} 件" + (f"(エラー {err})" if err else "") + (f"、参考 {len(arr) - len(main)} 件" if len(arr) != len(main) else "")
     lines = []
     for t, n in collections.Counter(v["type"] for v in arr).most_common():
-        lines.append(f"- {'**' + t + '**' if t not in NOISE else t}: {n}" + ("(参考)" if t in NOISE else ""))
+        lines.append(f"- {'**' + kinds.heading(t) + '**' if t not in NOISE else kinds.heading(t)}: {n}" + ("(参考)" if t in NOISE else ""))
         if t not in NOISE:
             for v in [x for x in arr if x["type"] == t][:10]:
-                items = " ⇔ ".join(i.get("description", "")[:60] for i in v.get("items", [])[:2])
+                items = " ⇔ ".join(kitrans.japanese(i.get("description", ""))[:70] for i in v.get("items", [])[:2])
                 lines.append(f"  - {loc(v)} {v.get('layer', '')} {items}")
     return (summary if arr else "なし"), lines, len(main)
 

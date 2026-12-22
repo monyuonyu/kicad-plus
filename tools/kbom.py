@@ -30,6 +30,8 @@ except ImportError:
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import oserr
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import knetlist  # noqa: E402
@@ -38,6 +40,7 @@ NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
 HEAD_REF = ("reference", "references", "ref", "refs", "designator", "designators", "部品番号", "記号", "回路記号", "リファレンス")
 HEAD_PN = ("mpn", "品番", "型番", "メーカー型番", "メーカー品番", "part number", "partnumber", "manufacturer part number", "p/n")
+TOTAL_WORDS = {"合計", "小計", "総計", "計", "total", "subtotal", "sum"}   # 部品番号の列に来る、部品ではない行
 HEAD_VAL = ("value", "値", "定数", "容量・抵抗値")
 PN_FIELDS = ("MPN", "品番", "型番", "Manufacturer_Part_Number", "Manufacturer Part Number", "PartNumber", "Part Number", "P/N")
 
@@ -151,6 +154,8 @@ def read_bom(path):
         refs = {}
         for r2, c2 in rows:
             if r2 <= rno:
+                continue
+            if str(c2.get(ref_col, "")).strip().rstrip(":：").lower() in TOTAL_WORDS:
                 continue
             for ref in expand_refs(str(c2.get(ref_col, ""))):
                 refs[ref] = {"pn": str(c2.get(pn_col, "")).strip() if pn_col is not None else "",
@@ -334,15 +339,17 @@ def check(design, bom_path=None):
             continue
         pitch.append({"ref": ref, "pn": pn, "pn_pitch": want, "footprint": c.get("footprint", ""), "fp_pitch": have,
                       "ok": abs(want - have) < 0.05, "rule": rule, "src": why, "note": how})
+    left_out = []   # 「実装しない」「部品表から除外」の部品は、部品表に無くて正しい（bom export も書かない）
     if bom:
         for ref in sorted(set(comps) - set(bom["refs"])):
-            missing.append(ref)
+            props = comps[ref].get("properties") or {}
+            (left_out if "dnp" in props or "exclude_from_bom" in props else missing).append(ref)
         for ref in sorted(set(bom["refs"]) - set(comps)):
             extra.append(ref)
         for ref, row in sorted(bom["refs"].items()):
             if ref in comps and row["value"] and _norm(row["value"]) != _norm(comps[ref]["value"]):
                 values.append({"ref": ref, "bom": row["value"], "design": comps[ref]["value"], "row": row["row"]})
-    return {"pitch": pitch, "unconfirmed": unconfirmed, "no_part_number": no_pn, "skipped": skipped, "bom_missing": missing, "bom_extra": extra, "values": values,
+    return {"pitch": pitch, "unconfirmed": unconfirmed, "no_part_number": no_pn, "skipped": skipped, "bom_missing": missing, "bom_left_out": left_out, "bom_extra": extra, "values": values,
             "record_file": str(folder / RECORD)}
 
 
@@ -457,7 +464,7 @@ def main():
         try:
             path = record(a.dir, a.pn, a.pitch, a.src)
         except OSError as e:
-            print(f"記録できなかった: {Path(a.dir) / RECORD}（{e.strerror or e}）", file=sys.stderr)
+            print(f"記録できなかった: {Path(a.dir) / RECORD}（{oserr.why(e)}）", file=sys.stderr)
             return 4
         print(f"記録した: {a.pn} = {a.pitch:g}mm({a.src})→ {path}")
         return 0
@@ -490,6 +497,8 @@ def main():
                       + ", ".join(n[:20]) + (" …" if len(n) > 20 else ""))
             if a.bom:
                 print(f"部品表に無い部品: {', '.join(r['bom_missing']) or 'なし'}")
+                if r["bom_left_out"]:
+                    print(f"  （実装しない・部品表から除外なので、無くてよい: {', '.join(r['bom_left_out'])}）")
                 print(f"回路図に無い部品(部品表にだけある): {', '.join(r['bom_extra']) or 'なし'}")
                 print(f"値の違い: {len(r['values'])} 件")
                 for v in r["values"]:

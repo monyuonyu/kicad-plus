@@ -1,0 +1,294 @@
+From 1a8e627b1e2866fe3ac76de56cbabb1fe55b7088 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Tue, 22 Dec 2026 13:51:56 +0900
+Subject: [PATCH] kicad_route: say why a step failed, write nothing when none
+ worked
+
+A route that stops short names the copper next to it, and an end point with
+nothing to join is said to be that. Inner layers the board does not have are
+refused. A connector may hang over the edge when its place is given. When no
+step worked nothing is written, and a file that cannot be written is exit
+code 4.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ qa/tools/pns/kicad_route_main.cpp | 147 ++++++++++++++++++++++++++----
+ 1 file changed, 128 insertions(+), 19 deletions(-)
+
+diff --git a/qa/tools/pns/kicad_route_main.cpp b/qa/tools/pns/kicad_route_main.cpp
+index fb3a57f63..cbd9e0131 100644
+--- a/qa/tools/pns/kicad_route_main.cpp
++++ b/qa/tools/pns/kicad_route_main.cpp
+@@ -26,7 +26,7 @@
+  *        つながる端子までの距離が短い順に place 命令の形で表示する(基板は変えない。候補 0 は NG)
+  *
+  * 最後に、まだつながっていない端子の組と、基板の外に残った部品(未配置)を一覧表示する。
+- * 終了コード: 0 = 全部できた、1 = できなかった操作か未配置の部品が残った、2 = 使い方の誤り
++ * 終了コード: 0 = 全部できた、1 = できなかった操作か未配置の部品が残った、2 = 使い方の誤り、4 = 基板を書けなかった
+  * 結果はこのビルドの KiCad の形式で保存する(10.0.6 なら KiCad 10 の形式。ベタは保存前に再計算)。
+  */
+ 
+@@ -615,6 +615,42 @@ static void measure( CTX& c, ROUTE_RESULT& r )
+ }
+ 
+ 
++// aPos のいちばん近くにある、違うネットの銅(パッド・配線・ビア)。3 mm より遠ければ空
++static wxString nearestForeign( CTX& c, const VECTOR2I& aPos, int aPnsLayer, int aNet )
++{
++    PCB_LAYER_ID layer = c.iface->GetBoardLayerFromPNSLayer( aPnsLayer );
++    int          best = pcbIUScale.mmToIU( 3.0 );
++    BOARD_ITEM*  hit = nullptr;
++
++    auto look = [&]( BOARD_CONNECTED_ITEM* aItem )
++    {
++        int actual = 0;
++
++        if( aItem->GetNetCode() == aNet || !aItem->IsOnLayer( layer ) )
++            return;
++
++        if( aItem->GetEffectiveShape( layer )->Collide( SEG( aPos, aPos ), best, &actual ) )
++        {
++            best = actual;
++            hit = aItem;
++        }
++    };
++
++    for( FOOTPRINT* fp : c.board->Footprints() )
++        for( PAD* pad : fp->Pads() )
++            look( pad );
++
++    for( PCB_TRACK* t : c.board->Tracks() )
++        look( t );
++
++    if( !hit )
++        return wxString();
++
++    return describe( hit, hit->GetPosition() ) + wxS( " [" )
++           + static_cast<BOARD_CONNECTED_ITEM*>( hit )->GetNetname() + wxS( "]" );
++}
++
++
+ // aCommit=false なら試すだけで基板は変えない(長さを測る)
+ static ROUTE_RESULT runRoute( CTX& c, int aLayer, const ROUTE_PTS& aPts, bool aCommit )
+ {
+@@ -666,9 +702,16 @@ static ROUTE_RESULT runRoute( CTX& c, int aLayer, const ROUTE_PTS& aPts, bool aC
+ 
+         if( ( reached - p ).EuclideanNorm() > pcbIUScale.mmToIU( 0.01 ) )
+         {
+-            msg( last ? "  %d行: NG 終点まで届かない。%s で止まった(経由点やビアを足すと通る可能性あり)\n"
+-                      : "  %d行: NG 経由点まで届かない。%s で止まった\n",
+-                 fmtPt( reached ) );
++            BOARD_ITEM* si = start->BoardItem();
++            wxString    by = aCommit && si && si->IsConnected()
++                                     ? nearestForeign( c, reached, c.router->GetCurrentLayer(),
++                                                       static_cast<BOARD_CONNECTED_ITEM*>( si )->GetNetCode() )
++                                     : wxString();
++            wxString    at = fmtPt( reached ) + wxS( " で止まった" )
++                          + ( by.IsEmpty() ? wxString() : wxS( "(近くにあるのは " ) + by + wxS( ")" ) );
++            msg( last ? "  %d行: NG 終点まで届かない。%s。経由点やビアを足すと通ることがある\n"
++                      : "  %d行: NG 経由点まで届かない。%s\n",
++                 at );
+             c.router->StopRouting();
+             return res;
+         }
+@@ -678,8 +721,12 @@ static ROUTE_RESULT runRoute( CTX& c, int aLayer, const ROUTE_PTS& aPts, bool aC
+ 
+         if( finished != last )
+         {
+-            msg( last ? "  %d行: NG 終点 %s で確定できない\n" : "  %d行: NG 経由点 %s で配線が終わってしまった\n",
+-                 fmtPt( p ) );
++            if( last && !end )
++                msg( "  %d行: NG 終点 %s には、つなぐ相手(この層の端子・配線・ビア)が無い。何も無い所では終われない\n",
++                     fmtPt( p ) );
++            else
++                msg( last ? "  %d行: NG 終点 %s で確定できない\n" : "  %d行: NG 経由点 %s で配線が終わってしまった\n",
++                     fmtPt( p ) );
+             c.router->StopRouting();
+             return res;
+         }
+@@ -715,7 +762,7 @@ static int pnsLayerByName( CTX& c, const std::string& aName )
+ {
+     int layer = c.board->GetLayerID( wxString::FromUTF8( aName ) );
+ 
+-    if( layer < 0 || !IsCopperLayer( layer ) )
++    if( layer < 0 || !IsCopperLayer( layer ) || !c.board->IsLayerEnabled( ToLAYER_ID( layer ) ) )
+         return -1;
+ 
+     return c.iface->GetPNSLayerFromBoardLayer( ToLAYER_ID( layer ) );
+@@ -1327,6 +1374,7 @@ static std::set<FOOTPRINT*> overlappedRefs( CTX& c )
+ // ルーターで動かせない部品(自分のパッドどうしが近すぎる USB-C の受け口など)を、つながる線が無く、置き先が
+ // 空いているときだけ、そのまま動かす(定義は fitsAt の後)
+ static bool moveDirectly( CTX& c, FOOTPRINT* aFp, const VECTOR2I& aDelta, wxString* aWhy );
++static bool padsHaveTracks( CTX& c, FOOTPRINT* aFp );
+ 
+ 
+ static bool doDrag( CTX& c, const wxString& aRef, const VECTOR2I& aDelta )
+@@ -1383,8 +1431,11 @@ static bool doDrag( CTX& c, const wxString& aRef, const VECTOR2I& aDelta )
+ 
+         if( !moveDirectly( c, fp, aDelta, &why ) )
+         {
+-            msg( "  %d行: NG %s\n", aRef + wxS( " を動かせない(つながった線を迂回・押しのけで引き直せない" )
+-                                     + ( why.IsEmpty() ? wxString( wxS( "" ) ) : wxS( "。" ) + why ) + wxS( ")" ) );
++            if( padsHaveTracks( c, fp ) )
++                msg( "  %d行: NG %s\n", aRef + wxS( " を動かせない(つながった線を迂回・押しのけで引き直せない。先に unroute する)" ) );
++            else
++                msg( "  %d行: NG %s\n", aRef + wxS( " をそこに置けない: " ) + why );
++
+             return false;
+         }
+ 
+@@ -1512,9 +1563,34 @@ static FP_AT_ROT shapesAtRotation( FOOTPRINT* aFp, const EDA_ANGLE& aRot )
+ }
+ 
+ 
++// 部品のパッドが全部、基板の外形の中にあるか(縁から銅までの決まりの距離も取る)。縁に付けるコネクタは、
++// 部品の枠は外へはみ出してもよく、パッドだけが基板の上にいればよい
++static bool padsOnBoard( CTX& c, const FP_AT_ROT& aShapes, const VECTOR2I& aPos )
++{
++    BOX2I edge = c.board->GetBoardEdgesBoundingBox();
++    edge.Inflate( -c.board->GetDesignSettings().m_CopperEdgeClearance );
++
++    for( const FP_PAD_COPPER& ps : aShapes.pads )
++    {
++        BOX2I pb = ps.shape->BBox();
++        pb.Move( aPos );
++
++        if( !edge.Contains( pb ) )
++            return false;
++    }
++
++    return !aShapes.pads.empty();
++}
++
++
++// 座標を指定して置くとき(aOverhang)は、パッドが全部基板の上なら、部品の枠が縁からはみ出してよい。
++// 自動で場所を探すときは、はみ出す所を候補にしない
+ static bool fitsAt( CTX& c, FOOTPRINT* aFp, FP_AT_ROT& aShapes, const VECTOR2I& aPos,
+-                    const std::vector<OBST>& aObs, int aClearance, const BOX2I& aEdge, wxString* aWhy )
++                    const std::vector<OBST>& aObs, int aClearance, const BOX2I& aEdge, wxString* aWhy,
++                    bool aOverhang = false )
+ {
++    bool overhang = aOverhang && padsOnBoard( c, aShapes, aPos );
++
+     for( int s = 0; s < 2; s++ )
+     {
+         if( aShapes.crt[s].OutlineCount() == 0 )
+@@ -1524,9 +1600,12 @@ static bool fitsAt( CTX& c, FOOTPRINT* aFp, FP_AT_ROT& aShapes, const VECTOR2I&
+         mine.Move( aPos );
+         BOX2I mb = mine.BBox();
+ 
+-        if( !aEdge.Contains( mb ) )
++        if( !overhang && !aEdge.Contains( mb ) )
+         {
+-            if( aWhy ) *aWhy = wxS( "基板の外にはみ出す" );
++            if( aWhy )
++                *aWhy = aOverhang ? wxString( wxS( "パッドが基板の外に出るか、縁に近すぎる" ) )
++                                  : wxString( wxS( "基板の外にはみ出す" ) );
++
+             return false;
+         }
+ 
+@@ -1601,7 +1680,7 @@ static bool moveDirectly( CTX& c, FOOTPRINT* aFp, const VECTOR2I& aDelta, wxStri
+     FP_AT_ROT shapes = shapesAtRotation( aFp, aFp->GetOrientation() );
+     std::vector<OBST> obs = collectObstacles( c.board, aFp );
+ 
+-    if( !fitsAt( c, aFp, shapes, aFp->GetPosition() + aDelta, obs, clearanceOf( c.board ), edge, aWhy ) )
++    if( !fitsAt( c, aFp, shapes, aFp->GetPosition() + aDelta, obs, clearanceOf( c.board ), edge, aWhy, true ) )
+         return false;
+ 
+     aFp->Move( aDelta );
+@@ -1774,6 +1853,20 @@ static bool doPlace( CTX& c, const wxString& aRef, const VECTOR2I& aPos, std::op
+         return false;
+     }
+ 
++    // 打ち間違いの座標(基板からまるごと外れる)は、配線や向きの話より先に言う
++    BOX2I board = c.board->GetBoardEdgesBoundingBox();
++    BOX2I body = fp->GetBoundingBox( false );
++    body.Move( aPos - fp->GetPosition() );
++
++    if( board.GetWidth() > 0 && !board.Intersects( body ) )
++    {
++        msg( "  %d行: NG %s\n",
++             wxString::Format( "%s を (%.2f, %.2f) に置くと基板の外(基板は %.2f,%.2f 〜 %.2f,%.2f)", aRef,
++                               mm( aPos.x ), mm( aPos.y ), mm( board.GetLeft() ), mm( board.GetTop() ),
++                               mm( board.GetRight() ), mm( board.GetBottom() ) ) );
++        return false;
++    }
++
+     if( !aRot || std::abs( fp->GetOrientation().AsDegrees() - *aRot ) < 0.01
+         || std::abs( std::abs( fp->GetOrientation().AsDegrees() - *aRot ) - 360 ) < 0.01 )
+     {
+@@ -1791,7 +1884,7 @@ static bool doPlace( CTX& c, const wxString& aRef, const VECTOR2I& aPos, std::op
+     FP_AT_ROT shapes = shapesAtRotation( fp, EDA_ANGLE( *aRot, DEGREES_T ) );
+     wxString  why;
+ 
+-    if( !fitsAt( c, fp, shapes, aPos, collectObstacles( c.board, fp ), clearanceOf( c.board ), edge, &why ) )
++    if( !fitsAt( c, fp, shapes, aPos, collectObstacles( c.board, fp ), clearanceOf( c.board ), edge, &why, true ) )
+     {
+         msg( "  %d行: NG %s\n", aRef + wxS( " をそこに置けない: " ) + why );
+         return false;
+@@ -1868,6 +1961,11 @@ static bool doPlaceAuto( CTX& c, const wxString& aRef, double aStepMm, const BOX
+             msg( "  %d行: %s\n", wxString::Format( "%s を候補 %d 番目の (%.2f, %.2f) %d° へ置いた"
+                                                     "(つながる端子までの距離 計 %.1fmm)",
+                                                     aRef, tries, mm( cd.pos.x ), mm( cd.pos.y ), cd.rot, cd.cost ) );
++
++            if( aRef.StartsWith( wxS( "J" ) ) || aRef.StartsWith( wxS( "CN" ) ) )
++                msg( "  %d行: 注意 %s\n", aRef + wxS( " はコネクタなので、縁に付けるなら座標と向きを指定して置き直す"
++                                                     "(place 部品 x,y 角度。口が縁からはみ出してもよい)" ) );
++
+             return true;
+         }
+     }
+@@ -1903,8 +2001,12 @@ static std::vector<FOOTPRINT*> unplacedFootprints( BOARD* aBoard )
+             continue;
+ 
+         VECTOR2I ctr = fp->GetBoundingBox( false ).Centre();
++        bool     padOff = false;   // 縁に付けるコネクタは、中心が外でもパッドが全部基板の上なら置いてある
++
++        for( PAD* pad : fp->Pads() )
++            padOff = padOff || !outline.Contains( pad->GetPosition() );
+ 
+-        if( !outline.Contains( ctr ) )
++        if( padOff && !outline.Contains( ctr ) )
+             out.push_back( fp );
+     }
+ 
+@@ -2043,7 +2145,7 @@ static void printHelp()
+ 
+ 終わりに、まだつながっていない端子の組と、基板の外に残った部品(未配置)を表示する。
+ 外形のある基板で未配置の部品があるとき、route・autoroute はその部品の端子へは引かない(NG)。
+-終了コード: 0 = 全部できた、1 = できなかった操作か未配置の部品が残った、2 = 使い方の誤り
++終了コード: 0 = 全部できた、1 = できなかった操作か未配置の部品が残った、2 = 使い方の誤り、4 = 基板を書けなかった
+ 
+ 例:
+   kicad-route rev.kicad_pcb out.kicad_pcb - --instructions 手順.md <<'EOF'
+@@ -2792,7 +2894,13 @@ int main( int argc, char** argv )
+     board->BuildConnectivity();
+     int unconnAfter = board->GetConnectivity()->GetUnconnectedCount( false );
+ 
+-    if( pos[1] != "-" )
++    // 1 つもできなかったときは書かない(前は、中身の変わらない基板で上書きし、控えも 1 つ増えた)
++    bool nothing = ng > 0 && ok == 0;
++
++    if( nothing && pos[1] != "-" )
++        printf( "できた操作が 1 つも無いので、基板は書いていない\n" );
++
++    if( pos[1] != "-" && !nothing )
+     {
+         try
+         {
+@@ -2808,8 +2916,9 @@ int main( int argc, char** argv )
+         }
+         catch( const IO_ERROR& e )
+         {
+-            fprintf( stderr, "保存失敗: %s\n", (const char*) e.What().utf8_str() );
+-            return 1;
++            fflush( stdout );
++            fprintf( stderr, "基板を書けなかった: %s(%s)\n", pos[1].c_str(), (const char*) e.What().utf8_str() );
++            return 4;   // ほかの道具と同じく、4 = 書けなかった
+         }
+     }
+ 
+-- 
+2.43.0
+

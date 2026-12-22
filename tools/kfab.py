@@ -44,8 +44,11 @@ except ImportError:
     pass
 from pathlib import Path
 
+import oserr
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import kinds  # noqa: E402
 
 
 def cli():
@@ -61,8 +64,10 @@ def plot_params(text):
 def checks(board, text):
     """発注前の確認 → [{"kind", "message"}]"""
     found = []
-    if '"Edge.Cuts"' not in text and "Edge.Cuts" not in re.findall(r"\(layer \"?([^\")]+)", text):
-        found.append({"kind": "no_outline", "message": "基板の外形(Edge.Cuts)の線が無い"})
+    if not re.search(r'\(layers? "?Edge\.Cuts"?\)', text):
+        found.append({"kind": "no_outline", "message": "基板の外形(Edge.Cuts)の線が無い(kicad-plus finish outline <基板> で引く)"})
+    if not re.search(r"^\s*\((?:pad|segment|arc|via|zone)\s", text, re.M):
+        found.append({"kind": "empty", "message": "基板に部品も配線もベタも無い(このまま頼むと、銅の無い板が届く)"})
     r = subprocess.run([sys.executable, str(HERE / "kdrc.py"), str(board), "--stale", "--json"], capture_output=True, text=True)
     try:
         d = json.loads(r.stdout)
@@ -87,15 +92,29 @@ def checks(board, text):
         d["violations"] = [v for v in d.get("violations", []) if v["type"] != "outside_board"]
         d["problems"] -= len(away)
         if d["problems"] > 0:
-            kinds = {}
+            count = {}
             for v in d.get("violations", []) + d.get("schematic_parity", []):
                 if v["type"] not in d.get("noise_types", []):
-                    kinds[v["type"]] = kinds.get(v["type"], 0) + 1
+                    count[v["type"]] = count.get(v["type"], 0) + 1
             if d.get("unconnected_items"):
-                kinds["未配線"] = len(d["unconnected_items"])
+                count["未配線"] = len(d["unconnected_items"])
             found.append({"kind": "drc", "message": f"DRC の要確認 {d['problems']} 件: "
-                          + "、".join(f"{k} {n}" for k, n in sorted(kinds.items())) + "(kicad-plus drc で場所を)"})
+                          + "、".join(f"{kinds.heading(k)} {n} 件" for k, n in sorted(count.items())) + "(kicad-plus drc で場所を)"})
     return found
+
+
+def hints(board, text):
+    """発注を止めるほどではないが、知らせておくこと → [{"kind", "message"}]。端子の間を抜くために一部だけ細くするのは普通なので止めない"""
+    import kdrc
+    tree = kdrc.sx.parse(text)
+    kdrc.load_net_names(tree)
+    narrow, _ = kdrc.narrow_tracks(tree, board.with_suffix(".kicad_pro"))
+    if not narrow:
+        return []
+    narrow.sort(key=lambda n: n["min_mm"] / n["required_mm"])
+    return [{"kind": "narrow_track", "message": f"ネットクラスの幅より細い配線のあるネット {len(narrow)} 個: "
+             + "、".join(f"{n['net']} {n['min_mm']:g}mm(クラスは {n['required_mm']:g}mm)" for n in narrow[:5])
+             + (" …" if len(narrow) > 5 else "") + "(場所は kicad-plus drc --strict、太くするのは kicad-plus finish widen)"}]
 
 
 EXIT_CLEAN, EXIT_WARN, EXIT_USAGE, EXIT_NOT_MADE, EXIT_FAILED = 0, 1, 2, 3, 4
@@ -211,15 +230,20 @@ def assembly(board, out, name, aux, generic, jlc):
         if bj["no_lcsc"]:
             notes.append(f"JLCPCB: LCSC の品番が無い部品 {len(bj['no_lcsc'])} 個(" + ", ".join(bj["no_lcsc"][:10])
                          + (" …" if len(bj["no_lcsc"]) > 10 else "") + ")")
+    ref = head.index("Ref")
+    odd = sorted({r[ref] for r in body} & set(bj["excluded"]))
+    if odd:
+        notes.append("実装位置にはあるのに部品表から除外の部品: " + ", ".join(odd[:10]) + (" …" if len(odd) > 10 else "")
+                     + "(載せるなら回路図で kicad-plus sch set <回路図> <部品> --include-in-bom、載せないなら --dnp。そのあと pcbsync)")
     return {"files": files, "notes": notes, "parts": len(body)}
 
 
-def output_path(board, opt):
-    """-o の解釈: 省略 → 基板の隣の <基板名>_入稿.zip、既にあるフォルダ(か / で終わる)→ その中、
+def output_path(board, opt, name=None):
+    """-o の解釈: 省略 → 基板の隣の <基板名か --name>_入稿.zip、既にあるフォルダ(か / で終わる)→ その中、
     .zip で終わらない → .zip を足す。(path, 注記) を返す"""
-    default = f"{board.stem}_入稿.zip"
+    default = f"{name or board.stem}_入稿.zip"
     if not opt:
-        return board.with_name(default), None
+        return board.parent / default, None
     p = Path(opt)
     if p.is_dir() or opt.endswith(("/", os.sep)):
         return p / default, f"-o はフォルダなので、その中に {default} を作る"
@@ -234,7 +258,7 @@ def main():
     ap.add_argument("board", metavar="基板.kicad_pcb")
     ap.add_argument("out", nargs="?", metavar="入稿.zip", help="-o と同じ(kicad-plus fab 基板 入稿.zip の形)")
     ap.add_argument("-o", "--output", metavar="入稿.zip",
-                    help="書き出す zip ファイル(フォルダではない。既定は基板の隣の <基板名>_入稿.zip)")
+                    help="書き出す zip ファイル(フォルダではない。既定は基板の隣の <基板名か --name>_入稿.zip)")
     ap.add_argument("--paste", action="store_true", help="ペースト層も入れる(メタルマスク用)")
     ap.add_argument("--name", help="zip の中のファイル名・ProjectId に使う英字の名前")
     ap.add_argument("--check-only", action="store_true", help="確認だけ(zip を作らない)")
@@ -253,9 +277,11 @@ def main():
     if a.name and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", a.name):
         print(f"--name は英数字と _ . - だけ: {a.name}", file=sys.stderr)
         return EXIT_USAGE
-    out, out_note = output_path(board, a.output)
-    found = checks(board, board.read_text(encoding="utf-8"))
-    result = {"board": str(board), "checks": found, "written": None, "error": None}
+    out, out_note = output_path(board, a.output, a.name)
+    text = board.read_text(encoding="utf-8")
+    found = checks(board, text)
+    hint = hints(board, text)
+    result = {"board": str(board), "checks": found, "hints": hint, "written": None, "error": None}
     error = None
     if not a.check_only and (not found or a.force):
         try:
@@ -264,7 +290,7 @@ def main():
                 result["assembly"] = assembly(board, out, a.name, result["written"]["drill_origin"] == "plot", a.assembly, a.jlcpcb)
             os.replace(part_path(out), out)
         except (MakeError, OSError) as e:
-            error = result["error"] = str(e) if isinstance(e, MakeError) else f"書けない: {e.filename or out}（{e.strerror or e}）"
+            error = result["error"] = str(e) if isinstance(e, MakeError) else f"書けない: {e.filename or out}（{oserr.why(e)}）"
             result["written"] = None
             try:
                 part_path(out).unlink(missing_ok=True)
@@ -286,6 +312,8 @@ def main():
         print(f"発注前の確認: {'引っかかりなし' if not found else str(len(found)) + ' 件'}")
         for f in found:
             print(f"  ! {f['message']}")
+        for h in hint:
+            print(f"  参考: {h['message']}")
         w = result["written"]
         if w:
             print(f"中身: {len(w['files'])} ファイル(ドリル {', '.join(w['drill_files'])} に穴 {w['holes']} 個、mm、"

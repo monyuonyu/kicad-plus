@@ -22,7 +22,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+import oserr
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kinds  # noqa: E402
+import kitrans  # noqa: E402
 import kwork  # noqa: E402
 import sx  # noqa: E402
 
@@ -136,7 +140,7 @@ def main():
     r = subprocess.run(["kicad-cli-plus", "sch", "erc", "--format", "json", "-o", str(out), str(sch)],
                        capture_output=True, text=True, env=env)
     if not out.exists():
-        sys.stderr.write(f"ERC を実行できない: {sch}\n{r.stdout}{r.stderr}")
+        sys.stderr.write(f"ERC を実行できない: {sch}\n{oserr.cli(r.stdout + r.stderr)}\n")
         return 2
     d = json.loads(out.read_text(encoding="utf-8"))
     arr = [dict(v, sheet=s.get("path", "")) for s in d.get("sheets", []) for v in s.get("violations", [])]
@@ -149,6 +153,7 @@ def main():
         v["nets"] = list(dict.fromkeys(i["net"] for i in v.get("items", []) if i.get("net")))
     main_ = [v for v in arr if v["type"] not in NOISE]
     if a.json:
+        kitrans.add_japanese(arr)
         json.dump({"schematic": str(sch), "ok": not main_, "problems": len(main_), "violations": arr,
                    "noise_types": list(NOISE), "positions_rescaled": rescaled}, sys.stdout, ensure_ascii=False, indent=1)
         print()
@@ -157,13 +162,15 @@ def main():
         print(f"ERC: {len(arr)} 件" + (f"(うち要確認 {len(main_)} 件)" if len(main_) != len(arr) else ""))
         for t, n in c.most_common():
             mark = "  " if t in NOISE else "! "
-            print(f"  {mark}{t}: {n}")
+            print(f"  {mark}{kinds.heading(t)}: {n}")
             if t not in NOISE:
+                if kinds.fix(t):
+                    print(f"       直し方: {kinds.fix(t)}")
                 for v in [x for x in arr if x["type"] == t][:8]:
                     p = (v.get("items") or [{}])[0].get("pos")
                     ps = f"({p['x']:.2f}, {p['y']:.2f})" if p else ""
                     ns = f" ネット {', '.join(v['nets'])}" if v.get("nets") else ""
-                    print(f"       {ps} {v.get('sheet', '')} " + " ⇔ ".join(i.get("description", "")[:48]
+                    print(f"       {ps} {v.get('sheet', '')} " + " ⇔ ".join(kitrans.japanese(i.get("description", ""))[:60]
                                                                           for i in v.get("items", [])[:2]) + ns)
         print("(先頭が ! の項目が要確認。ライブラリ差分は参考)")
     return 0 if not main_ else 1

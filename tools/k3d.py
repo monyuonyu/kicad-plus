@@ -32,6 +32,8 @@ try:
 except ImportError:
     pass
 from pathlib import Path
+
+import oserr
 import pcbnew
 
 SYS3D = "/usr/share/kicad/3dmodels"
@@ -273,7 +275,7 @@ def load_map(pcb, path=None):
     try:
         d = tomllib.loads(p.read_text(encoding="utf-8"))
     except tomllib.TOMLDecodeError as e:
-        raise MapError(f"{p}: 読めない（{e}）")
+        raise MapError(f"{p}: 読めない（{oserr.why(e)}）")
     base = p.resolve().parent
     m = {"file": str(p), "base": base, "dirs": [], "ref": {}, "mpn": {}, "value": {}, "footprint": {}}
     for k in ("ref", "mpn", "value", "footprint"):

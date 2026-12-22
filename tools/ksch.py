@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-kicad-plus sch: 画面なしで回路図を直す(ローカル道具、2026-09-25。KiCad 8 形式のまま保存)
+kicad-plus sch: 画面なしで回路図を直す(元の回路図の形式の版のまま保存)
 
   kicad-plus sch <入力.kicad_sch> [出力.kicad_sch|-] <手順ファイル|-> [--instructions 指示書.md]
       出力を省くと上書き（前の版は控える）。- にすると保存せず、確認だけ(接続の変化と ERC を表示)
 
 手順(1 行 1 命令。# 以降は注釈。値に空白があれば "..." で囲む):
-  info R28                                 部品の値・欄・端子(位置とネット)
+  info R28                                 部品の値・欄・端子(位置とネット)。Device:LED のように書けば、置く前の記号の端子
   set R1,R2,R5 Value 4.7kΩ                 欄を変える(部品は , 区切り / R* のような指定 / R1-R5 の範囲)
   set R* Tolerance ±1%                     無い欄は追加(隠す)
   set H1-H4 --exclude-from-bom             属性(--include-in-bom・--exclude-from-board・--dnp・--no-dnp など。下に一覧)
@@ -36,7 +36,7 @@ kicad-plus sch: 画面なしで回路図を直す(ローカル道具、2026-09-2
                                            --include-on-board、--dnp / --no-dnp、--exclude-from-sim / --include-in-sim、
                                            --exclude-from-pos-files / --include-in-pos-files（--no-exclude-from-… も）
   kicad-plus sch set <回路図> R1,R2 Value 4.7kΩ   欄
-  kicad-plus sch info <回路図> A1              部品の値・欄・端子
+  kicad-plus sch info <回路図> A1              部品の値・欄・端子（Device:LED なら、置く前の記号の端子）
   （-o 出力 で別の名前に、--json で結果を機械が読む形に、--no-check で ERC などを省く）
   取付穴（H1〜H4）の footprint_symbol_mismatch「Exclude from bill of materials」は、記号を --exclude-from-bom に
   してから kicad-plus pcb update-from-schematic --in-place <基板> で直る（--exclude-from-board は使わない。
@@ -52,6 +52,8 @@ except ImportError:
     pass
 from pathlib import Path
 
+import oserr
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import kwork  # noqa: E402
@@ -65,6 +67,12 @@ GRID = 1.27
 def fail(msg, rc=2):
     sys.stderr.write(msg + "\n")
     sys.exit(rc)
+
+
+def number_words(e):
+    """Python の英語の文（could not convert string to float: 'x'）を日本語に"""
+    m = re.match(r"(?:could not convert string to float|invalid literal for int\(\) with base 10): (.*)", str(e))
+    return f"数でない: {m.group(1)}" if m else "値の数か、「名前=値」の形" if "unpack" in str(e) or "dictionary" in str(e) else str(e)
 
 
 def strip_comment(line):
@@ -116,7 +124,7 @@ class Sch:
                 raise ValueError("KiCad の回路図の形式（(kicad_sch で始まる S 式）ではない")
             self.uuid = sx.one(self.root, "uuid")[1]
         except (OSError, ValueError, IndexError, TypeError) as e:
-            why = str(e) if isinstance(e, (OSError, ValueError)) else "中身が途中で切れているか、書き間違いがある"
+            why = oserr.why(e) if isinstance(e, OSError) else str(e) if isinstance(e, ValueError) else "中身が途中で切れているか、書き間違いがある"
             fail(f"回路図を読めない: {path}（{why}）")
         self.project = self.path.stem
         self.log = []      # 指示書(画面で同じことをする手順)
@@ -475,7 +483,33 @@ class Sch:
                            "net": self.netname.get((ref, n))} for n, (pos, d, name) in self.pins(s).items()]}
                 for ref in self.select(spec) for s in self.units(ref)]
 
+    def lib_info(self, lib_id):
+        """置く前の記号の端子（番号・名前・記号の中の位置）"""
+        self.ensure_lib(lib_id)
+        s = self.libsym(lib_id)
+        pick = lambda k: str((sx.prop(s, k) or [0, 0, ""])[2])   # noqa: E731
+        kinds = {}
+
+        def walk(x):
+            for e in x:
+                if isinstance(e, list):
+                    if e and e[0] == "pin":
+                        kinds[str(sx.one(e, "number")[1])] = PIN_KIND.get(str(e[1]), str(e[1]))
+                    else:
+                        walk(e)
+        walk(s)
+        pins = sorted(self.lib_pins(lib_id), key=lambda p: (len(str(p[0])), str(p[0])))
+        return {"lib_id": lib_id, "description": pick("Description"), "footprint": pick("Footprint"),
+                "pins": [{"number": str(n), "name": "" if name == "~" else str(name), "kind": kinds.get(str(n), ""), "pos": [x, 0.0 - y]}
+                         for n, name, x, y, _ in pins]}
+
     def cmd_info(self, a):
+        if ":" in a[0]:
+            r = self.lib_info(a[0])
+            print(f"{r['lib_id']}: {r['description'] or '（説明なし）'}" + (f"  既定のフットプリント {r['footprint']}" if r["footprint"] else ""))
+            for p in r["pins"]:
+                print(f"  端子 {p['number']}" + (f"({p['name']})" if p["name"] else "") + f"  {p['kind']}  中心から ({p['pos'][0]:g}, {p['pos'][1]:g})")
+            return
         for ref, s in [(r, s) for r in self.select(a[0]) for s in self.units(r)]:
             print(f"{ref}: {sx.one(s, 'lib_id')[1]}  位置 {sx.one(s, 'at')[1:]}")
             for p in sx.find(s, "property"):
@@ -526,6 +560,12 @@ class Sch:
             if len(refs) != 1:
                 raise SystemExit(f"部品番号は 1 つずつ変える（{a[0]} は {len(refs)} 個に当たる）")
             return self.cmd_rename([refs[0], val])
+        # KiCad が元から持つ欄の打ち間違い（Valeu）を、新しい欄として黙って足さない
+        if key not in KNOWN_FIELDS and not any(sx.prop(s, key) for ref in refs for s in self.units(ref)):
+            near = difflib.get_close_matches(key.lower(), [k.lower() for k in KNOWN_FIELDS], 1, 0.75)
+            real = next((k for k in KNOWN_FIELDS if near and k.lower() == near[0]), None)
+            if real:
+                raise SystemExit(f"欄 {key} は {real} の打ち間違い？（別の欄を足すなら、もっと違う名前に）")
         import review
         olds = {}
         for ref in refs:
@@ -751,6 +791,9 @@ class Sch:
         if near:
             raise SystemExit(f"欄 {near[0]} は footprint の打ち間違い？（別の欄にするなら、置いたあとに set で）")
         s = self.newsym(lib_id, ref, val, x, y, rot, opts)
+        fp = sx.prop(s, "Footprint")
+        if not ref.startswith("#") and (fp is None or not str(fp[2]).strip()):
+            print(f"  注意: {ref} のフットプリントが空（基板に足せない。footprint=ライブラリ:名前 を付けるか、あとで set）")
         P = self.pins(s)
         for n, name in nets.items():
             pos, d, _ = P[n]
@@ -843,7 +886,7 @@ class Sch:
             Path(out).resolve().parent.mkdir(parents=True, exist_ok=True)
             sx.write_keep(out, self.root, self.keep)
         except OSError as e:
-            fail(f"回路図を書けなかった: {out}（{e.strerror or e}）", 4)
+            fail(f"回路図を書けなかった: {out}（{oserr.why(e)}）", 4)
 
 
 def load_nets(sch):
@@ -853,6 +896,10 @@ def load_nets(sch):
     return {(r, p): name for name, nodes in nets.items() for r, p, _ in nodes}, (comps, nets)
 
 
+PIN_KIND = {"input": "入力", "output": "出力", "bidirectional": "双方向", "tri_state": "3 状態", "passive": "受け身",
+            "free": "自由", "unspecified": "指定なし", "power_in": "電源の入力", "power_out": "電源の出力",
+            "open_collector": "オープンコレクタ", "open_emitter": "オープンエミッタ", "no_connect": "つながない"}
+KNOWN_FIELDS = ("Reference", "Value", "Footprint", "Datasheet", "Description")
 DIRECT = ("noconnect", "set", "info")
 
 
@@ -865,7 +912,7 @@ def direct(argv):
                                               "set": "部品の欄か属性（部品表から除く・基板から除く・DNP など）を変える",
                                               "info": "部品の値・欄・端子（位置とネット）"}[cmd], epilog=__doc__)
     ap.add_argument("schematic")
-    ap.add_argument("target", help="noconnect は 部品.端子 の並び（A1.1,A1.D1/TX。端子は番号か名前）、set・info は部品（H1,H2 / H* / H1-H4）")
+    ap.add_argument("target", help="noconnect は 部品.端子 の並び（A1.1,A1.D1/TX。端子は番号か名前）、set・info は部品（H1,H2 / H* / H1-H4）。info はライブラリの記号（Device:LED）も")
     if cmd == "set":
         ap.add_argument("field", nargs="*", help="欄の名前と値（例: Value 10k）。属性なら下の --… を使う")
     ap.add_argument("-o", "--output", help="別の名前で書く（省くと上書き）")
@@ -882,7 +929,7 @@ def direct(argv):
     if cmd == "info":
         if a.json:
             import json
-            print(json.dumps(sch.info(a.target), ensure_ascii=False, indent=1))
+            print(json.dumps(sch.lib_info(a.target) if ":" in a.target else sch.info(a.target), ensure_ascii=False, indent=1))
         else:
             sch.cmd_info([a.target])
         return 0
@@ -943,7 +990,7 @@ def main():
     ap = argparse.ArgumentParser(description="画面なしで回路図を直す", formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog=__doc__)
     ap.add_argument("input", metavar="回路図.kicad_sch")
-    ap.add_argument("output", metavar="出力.kicad_sch", help="省くと上書き（前の版は .kicad-plus/backup/ に）。- なら書かない")
+    ap.add_argument("output", metavar="[出力.kicad_sch]", help="省くと上書き（前の版は .kicad-plus/backup/ に）。- なら書かない")
     ap.add_argument("steps", metavar="手順.txt", nargs="?", help="手順のファイル。- なら標準入力")
     ap.add_argument("--instructions", help="画面で同じ操作をするための指示書(Markdown)")
     ap.add_argument("--no-check", action="store_true", help="保存後の接続・部品表の差と ERC を省く(ほかの道具から続けて呼ぶとき)")
@@ -977,11 +1024,11 @@ def main():
         try:
             f(t[1:])
         except (IndexError, ValueError) as e:
-            why = "足りない" if isinstance(e, IndexError) else f"違う({e})"
-            raise SystemExit(f"{ln} 行目「{line}」の書き方が{why}。kicad-plus sch --help")
+            why = "足りない" if isinstance(e, IndexError) else f"違う({number_words(e)})"
+            raise SystemExit(f"{ln} 行目「{line}」の書き方が{why}。回路図は書いていない（書き方は kicad-plus sch --help）")
         except SystemExit as e:   # 無い部品・無い端子など。どの行かを付ける
             if isinstance(e.code, str) and not re.match(r"\d+ 行目", e.code):
-                raise SystemExit(f"{ln} 行目「{line}」: {e.code}")
+                raise SystemExit(f"{ln} 行目「{line}」: {e.code}。回路図は書いていない")
             raise
 
     if a.output == "-":

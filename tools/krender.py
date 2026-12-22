@@ -24,6 +24,8 @@ except ImportError:
     pass
 from pathlib import Path
 
+import oserr
+
 HERE = Path(__file__).resolve().parent
 VIEWS = {"top": ["--side", "top"], "bottom": ["--side", "bottom"], "left": ["--side", "left"],
          "right": ["--side", "right"], "front": ["--side", "front"], "back": ["--side", "back"],
@@ -120,7 +122,7 @@ def run_step(a, rest, src, prep, stem):
                 Path(out).resolve().parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(tmp_out), os.path.abspath(out))
             except OSError as e:
-                print(f"失敗: STEP を書けなかった: {out}（{e.strerror or e}）", file=sys.stderr)
+                print(f"失敗: STEP を書けなかった: {out}（{oserr.why(e)}）", file=sys.stderr)
                 return 4
     # kicad-cli は、モデルが 1 つでも読めないと STEP を書いたうえで終了コード 2 を返す（試用のレポート）。
     # 書けたかどうかはファイルで見て、読めなかったモデルは部品ごとの一覧に出す
@@ -185,7 +187,7 @@ def main():
             try:
                 d.mkdir(parents=True, exist_ok=True)
             except OSError as e:
-                print(f"失敗: 画像を書けない: {out}（{e.strerror or e}）", file=sys.stderr)
+                print(f"失敗: 画像を書けない: {out}（{oserr.why(e)}）", file=sys.stderr)
                 return 4
             if not os.access(d, os.W_OK) or Path(out).is_dir():
                 print(f"失敗: 画像を書けない: {out}（{'同じ名前のフォルダがある' if Path(out).is_dir() else '書き込みの権限が無い'}）", file=sys.stderr)

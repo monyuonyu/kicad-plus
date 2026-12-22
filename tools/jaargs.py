@@ -6,6 +6,9 @@ argparse は文言を実行時に argparse._ / argparse.ngettext で引くので
 訳の無い文言は英語のまま。終了コード(誤りは 2)は変えない。
 """
 import argparse
+import atexit
+import os
+import sys
 
 JA = {
     "usage: ": "使い方: ",
@@ -59,8 +62,6 @@ _init = argparse.ArgumentParser.__init__
 
 
 def _init_with_prog(self, *args, **kw):
-    import os
-    import sys
     if not args and kw.get("prog") is None:
         name = PROG.get(os.path.basename(sys.argv[0] or ""))
         if name:
@@ -69,3 +70,25 @@ def _init_with_prog(self, *args, **kw):
 
 
 argparse.ArgumentParser.__init__ = _init_with_prog
+
+
+# 出力先が先に閉じた(kicad-plus drc … | head): Traceback を出さず、黙って終わる(後始末の finally は済んでいる)
+def _close_quietly():
+    try:
+        sys.stdout.flush()
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+_hook = sys.excepthook
+
+
+def _on_error(kind, value, trace):
+    if not issubclass(kind, BrokenPipeError):
+        _hook(kind, value, trace)
+
+
+sys.excepthook = _on_error
+atexit.register(_close_quietly)

@@ -311,6 +311,7 @@ def main():
     ap.add_argument("what", choices=["outline", "zone", "stitch", "islands", "widen", "fill"])
     ap.add_argument("input")
     ap.add_argument("output", nargs="?", help="省くか入力と同じなら上書き（前の版は .kicad-plus/backup/ に）")
+    ap.add_argument("-o", dest="output_too", metavar="出力", help="出力。input の次に書くのと同じ")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--margin", type=float, default=3.0)
     ap.add_argument("--round", type=float, default=1.0)
@@ -327,6 +328,7 @@ def main():
     ap.add_argument("--copper", type=float, default=35.0)
     ap.add_argument("--intent", help="widen: intent.json の nets の current があるネットを全部")
     a = ap.parse_args()
+    a.output = a.output or a.output_too
     # 0 や負の値: --pitch 0 は終わらず、--current -1 は幅の式で Traceback になった
     for k in ("pitch", "current", "rise", "copper", "drill", "size"):
         v = getattr(a, k)

@@ -124,6 +124,7 @@ def main():
                                  epilog=__doc__.split("\n", 2)[2])
     ap.add_argument("input")
     ap.add_argument("output", nargs="?", help="省くか入力と同じなら上書き（前の版は .kicad-plus/backup/ に）")
+    ap.add_argument("-o", dest="output_too", metavar="出力", help="出力。input の次に書くのと同じ")
     ap.add_argument("--passes", type=int, default=20)
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--threads", type=int)
@@ -133,6 +134,7 @@ def main():
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--allow-unplaced", action="store_true", help="基板の外に部品が残っていても配線する")
     a = ap.parse_args()
+    a.output = a.output or a.output_too
     inplace = kwork.in_place(a.input, a.output)
     src = Path(a.input)
     dst = src if inplace else Path(a.output)
@@ -233,6 +235,9 @@ def main():
            "unconnected": [" ⇔ ".join(i.get("description", "") for i in v.get("items", [])[:2])
                            for v in after.get("unconnected_items", [])]}
     res["ok"] = res["unconnected_after"] == 0 and not new_types
+    if res["ok"] and not inplace:   # 全部つながった: /tmp に作業用フォルダを残さない(だめだった時はログを見る)
+        shutil.rmtree(work, ignore_errors=True)
+        res["log"] = log = None
     if a.json:
         json.dump(res, sys.stdout, ensure_ascii=False, indent=1)
         print()
@@ -246,7 +251,7 @@ def main():
             print(f"  残った: {u}")
         for t, n in new_types.items():
             print(f"  ! 新しく増えた違反: {t} {n} 件")
-        print(f"→ {dst}（Freerouting のログ: {log}）" + kwork.note(dst, saved))
+        print(f"→ {dst}" + (f"（Freerouting のログ: {log}）" if log else "") + kwork.note(dst, saved))
     return 0 if res["ok"] else 1
 
 

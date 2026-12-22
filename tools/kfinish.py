@@ -61,7 +61,7 @@ def cmd_outline(board, a):
     bb = None
     if a.width and a.origin:
         x, y = a.origin
-        bb = pcbnew.BOX2I(pcbnew.VECTOR2I(iu(x), iu(y)), pcbnew.VECTOR2L(iu(a.width), iu(a.height)))
+        bb = pcbnew.BOX2I(pcbnew.VECTOR2I(iu(x), iu(y)), getattr(pcbnew, "VECTOR2L", pcbnew.VECTOR2I)(iu(a.width), iu(a.height)))
     for fp in [] if bb else board.GetFootprints():
         cy = fp.GetCourtyard(pcbnew.F_CrtYd)
         b = cy.BBox() if cy.OutlineCount() else None
@@ -84,7 +84,7 @@ def cmd_outline(board, a):
     m, r = 0 if a.width else iu(a.margin), iu(a.round)
     if a.width and not a.origin:
         c = bb.Centre()
-        bb = pcbnew.BOX2I(pcbnew.VECTOR2I(c.x - iu(a.width) // 2, c.y - iu(a.height) // 2), pcbnew.VECTOR2L(iu(a.width), iu(a.height)))
+        bb = pcbnew.BOX2I(pcbnew.VECTOR2I(c.x - iu(a.width) // 2, c.y - iu(a.height) // 2), getattr(pcbnew, "VECTOR2L", pcbnew.VECTOR2I)(iu(a.width), iu(a.height)))
     x0, y0, x1, y1 = bb.GetLeft() - m, bb.GetTop() - m, bb.GetRight() + m, bb.GetBottom() + m
     if x1 <= x0 or y1 <= y0:
         return {"ok": False, "error": f"--margin {a.margin:g} では外形が残らない"}
@@ -232,7 +232,10 @@ def cmd_stitch(board, a):
             obstacles.append((d.GetEffectiveShape(), base_clear))
     # ビアの縁から余裕を取った、両面のベタの内側。（Contains の余裕の引数は「外へのゆるめ」で、縁の外まで真になった）
     for f in fills:
-        f.Simplify()
+        try:
+            f.Simplify()
+        except TypeError:   # KiCad 8 は作り方の指定が要る
+            f.Simplify(pcbnew.SHAPE_POLY_SET.PM_FAST)
         f.Deflate(r + base_clear, pcbnew.CORNER_STRATEGY_ROUND_ALL_CORNERS, iu(0.005))
     placed = 0
     x = bb.GetLeft() + pitch // 2

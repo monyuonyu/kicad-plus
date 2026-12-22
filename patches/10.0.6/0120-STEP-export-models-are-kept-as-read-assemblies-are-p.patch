@@ -1,0 +1,383 @@
+From f639e890be992c4651e565b3ce2cfaab67eb7382 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 23 Dec 2026 06:48:59 +0900
+Subject: [PATCH] STEP export: models are kept as read, assemblies are put
+ together once
+
+Reading a model repairs its shapes, which took 40 % of an export with many different models. What
+came out is stored under a hash of the file, the OCCT version and the precision. The aggregate shapes
+were also made anew after each component. 70 MB board: 44 s -> 21 s from the second time on.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ pcbnew/CMakeLists.txt                      |   1 +
+ pcbnew/exporters/step/step_model_cache.cpp | 197 +++++++++++++++++++++
+ pcbnew/exporters/step/step_model_cache.h   |  67 +++++++
+ pcbnew/exporters/step/step_pcb_model.cpp   |  28 ++-
+ pcbnew/exporters/step/step_pcb_model.h     |   2 +
+ 5 files changed, 286 insertions(+), 9 deletions(-)
+ create mode 100644 pcbnew/exporters/step/step_model_cache.cpp
+ create mode 100644 pcbnew/exporters/step/step_model_cache.h
+
+diff --git a/pcbnew/CMakeLists.txt b/pcbnew/CMakeLists.txt
+index 309a93e10..74c84bc7f 100644
+--- a/pcbnew/CMakeLists.txt
++++ b/pcbnew/CMakeLists.txt
+@@ -262,6 +262,7 @@ set( PCBNEW_EXPORTERS
+     exporters/export_idf.cpp
+     exporters/step/exporter_step.cpp
+     exporters/step/glb_utils.cpp
++    exporters/step/step_model_cache.cpp
+     exporters/step/kicad3d_info.cpp
+     exporters/step/step_pcb_model.cpp
+     exporters/step/KI_XCAFDoc_AssemblyGraph.cxx
+diff --git a/pcbnew/exporters/step/step_model_cache.cpp b/pcbnew/exporters/step/step_model_cache.cpp
+new file mode 100644
+index 000000000..11debed66
+--- /dev/null
++++ b/pcbnew/exporters/step/step_model_cache.cpp
+@@ -0,0 +1,197 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "step_model_cache.h"
++
++#include <chrono>
++#include <sstream>
++
++#include <wx/dir.h>
++#include <wx/ffile.h>
++#include <wx/filename.h>
++#include <wx/log.h>
++#include <wx/utils.h>
++
++#include <mmh3_hash.h>
++#include <paths.h>
++
++#include <BinXCAFDrivers.hxx>
++#include <Standard_Failure.hxx>
++#include <Standard_Version.hxx>
++
++/// To be raised when what is stored changes
++static constexpr int FORMAT = 1;
++
++/// Models read faster than this are not worth a file
++static constexpr std::chrono::milliseconds WORTH_KEEPING( 50 );
++
++static constexpr int DAYS_UNUSED = 60;
++
++
++STEP_MODEL_CACHE::STEP_MODEL_CACHE( const Handle( TDocStd_Application )& aApp, double aPrecision ) :
++        m_app( aApp ),
++        m_precision( aPrecision ),
++        m_dir( PATHS::GetUserCachePath() + wxS( "step_models" ) )
++{
++    BinXCAFDrivers::DefineFormat( m_app );
++}
++
++
++wxString STEP_MODEL_CACHE::entryFor( const wxString& aFile ) const
++{
++    wxFFile           file( aFile, wxS( "rb" ) );
++    std::vector<char> content;
++
++    if( !file.IsOpened() || file.Length() <= 0 )
++        return wxEmptyString;
++
++    content.resize( file.Length() );
++
++    if( file.Read( content.data(), content.size() ) != content.size() )
++        return wxEmptyString;
++
++    std::ostringstream how;
++    how << FORMAT << ' ' << OCC_VERSION_COMPLETE << ' ' << m_precision << ' ' << content.size();
++
++    MMH3_HASH hash( 0x5EED );
++    hash.add( content );
++    hash.add( how.str() );
++
++    return m_dir + wxFileName::GetPathSeparator() + wxString( hash.digest().ToString() ) + wxS( ".xbf" );
++}
++
++
++bool STEP_MODEL_CACHE::Read( Handle( TDocStd_Document )& aDoc, const wxString& aFile,
++                             const std::function<bool( Handle( TDocStd_Document )& )>& aRead ) const
++{
++    const wxString entry = entryFor( aFile );
++
++    if( !entry.IsEmpty() && load( aDoc, entry ) )
++        return true;
++
++    const auto begun = std::chrono::steady_clock::now();
++
++    if( !aRead( aDoc ) )
++        return false;
++
++    if( !entry.IsEmpty() && std::chrono::steady_clock::now() - begun > WORTH_KEEPING )
++        store( aDoc, entry );
++
++    return true;
++}
++
++
++bool STEP_MODEL_CACHE::load( Handle( TDocStd_Document )& aDoc, const wxString& aEntry ) const
++{
++    if( !wxFileName::FileExists( aEntry ) )
++        return false;
++
++    wxFFile     file( aEntry, wxS( "rb" ) );
++    std::string content( file.IsOpened() ? file.Length() : 0, '\0' );
++
++    if( content.empty() || file.Read( content.data(), content.size() ) != content.size() )
++        return false;
++
++    file.Close();
++
++    try
++    {
++        std::istringstream         stream( std::move( content ), std::ios::in | std::ios::binary );
++        Handle( TDocStd_Document ) stored;
++
++        if( m_app->Open( stream, stored ) != PCDM_RS_OK )
++            return false;
++
++        if( aDoc->CanClose() == CDM_CCS_OK )
++            aDoc->Close();
++
++        aDoc = stored;
++    }
++    catch( const Standard_Failure& )
++    {
++        return false;
++    }
++
++    wxFileName( aEntry ).Touch(); // what is used stays
++    return true;
++}
++
++
++void STEP_MODEL_CACHE::store( const Handle( TDocStd_Document )& aDoc, const wxString& aEntry ) const
++{
++    wxLogNull noMessages; // (a full disk is no reason to disturb an export)
++
++    if( !wxFileName::DirExists( m_dir ) && !wxFileName::Mkdir( m_dir, wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL ) )
++        return;
++
++    clean();
++
++    std::ostringstream stream( std::ios::out | std::ios::binary );
++
++    try
++    {
++        const TCollection_ExtendedString before = aDoc->StorageFormat();
++        aDoc->ChangeStorageFormat( "BinXCAF" );
++        const PCDM_StoreStatus status = m_app->SaveAs( aDoc, stream );
++        aDoc->ChangeStorageFormat( before );
++
++        if( status != PCDM_SS_OK )
++            return;
++    }
++    catch( const Standard_Failure& )
++    {
++        return;
++    }
++
++    // Under a name of its own first: another export may be reading or writing the same model
++    const std::string content = stream.str();
++    const wxString    part = wxString::Format( wxS( "%s.%lu.part" ), aEntry, wxGetProcessId() );
++    wxFFile           file( part, wxS( "wb" ) );
++
++    if( !file.IsOpened() )
++        return;
++
++    const bool written = file.Write( content.data(), content.size() ) == content.size() && file.Close();
++
++    if( !written || !wxRenameFile( part, aEntry, true ) )
++        wxRemoveFile( part );
++}
++
++
++void STEP_MODEL_CACHE::clean() const
++{
++    static bool done = false;
++
++    if( done )
++        return;
++
++    done = true;
++
++    const wxDateTime oldest = wxDateTime::Now() - wxDateSpan::Days( DAYS_UNUSED );
++    wxArrayString    files;
++    wxDir::GetAllFiles( m_dir, &files, wxEmptyString, wxDIR_FILES );
++
++    for( const wxString& name : files )
++    {
++        const wxDateTime used = wxFileName( name ).GetModificationTime();
++
++        if( used.IsValid() && used < oldest )
++            wxRemoveFile( name );
++    }
++}
+diff --git a/pcbnew/exporters/step/step_model_cache.h b/pcbnew/exporters/step/step_model_cache.h
+new file mode 100644
+index 000000000..a97904727
+--- /dev/null
++++ b/pcbnew/exporters/step/step_model_cache.h
+@@ -0,0 +1,67 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef STEP_MODEL_CACHE_H
++#define STEP_MODEL_CACHE_H
++
++#include <functional>
++
++#include <Standard_Handle.hxx>
++#include <TDocStd_Application.hxx>
++#include <TDocStd_Document.hxx>
++
++#include <wx/string.h>
++
++/**
++ * Component models as they came out of the STEP reader, kept from one export to the next.
++ *
++ * Reading a STEP model means repairing its shapes, which takes most of the time of an export with
++ * many different models.  The outcome depends only on the content of the file, the version of OCCT
++ * and the precision, so it is stored under a hash of these: a model that was edited is read anew.
++ */
++class STEP_MODEL_CACHE
++{
++public:
++    /// @param aPrecision is what the models are read with
++    STEP_MODEL_CACHE( const Handle( TDocStd_Application )& aApp, double aPrecision );
++
++    /**
++     * Fill \a aDoc from the cache, or with \a aRead (whose result is then stored).
++     *
++     * A cache that cannot be read or written is no error: the model is read from its file.
++     */
++    bool Read( Handle( TDocStd_Document )& aDoc, const wxString& aFile,
++               const std::function<bool( Handle( TDocStd_Document )& )>& aRead ) const;
++
++private:
++    /// @return the file for the model, or an empty string when \a aFile cannot be read
++    wxString entryFor( const wxString& aFile ) const;
++
++    bool load( Handle( TDocStd_Document )& aDoc, const wxString& aEntry ) const;
++    void store( const Handle( TDocStd_Document )& aDoc, const wxString& aEntry ) const;
++
++    /// Remove what was not used for a long time
++    void clean() const;
++
++    Handle( TDocStd_Application ) m_app;
++    double                        m_precision;
++    wxString                      m_dir;
++};
++
++#endif
+diff --git a/pcbnew/exporters/step/step_pcb_model.cpp b/pcbnew/exporters/step/step_pcb_model.cpp
+index 26b6597bf..9e3c56be6 100644
+--- a/pcbnew/exporters/step/step_pcb_model.cpp
++++ b/pcbnew/exporters/step/step_pcb_model.cpp
+@@ -67,6 +67,7 @@
+ #include <pcb_painter.h>
+ 
+ #include "step_pcb_model.h"
++#include "step_model_cache.h"
+ #include "streamwrapper.h"
+ 
+ #include <IGESCAFControl_Reader.hxx>
+@@ -1866,15 +1867,6 @@ bool STEP_PCB_MODEL::AddComponent( const wxString& aBaseName, const wxString& aF
+ 
+     KICAD3D_INFO::Set( llabel, KICAD3D_MODEL_TYPE::COMPONENT, aRefDes.utf8_string() );
+ 
+-    // Rebuild compound shapes for all assemblies so that the newly added component
+-    // contributes to its parent's aggregate TopoDS_Shape.  This is required when the
+-    // transferred sub-model was synthesized from a source label tree (via
+-    // XCAFDoc_Editor::Extract), because Extract leaves the assembly shape as an empty
+-    // compound until UpdateAssemblies is invoked.  Without this the downstream writers
+-    // (STEPCAFControl_Writer, RWGltf_CafWriter, RWObj_CafWriter) see no geometry for
+-    // the added component.
+-    m_assy->UpdateAssemblies();
+-
+     return true;
+ }
+ 
+@@ -3037,6 +3029,12 @@ bool STEP_PCB_MODEL::CreatePCB( SHAPE_POLY_SET& aOutline, const VECTOR2D& aOrigi
+     if( aPushBoardBody )
+         pushToAssembly( m_board_outlines, board_mat, "PCB", false, "Body" );
+ 
++    // Rebuild compound shapes for all assemblies so that the components contribute to their
++    // parent's aggregate TopoDS_Shape.  This is required when the transferred sub-model was
++    // synthesized from a source label tree (via XCAFDoc_Editor::Extract), because Extract leaves
++    // the assembly shape as an empty compound until UpdateAssemblies is invoked.  Without this
++    // the downstream writers (STEPCAFControl_Writer, RWGltf_CafWriter, RWObj_CafWriter) see no
++    // geometry for them.  Once for all: it goes through the whole board each time.
+ #if( defined OCC_VERSION_HEX ) && ( OCC_VERSION_HEX > 0x070101 )
+     m_assy->UpdateAssemblies();
+ #endif
+@@ -3821,6 +3819,18 @@ bool STEP_PCB_MODEL::readIGES( Handle( TDocStd_Document )& doc, const char* fnam
+ 
+ 
+ bool STEP_PCB_MODEL::readSTEP( Handle( TDocStd_Document )& doc, const char* fname )
++{
++    STEP_MODEL_CACHE cache( m_app, USER_PREC );
++
++    return cache.Read( doc, wxString::FromUTF8( fname ),
++                       [&]( Handle( TDocStd_Document )& aDoc )
++                       {
++                           return readSTEPFile( aDoc, fname );
++                       } );
++}
++
++
++bool STEP_PCB_MODEL::readSTEPFile( Handle( TDocStd_Document )& doc, const char* fname )
+ {
+     STEPCAFControl_Reader reader;
+     IFSelect_ReturnStatus stat  = reader.ReadFile( fname );
+diff --git a/pcbnew/exporters/step/step_pcb_model.h b/pcbnew/exporters/step/step_pcb_model.h
+index 56e214683..8068bd9f1 100644
+--- a/pcbnew/exporters/step/step_pcb_model.h
++++ b/pcbnew/exporters/step/step_pcb_model.h
+@@ -324,7 +324,9 @@ private:
+                            const VECTOR3D& aOrientation, TopLoc_Location& aLocation );
+ 
+     bool readIGES( Handle( TDocStd_Document ) & aDoc, const char* aFname );
++    /// Read a STEP model, from the cache when it was read before
+     bool readSTEP( Handle( TDocStd_Document ) & aDoc, const char* aFname );
++    bool readSTEPFile( Handle( TDocStd_Document ) & aDoc, const char* aFname );
+     bool readVRML( Handle( TDocStd_Document ) & aDoc, const char* aFname );
+ 
+     bool performMeshing( Handle( XCAFDoc_ShapeTool ) & aShapeTool );

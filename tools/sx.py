@@ -10,16 +10,29 @@ def unesc(t):
             n=t[i+1]; out.append({'n':'\n','"':'"','\\':'\\'}.get(n,'\\'+n)); i+=2
         else: out.append(c); i+=1
     return ''.join(out)
-def parse(s):
+class Broken(ValueError, IndexError):
+    """KiCad のファイルの形をしていない(空・途中で切れている・別の形式)。jaargs が一言と終了コード 2 にする"""
+    def __init__(self, name=None):
+        self.name = name
+        super().__init__((f"{name}: " if name else "") + "KiCad のファイルの形になっていない(空・途中で切れている・別の形式)")
+def read(path):
+    """ファイルの木"""
+    try:
+        with open(path,encoding="utf-8") as f: return parse(f.read(),path)
+    except UnicodeDecodeError: raise Broken(path) from None
+def parse(s,name=None):
     pos=0; stack=[[]]
     while True:
         m=TOK.match(s,pos)
         if not m or m.end()==pos: break
         pos=m.end()
         if m.group(1): stack.append([])
-        elif m.group(2): l=stack.pop(); stack[-1].append(l)
+        elif m.group(2):
+            if len(stack)<2: raise Broken(name)
+            l=stack.pop(); stack[-1].append(l)
         elif m.group(3) is not None: stack[-1].append(Q(unesc(m.group(3)[1:-1])))
         else: stack[-1].append(m.group(4))
+    if len(stack)!=1 or not stack[0] or not isinstance(stack[0][0],list): raise Broken(name)
     return stack[0][0]
 def dump(x,ind=0):
     if isinstance(x,list):
@@ -67,6 +80,8 @@ def parse_keep(text):
             stack[-1][0].append(Q(unesc(m.group(3)[1:-1]))); stack[-1][1].append((a, pos, None))
         else:
             stack[-1][0].append(m.group(4)); stack[-1][1].append((a, pos, None))
+    if len(stack) != 1 or not stack[0][0]:
+        raise Broken()
     tree = stack[0][0][0]
     import copy
     return tree, {"text": s, "crlf": crlf, "tree": copy.deepcopy(tree), "span": stack[0][1][0]}

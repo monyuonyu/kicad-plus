@@ -45,6 +45,7 @@ except ImportError:
 from pathlib import Path
 
 import oserr
+import sx
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -106,7 +107,7 @@ def checks(board, text):
 def hints(board, text):
     """発注を止めるほどではないが、知らせておくこと → [{"kind", "message"}]。端子の間を抜くために一部だけ細くするのは普通なので止めない"""
     import kdrc
-    tree = kdrc.sx.parse(text)
+    tree = kdrc.sx.parse(text, board)
     kdrc.load_net_names(tree)
     narrow, _ = kdrc.narrow_tracks(tree, board.with_suffix(".kicad_pro"))
     if not narrow:
@@ -278,6 +279,7 @@ def main():
         print(f"--name は英数字と _ . - だけ: {a.name}", file=sys.stderr)
         return EXIT_USAGE
     out, out_note = output_path(board, a.output, a.name)
+    sx.read(board)  # (壊れていれば、確認を並べる前に終わる)
     text = board.read_text(encoding="utf-8")
     found = checks(board, text)
     hint = hints(board, text)

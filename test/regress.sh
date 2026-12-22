@@ -493,6 +493,7 @@ fchk finish_checks "finish: 輪の無いビア・無い層・桁違いの銅の�
 fchk file_errors "読めない・書けないファイルを、英語の errno でなく日本語の理由と終了コード 2・4 で"
 fchk view_region_out "kicad-plus view: 基板から外れた --region で真っ白な画像を作らない"
 fchk fab_narrow "kicad-plus fab: ネットクラスより細い配線を、止めずに参考として知らせる"
+fchk broken_board "fab・ingest: 途中で切れた・空の基板を、日本語の一言と終了コード 2 で"
 fchk fab_empty "kicad-plus fab: 部品も配線も無い基板で入稿の zip を作らない"
 
 # プロジェクトのロック(~<名前>.kicad_pro.lck)を残さない(kicad_route は前は終わるときに外さなかった)

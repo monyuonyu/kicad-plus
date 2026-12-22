@@ -533,6 +533,17 @@ t_fab_empty() {   # 部品も配線も無い基板で入稿の zip を作らな�
   ! ls "$W"/*.zip > /dev/null 2>&1 || die "zip を作った"
 }
 
+t_broken_board() {   # 途中で切れた・空・別の形式の基板は、Traceback でなく一言と終了コード 2 で。何も書かない
+  cp sch/interf_u.kicad_sch "$W/図.kicad_sch"; mkdir "$W/先"
+  printf '(kicad_pcb (version 2024' > "$W/切れた.kicad_pcb"; : > "$W/空.kicad_pcb"; head -c 900 /dev/urandom > "$W/乱数.kicad_pcb"
+  local b
+  for b in 切れた 空 乱数; do
+    rc_is 2 kicad-plus fab "$W/$b.kicad_pcb"; said "読めない: .*$b"
+    rc_is 2 kicad-plus ingest "$W/図.kicad_sch" "$W/$b.kicad_pcb" --out "$W/先/o.kicad_pcb"; said "読めない: .*$b"
+  done
+  [ -z "$(ls "$W/先")" ] || die "途中まで写した"
+}
+
 declare -F "t_$name" > /dev/null || die "その試験は無い: $name"
 "t_$name"
 echo ok

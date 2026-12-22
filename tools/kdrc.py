@@ -421,13 +421,13 @@ def main():
     spelling = mark_spelling(d)
     strict, note = None, None
     if a.strict:
-        tree = sx.parse(board.read_text(encoding="utf-8"))
+        tree = sx.read(board)
         load_net_names(tree)
         narrow, note = narrow_tracks(tree, board.with_suffix(".kicad_pro"))
         strict = netless_pads(tree, schematic_pins(board)) + narrow + stale_zones(board, d)
     elif a.stale:
         strict = stale_zones(board, d)
-    tree = sx.parse(board.read_text(encoding="utf-8"))
+    tree = sx.read(board)
     load_net_names(tree)
     load_owners(tree)
     lib = split_library(d)  # stale_zones は分ける前の全部で比べる

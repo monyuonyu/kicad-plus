@@ -134,7 +134,7 @@ def copy_project(sch, pcb, out):
 def sch_extent(sch):
     """記号の位置の範囲（x0, y0, x1, y1）と、使っている #FLG の番号の最大"""
     text = Path(sch).read_text(encoding="utf-8")
-    root = sx.parse(text)
+    root = sx.parse(text, sch)
     xs, ys = [], []
     for s in sx.find(root, "symbol"):
         at = sx.one(s, "at")
@@ -191,7 +191,7 @@ def board_pad_nets(pcb):
     """{(部品番号, パッド): ネット名}, {ネット名: パッドの数}（S 式で読む。pcbnew の LoadBoard は 1 つの
     プロセスで 2 回目から wx の注意を山ほど出すので、出力の基板の 1 回だけにする）"""
     import kdrc
-    root = sx.parse(Path(pcb).read_text(encoding="utf-8"))
+    root = sx.read(pcb)
     kdrc.load_net_names(root)
     pads, count = {}, {}
     for f in sx.find(root, "footprint"):
@@ -633,6 +633,7 @@ def main():
         if not Path(f).is_file():
             sys.stderr.write(f"ファイルがない: {f}\n")
             return 2
+        sx.read(f)  # (壊れていれば、何も写さないうちに終わる)
     out = Path(a.out)
     if out.suffix != ".kicad_pcb":
         sys.stderr.write("--out は .kicad_pcb にする\n")

@@ -146,6 +146,10 @@ def _on_error(kind, value, trace):
         text, _code = oserr.explain(value)
         sys.stderr.write(text + "\n")
         return
+    if kind.__name__ == "Broken" and not os.environ.get("KICAD_PLUS_TRACEBACK"):  # (sx.Broken)
+        _code = 2
+        sys.stderr.write(f"読めない: {value}\n")
+        return
     if issubclass(kind, UnicodeDecodeError) and not os.environ.get("KICAD_PLUS_TRACEBACK"):
         _code = 2
         sys.stderr.write("読めない: UTF-8 の文字のファイルではない(別の形式のファイルを渡していないか確かめる)\n")

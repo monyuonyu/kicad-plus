@@ -1,0 +1,38 @@
+From f1333d2bcd0ebe2f2c5be6c1aa6a0b80da0fb452 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 23 Dec 2026 01:44:41 +0900
+Subject: [PATCH] SHAPE_ARC: a segment out of reach is refused by its box
+ before any geometry
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ libs/kimath/src/geometry/shape_arc.cpp | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/libs/kimath/src/geometry/shape_arc.cpp b/libs/kimath/src/geometry/shape_arc.cpp
+index 2c326dafc..04b014813 100644
+--- a/libs/kimath/src/geometry/shape_arc.cpp
++++ b/libs/kimath/src/geometry/shape_arc.cpp
+@@ -260,6 +260,19 @@ bool SHAPE_ARC::IsEffectiveLine() const
+ 
+ bool SHAPE_ARC::Collide( const SEG& aSeg, int aClearance, int* aActual, VECTOR2I* aLocation ) const
+ {
++    // A zone asks this for each side of each of its triangles, nearly all of them far away.  The
++    // points tested below lie on the segment and near the box of the arc (or, for an arc that is
++    // a circle but for less than the clearance, of that circle).
++    const int64_t reach = 2 * (int64_t) aClearance + m_width + 8;
++
++    if( std::max<int64_t>( aSeg.A.x, aSeg.B.x ) + reach < m_bbox.GetLeft()
++        || std::min<int64_t>( aSeg.A.x, aSeg.B.x ) - reach > m_bbox.GetRight()
++        || std::max<int64_t>( aSeg.A.y, aSeg.B.y ) + reach < m_bbox.GetTop()
++        || std::min<int64_t>( aSeg.A.y, aSeg.B.y ) - reach > m_bbox.GetBottom() )
++    {
++        return false;
++    }
++
+     VECTOR2I center = GetCenter();
+     double   radius = ( VECTOR2D( center ) - VECTOR2D( m_start ) ).EuclideanNorm();
+ 
+-- 
+2.43.0
+

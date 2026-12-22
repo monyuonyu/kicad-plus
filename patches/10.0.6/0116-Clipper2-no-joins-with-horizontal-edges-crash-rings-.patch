@@ -1,0 +1,301 @@
+From a51ca7b856547d99a49373147dea16cb60937590 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 23 Dec 2026 01:44:41 +0900
+Subject: [PATCH] Clipper2: no joins with horizontal edges (crash), rings are
+ not walked for each horizontal join
+
+A join with a horizontal edge went stale when the edge moved on, and Split() then wrote through a
+null pointer: one of forty sets of rectangles on a grid.
+
+ProcessHorzJoins() asked whether a point is inside a ring by walking around the ring, twice for each
+join. The slits of a filled zone are horizontal, so a large zone paid for every hole with its whole
+outline. The edges are now looked up by height. Same answers: 280000 questions compared.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../kimath/geometry/test_shape_poly_set.cpp   |  51 +++++++
+ .../Clipper2Lib/src/clipper.engine.cpp        | 143 +++++++++++++++++-
+ 2 files changed, 190 insertions(+), 4 deletions(-)
+
+diff --git a/qa/tests/libs/kimath/geometry/test_shape_poly_set.cpp b/qa/tests/libs/kimath/geometry/test_shape_poly_set.cpp
+index c52cc71f8..11f00b76b 100644
+--- a/qa/tests/libs/kimath/geometry/test_shape_poly_set.cpp
++++ b/qa/tests/libs/kimath/geometry/test_shape_poly_set.cpp
+@@ -15,6 +15,9 @@
+  *
+  */
+ 
++#include <random>
++#include <set>
++
+ #include <geometry/shape_poly_set.h>
+ #include <trigo.h>
+ 
+@@ -163,4 +166,52 @@ BOOST_AUTO_TEST_CASE( GetNeighbourIndexes_MultiOutline )
+     BOOST_TEST( !ok );
+ }
+ 
++/**
++ * Rectangles on a coarse grid, with many sides on top of each other.  Clipper2 kept joins with
++ * horizontal edges that had moved on, and crashed on about one of forty of these.
++ */
++BOOST_AUTO_TEST_CASE( SimplifyRectanglesOnGrid )
++{
++    const int unit = 1000;
++
++    for( unsigned seed = 0; seed < 400; ++seed )
++    {
++        std::mt19937   rng( seed );
++        const int      grid = 4 + rng() % ( seed % 2 ? 6 : 30 );
++        std::set<int>  cells;
++        SHAPE_POLY_SET polys;
++
++        for( int ii = 0; ii < grid * 3; ++ii )
++        {
++            const int x = rng() % grid;
++            const int y = rng() % grid;
++            const int w = 1 + rng() % 4;
++            const int h = 1 + rng() % 4;
++
++            SHAPE_LINE_CHAIN rect( { VECTOR2I( x, y ) * unit, VECTOR2I( x + w, y ) * unit,
++                                     VECTOR2I( x + w, y + h ) * unit, VECTOR2I( x, y + h ) * unit } );
++            rect.SetClosed( true );
++            polys.AddOutline( rect );
++
++            for( int cx = x; cx < x + w; ++cx )
++            {
++                for( int cy = y; cy < y + h; ++cy )
++                    cells.insert( cx * 1000 + cy );
++            }
++        }
++
++        const double expected = double( cells.size() ) * unit * unit;
++
++        polys.Simplify();
++        BOOST_CHECK_MESSAGE( std::abs( polys.Area() - expected ) < 1.0, "seed " << seed );
++
++        // The slits to the holes are horizontal: joining them again goes around the whole outline
++        polys.Fracture();
++        polys.Simplify();
++        BOOST_CHECK_MESSAGE( std::abs( polys.Area() - expected ) < expected * 0.001,
++                             "fractured, seed " << seed << ": " << polys.Area() << " / " << expected );
++    }
++}
++
++
+ BOOST_AUTO_TEST_SUITE_END()
+diff --git a/thirdparty/clipper2/Clipper2Lib/src/clipper.engine.cpp b/thirdparty/clipper2/Clipper2Lib/src/clipper.engine.cpp
+index 9358b74b7..18a31ed71 100644
+--- a/thirdparty/clipper2/Clipper2Lib/src/clipper.engine.cpp
++++ b/thirdparty/clipper2/Clipper2Lib/src/clipper.engine.cpp
+@@ -13,6 +13,7 @@
+ #include <vector>
+ #include <numeric>
+ #include <algorithm>
++#include <memory>
+ 
+ #include "clipper2/clipper.engine.h"
+ #include "clipper2/clipper.h"
+@@ -579,7 +580,8 @@ namespace Clipper2Lib {
+     return result;
+   }
+ 
+-  inline bool Path1InsidePath2(OutPt* op1, OutPt* op2)
++  template <typename PointInRing>
++  inline bool Path1InsidePath2(OutPt* op1, OutPt* op2, const PointInRing& point_in_ring)
+   {
+     // we need to make some accommodation for rounding errors
+     // so we won't jump if the first vertex is found outside
+@@ -588,7 +590,7 @@ namespace Clipper2Lib {
+     OutPt* op = op1;
+     do
+     {
+-      result = PointInOpPolygon(op->pt, op2);
++      result = point_in_ring(op->pt, op2);
+       if (result == PointInPolygonResult::IsOutside) ++outside_cnt;
+       else if (result == PointInPolygonResult::IsInside) --outside_cnt;
+       op = op->next;
+@@ -600,6 +602,11 @@ namespace Clipper2Lib {
+     return PointInPolygon(mp, path2) != PointInPolygonResult::IsOutside;
+   }
+ 
++  inline bool Path1InsidePath2(OutPt* op1, OutPt* op2)
++  {
++    return Path1InsidePath2(op1, op2, PointInOpPolygon);
++  }
++
+   //------------------------------------------------------------------------------
+   //------------------------------------------------------------------------------
+ 
+@@ -2222,8 +2229,132 @@ namespace Clipper2Lib {
+   }
+ 
+ 
++  // The edges of all the output rings by height, to answer PointInOpPolygon() without
++  // walking around the whole ring. Joining horizontal segments only rewires edges
++  // within their own height, so the index stays right from the first join to the last.
++  class RingEdges {
++  private:
++    struct Edge { int64_t top, bottom; OutPt* op; }; // the edge from op to op->next
++    std::vector<Edge> edges_;
++    std::vector<size_t> first_; // of each band, in edges_
++    int64_t top_ = 0;
++    int64_t band_height_ = 1;
++
++    size_t Band(int64_t y) const { return static_cast<size_t>((y - top_) / band_height_); }
++
++  public:
++    explicit RingEdges(const OutRecList& outrecs)
++    {
++      std::vector<Edge> all;
++      for (const OutRec* outrec : outrecs)
++      {
++        if (!outrec->pts) continue;
++        OutPt* op = outrec->pts;
++        do
++        {
++          const auto [top, bottom] = std::minmax(op->pt.y, op->next->pt.y);
++          all.push_back({ top, bottom, op });
++          op = op->next;
++        } while (op != outrec->pts);
++      }
++      if (all.empty()) return;
++
++      top_ = all.front().top;
++      int64_t bottom = all.front().bottom;
++      double heights = 1;
++      for (const Edge& e : all)
++      {
++        top_ = std::min(top_, e.top);
++        bottom = std::max(bottom, e.bottom);
++        heights += static_cast<double>(e.bottom - e.top);
++      }
++
++      // as many bands as leave few edges in several of them
++      const double count = static_cast<double>(all.size());
++      const double height = static_cast<double>(bottom - top_) + 1;
++      const double bands = std::max(1.0, std::min(count / 4, 4 * count * height / heights));
++      band_height_ = static_cast<int64_t>(height / bands) + 1;
++
++      first_.assign(Band(bottom) + 2, 0);
++      for (const Edge& e : all)
++        for (size_t b = Band(e.top); b <= Band(e.bottom); ++b) ++first_[b + 1];
++      std::partial_sum(first_.begin(), first_.end(), first_.begin());
++
++      edges_.resize(first_.back());
++      std::vector<size_t> next(first_.begin(), first_.end() - 1);
++      for (const Edge& e : all)
++        for (size_t b = Band(e.top); b <= Band(e.bottom); ++b) edges_[next[b]++] = e;
++    }
++
++    // The same answer as PointInOpPolygon(), for a point that is a vertex of one of the rings
++    PointInPolygonResult PointInRing(const Point64& pt, OutPt* op) const
++    {
++      if (op == op->next || op->prev == op->next)
++        return PointInPolygonResult::IsOutside;
++
++      OutPt* start = op;
++      while (start->pt.y == pt.y)
++      {
++        start = start->next;
++        if (start == op) return PointInPolygonResult::IsOutside; // not a proper polygon
++      }
++
++      const OutRec* ring = GetRealOutRec(op->outrec);
++      const size_t band = Band(pt.y);
++      bool inside = false;
++
++      for (size_t i = first_[band]; i < first_[band + 1]; ++i)
++      {
++        const Edge& e = edges_[i];
++        if (pt.y < e.top || pt.y > e.bottom || GetRealOutRec(e.op->outrec) != ring) continue;
++
++        const OutPt* a = e.op;
++        const OutPt* b = a->next;
++        if (b->pt.y == pt.y) // touching the horizontal
++        {
++          if (b->pt.x == pt.x || (a->pt.y == b->pt.y &&
++            (pt.x < a->pt.x) != (pt.x < b->pt.x)))
++            return PointInPolygonResult::IsOn;
++          continue;
++        }
++
++        // where the path was before it came to the horizontal
++        const OutPt* before = a;
++        while (before->pt.y == pt.y) before = before->prev;
++        const bool is_above = before->pt.y < pt.y;
++        if (is_above == (b->pt.y < pt.y)) continue;
++
++        if (b != start)
++        {
++          if (pt.x < b->pt.x && pt.x < a->pt.x) continue; // only crossings on the left
++          if (pt.x > a->pt.x && pt.x > b->pt.x)
++          {
++            inside = !inside;
++            continue;
++          }
++        }
++
++        const double d = CrossProduct(a->pt, b->pt, pt);
++        if (d == 0) return PointInPolygonResult::IsOn;
++        if ((d < 0) == is_above) inside = !inside;
++      }
++
++      return inside ? PointInPolygonResult::IsInside : PointInPolygonResult::IsOutside;
++    }
++  };
++
+   void ClipperBase::ProcessHorzJoins()
+   {
++    // worth building only when many joins ask about the same rings
++    std::unique_ptr<RingEdges> ring_edges;
++    if (using_polytree_ && horz_join_list_.size() > 16)
++      ring_edges = std::make_unique<RingEdges>(outrec_list_);
++
++    auto point_in_ring = [&ring_edges](const Point64& pt, OutPt* op)
++    {
++      return ring_edges ? ring_edges->PointInRing(pt, op) : PointInOpPolygon(pt, op);
++    };
++
+     for (const HorzJoin& j : horz_join_list_)
+     {
+       OutRec* or1 = GetRealOutRec(j.op1->outrec);
+@@ -2251,7 +2382,7 @@ namespace Clipper2Lib {
+ 
+         if (using_polytree_) //#498, #520, #584, D#576, #618
+         {
+-          if (Path1InsidePath2(or1->pts, or2->pts))
++          if (Path1InsidePath2(or1->pts, or2->pts, point_in_ring))
+           {
+             //swap or1's & or2's pts
+             OutPt* tmp = or1->pts;
+@@ -2262,7 +2393,7 @@ namespace Clipper2Lib {
+             //or2 is now inside or1
+             or2->owner = or1;
+           }
+-          else if (Path1InsidePath2(or2->pts, or1->pts))
++          else if (Path1InsidePath2(or2->pts, or1->pts, point_in_ring))
+           {
+             or2->owner = or1;
+           }
+@@ -2760,6 +2891,8 @@ namespace Clipper2Lib {
+     Active* prev = e.prev_in_ael;
+     if (IsOpen(e) || !IsHotEdge(e) || !prev ||
+       IsOpen(*prev) || !IsHotEdge(*prev)) return;
++    // a horizontal is on its way past the others: a join with it goes stale and crashes Split()
++    if (IsHorizontal(e) || IsHorizontal(*prev)) return;
+     if ((pt.y < e.top.y + 2 || pt.y < prev->top.y + 2) &&
+       ((e.bot.y > pt.y) || (prev->bot.y > pt.y))) return; // avoid trivial joins              
+ 
+@@ -2786,6 +2919,8 @@ namespace Clipper2Lib {
+     Active* next = e.next_in_ael;
+     if (IsOpen(e) || !IsHotEdge(e) ||
+       !next || IsOpen(*next) || !IsHotEdge(*next)) return;
++    // a horizontal is on its way past the others: a join with it goes stale and crashes Split()
++    if (IsHorizontal(e) || IsHorizontal(*next)) return;
+     if ((pt.y < e.top.y +2 || pt.y < next->top.y +2) &&
+       ((e.bot.y > pt.y) || (next->bot.y > pt.y))) return; // avoid trivial joins              
+ 
+-- 
+2.43.0
+

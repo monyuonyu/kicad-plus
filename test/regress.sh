@@ -508,6 +508,11 @@ else
 fi
 [ "${kmajor:-10}" -ge 10 ] 2>/dev/null && fchk route_near "kicad-route: 同じ番号の端子は近い方へ、番号の文字は部品のそばに"
 
+# まっすぐ向き合った 2 枚のベタの、狭すぎるすき間（10.0.6 の 0119）
+if [ "${kmajor:-0}" -ge 10 ] 2>/dev/null; then
+  chk "drc: 向き合った 2 枚のベタの狭すぎるすき間を、並びによらず報告する" "kicad-python zone_gap.py now"
+fi
+
 # プロジェクトのロック(~<名前>.kicad_pro.lck)を残さない(kicad_route は前は終わるときに外さなかった)
 chk "プロジェクトのロック(~*.kicad_pro.lck)が残っていない" "test -z \"\$(find . -name '~*.lck' -newer now/in.rpt)\""
 

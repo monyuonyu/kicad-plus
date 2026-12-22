@@ -1,0 +1,149 @@
+From b96065bd17a9b0bcf4b6529ec7c983b9f200c631 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 23 Dec 2026 01:44:41 +0900
+Subject: [PATCH] splitCollinearOutlines: points are tested through the R-tree,
+ not against the whole outline
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ libs/kimath/include/geometry/shape_poly_set.h |  9 ---
+ libs/kimath/src/geometry/shape_poly_set.cpp   | 66 +++++++++++++++++--
+ 2 files changed, 60 insertions(+), 15 deletions(-)
+
+diff --git a/libs/kimath/include/geometry/shape_poly_set.h b/libs/kimath/include/geometry/shape_poly_set.h
+index 50f771e24..5e7c8382f 100644
+--- a/libs/kimath/include/geometry/shape_poly_set.h
++++ b/libs/kimath/include/geometry/shape_poly_set.h
+@@ -1525,15 +1525,6 @@ private:
+      */
+     void splitSelfTouchingOutlines();
+ 
+-    /**
+-     * Check if two line segments are collinear and overlap.
+-     *
+-     * @param aSegA First line segment
+-     * @param aSegB Second line segment
+-     * @return true if segments are collinear and overlap
+-     */
+-    bool isExteriorWaist( const SEG& aSegA, const SEG& aSegB ) const;
+-
+     /**
+      * This is the engine to execute all polygon boolean transforms (AND, OR, ... and polygon
+      * simplification (merging overlapping  polygons).
+diff --git a/libs/kimath/src/geometry/shape_poly_set.cpp b/libs/kimath/src/geometry/shape_poly_set.cpp
+index 1daf48d04..056780a6b 100644
+--- a/libs/kimath/src/geometry/shape_poly_set.cpp
++++ b/libs/kimath/src/geometry/shape_poly_set.cpp
+@@ -1863,7 +1863,13 @@ void SHAPE_POLY_SET::Unfracture()
+ }
+ 
+ 
+-bool SHAPE_POLY_SET::isExteriorWaist( const SEG& aSegA, const SEG& aSegB ) const
++/**
++ * True when there is no polygon material on either side of the two overlapping segments.
++ *
++ * @param aPointInside tells if a point is inside any outline.
++ */
++template <typename POINT_INSIDE>
++static bool isExteriorWaist( const SEG& aSegA, const SEG& aSegB, const POINT_INSIDE& aPointInside )
+ {
+     const VECTOR2I da = aSegA.B - aSegA.A;
+ 
+@@ -1894,12 +1900,9 @@ bool SHAPE_POLY_SET::isExteriorWaist( const SEG& aSegA, const SEG& aSegB ) const
+         VECTOR2I perp = segDir.Perpendicular().Resize( 10 );
+ 
+         // Test points on both sides of the overlapping segment
+-        bool side1 = PointInside( midpoint + perp );
+-        bool side2 = PointInside( midpoint - perp );
+-
+         // Only return true if both sides are outside the polygon
+         // This is the case for non-fractured segments
+-        if( !side1 && !side2 )
++        if( !aPointInside( midpoint + perp ) && !aPointInside( midpoint - perp ) )
+         {
+             wxLogTrace( wxT( "collinear" ), wxT( "Found exterior waist between (%d,%d)-(%d,%d) and (%d,%d)-(%d,%d)" ),
+                         aSegA.A.x, aSegA.A.y, aSegA.B.x, aSegA.B.y,
+@@ -1914,6 +1917,11 @@ bool SHAPE_POLY_SET::isExteriorWaist( const SEG& aSegA, const SEG& aSegB ) const
+ 
+ void SHAPE_POLY_SET::splitCollinearOutlines()
+ {
++    std::vector<BOX2I> boxes;
++
++    for( const POLYGON& poly : m_polys )
++        boxes.push_back( poly[0].BBox() );
++
+     for( size_t polyIdx = 0; polyIdx < m_polys.size(); ++polyIdx )
+     {
+         bool changed = true;
+@@ -1936,6 +1944,50 @@ void SHAPE_POLY_SET::splitCollinearOutlines()
+                 rtree.Insert( min, max, i );
+             }
+ 
++            // The same answer as PointInside(), asked for many points of a filled zone with tens of
++            // thousands of segments: only the segments to the right of the point are looked at
++            auto pointInside =
++                    [&]( const VECTOR2I& aPt ) -> bool
++                    {
++                        for( size_t other = 0; other < m_polys.size(); ++other )
++                        {
++                            if( other != polyIdx && boxes[other].Contains( aPt )
++                                && m_polys[other][0].PointInside( aPt ) )
++                            {
++                                return true;
++                            }
++                        }
++
++                        if( !outline.IsClosed() || count < 3 )
++                            return false;
++
++                        bool     inside = false;
++                        intptr_t min[2] = { aPt.x, aPt.y };
++                        intptr_t max[2] = { std::numeric_limits<int>::max(), aPt.y };
++
++                        auto crossing =
++                                [&]( const intptr_t& j ) -> bool
++                                {
++                                    const VECTOR2I& p1 = outline.CPoint( j );
++                                    const VECTOR2I& p2 = outline.CPoint( ( j + 1 ) % count );
++
++                                    if( ( p1.y >= aPt.y ) != ( p2.y >= aPt.y ) )
++                                    {
++                                        const int64_t d = rescale<int64_t>( int64_t( p2.x ) - p1.x,
++                                                                            int64_t( aPt.y ) - p1.y,
++                                                                            int64_t( p2.y ) - p1.y );
++
++                                        if( int64_t( aPt.x ) - p1.x < d )
++                                            inside = !inside;
++                                    }
++
++                                    return true;
++                                };
++
++                        rtree.Search( min, max, crossing );
++                        return inside;
++                    };
++
+             bool found = false;
+             int segA = -1;
+             int segB = -1;
+@@ -1966,7 +2018,7 @@ void SHAPE_POLY_SET::splitCollinearOutlines()
+                             if( oa == b && ob == a )
+                                 return true;
+ 
+-                            if( seg.ApproxCollinear( other, 10 ) && isExteriorWaist( seg, other ) )
++                            if( seg.ApproxCollinear( other, 10 ) && isExteriorWaist( seg, other, pointInside ) )
+                             {
+                                 segA = i;
+                                 segB = j;
+@@ -2012,6 +2064,8 @@ void SHAPE_POLY_SET::splitCollinearOutlines()
+ 
+             lc2.SetClosed( true );
+ 
++            boxes[polyIdx] = lc1.BBox();
++            boxes.push_back( lc2.BBox() );
+             m_polys[polyIdx][0] = std::move( lc1 );
+ 
+             POLYGON np;
+-- 
+2.43.0
+

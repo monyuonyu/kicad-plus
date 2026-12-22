@@ -1,0 +1,96 @@
+From 8680b403cf2cd630c2432e26825deef727c0eb7e Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 23 Dec 2026 01:44:41 +0900
+Subject: [PATCH] DRC: zones side by side with too small a gap are reported,
+ zone pairs compared by a sweep
+
+The boxes of the fills had to touch for a pair to be tested, so a straight gap smaller than the
+clearance went unreported.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../drc_test_provider_copper_clearance.cpp    | 49 ++++++++++++++++---
+ 1 file changed, 41 insertions(+), 8 deletions(-)
+
+diff --git a/pcbnew/drc/drc_test_provider_copper_clearance.cpp b/pcbnew/drc/drc_test_provider_copper_clearance.cpp
+index ab902d177..2ddb6d321 100644
+--- a/pcbnew/drc/drc_test_provider_copper_clearance.cpp
++++ b/pcbnew/drc/drc_test_provider_copper_clearance.cpp
+@@ -1276,17 +1276,40 @@ void DRC_TEST_PROVIDER_COPPER_CLEARANCE::testZonesToZones()
+                         std::vector<SEG>& refSegments = poly_segments[zoneA_idx][layer];
+                         std::vector<SEG>& testSegments = poly_segments[zoneB_idx][layer];
+ 
++                        // Segments farther apart than this in x or y cannot be in conflict (with a
++                        // margin for the rounding of the nearest points)
++                        const int64_t reach = (int64_t) clearance + 4;
++                        size_t        first = 0;
++
+                         // Iterate through all the segments in zoneA
+-                        for( SEG& refSegment : refSegments )
++                        for( const SEG& refSegment : refSegments )
+                         {
+-                            // Iterate through all the segments in zoneB
+-                            for( SEG& testSegment : testSegments )
++                            const auto [refTop, refBottom] = std::minmax( refSegment.A.y, refSegment.B.y );
++
++                            // The segments of zoneB that ended before this one starts are out of reach
++                            // of all the following ones too, for those start no earlier
++                            while( first < testSegments.size()
++                                   && testSegments[first].B.x + reach < refSegment.A.x )
+                             {
+-                                // We have ensured that the 'A' segment starts before the 'B' segment, so if the
+-                                // 'A' segment ends before the 'B' segment starts, we can skip to the next 'A'
+-                                if( refSegment.B.x < testSegment.A.x )
++                                first++;
++                            }
++
++                            // Iterate through the segments in zoneB
++                            for( size_t ii = first; ii < testSegments.size(); ++ii )
++                            {
++                                const SEG& testSegment = testSegments[ii];
++
++                                // Both lists are in the order of the start, so the rest is out of reach
++                                if( refSegment.B.x + reach < testSegment.A.x )
+                                     break;
+ 
++                                if( testSegment.B.x + reach < refSegment.A.x
++                                    || std::max( testSegment.A.y, testSegment.B.y ) + reach < refTop
++                                    || refBottom + reach < std::min( testSegment.A.y, testSegment.B.y ) )
++                                {
++                                    continue;
++                                }
++
+                                 int64_t  dist_sq = 0;
+                                 VECTOR2I other_pt;
+                                 refSegment.NearestPoints( testSegment, pt, other_pt, dist_sq );
+@@ -1306,6 +1329,8 @@ void DRC_TEST_PROVIDER_COPPER_CLEARANCE::testZonesToZones()
+                 done.fetch_add( 1 );
+             };
+ 
++    const int largestClearance = m_board->GetMaxClearanceValue();
++
+     // Pre-sort zones into layers
+     std::map<PCB_LAYER_ID, std::vector<size_t>> zone_idx_by_layer;
+ 
+@@ -1404,8 +1429,16 @@ void DRC_TEST_PROVIDER_COPPER_CLEARANCE::testZonesToZones()
+                     polyB = zoneB->GetFill( layer );
+                 }
+ 
+-                if( !polyA || !polyB
+-                        || !polyA->BBoxFromCaches().Intersects( polyB->BBoxFromCaches() ) )
++                if( !polyA || !polyB )
++                    continue;
++
++                BOX2I boxA = polyA->BBoxFromCaches();
++
++                // Side by side with too small a gap: the boxes do not touch
++                if( !sameNet )
++                    boxA.Inflate( largestClearance );
++
++                if( !boxA.Intersects( polyB->BBoxFromCaches() ) )
+                     continue;
+ 
+                 count++;
+-- 
+2.43.0
+

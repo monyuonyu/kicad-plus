@@ -424,7 +424,9 @@ def main():
         d = run_drc(board, refill=a.refill)
     spelling = mark_spelling(d)
     strict, note = None, None
-    tree = sx.read(board)
+    with concurrent.futures.ThreadPoolExecutor() as pool:   # 別のプロセスなので、木を読むあいだに
+        away = pool.submit(outside_board, board)
+        tree = sx.read(board)
     load_net_names(tree)
     if a.strict:
         narrow, note = narrow_tracks(tree, board.with_suffix(".kicad_pro"))
@@ -433,7 +435,7 @@ def main():
         strict = stale_zones(before, d)
     load_owners(tree)
     lib = split_library(d)  # stale_zones は分ける前の全部で比べる
-    beyond, unsure = outside_board(board)
+    beyond, unsure = away.result()
     d["violations"] = beyond + d.get("violations", [])
     if unsure:
         sys.stderr.write(f"注意: 基板の外に残った部品の確認ができなかった（{unsure}）\n")

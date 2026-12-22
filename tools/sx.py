@@ -1,4 +1,5 @@
 # 最小限の S式 パーサ/シリアライザ (KiCad用)
+import gc
 import re
 TOK=re.compile(r'\s*(?:(\()|(\))|("(?:[^"\\]|\\.)*")|([^\s()"]+))')
 class Q(str): pass   # quoted string
@@ -21,19 +22,25 @@ def read(path):
         with open(path,encoding="utf-8") as f: return parse(f.read(),path)
     except UnicodeDecodeError: raise Broken(path) from None
 def parse(s,name=None):
-    pos=0; stack=[[]]
-    while True:
-        m=TOK.match(s,pos)
-        if not m or m.end()==pos: break
-        pos=m.end()
-        if m.group(1): stack.append([])
-        elif m.group(2):
-            if len(stack)<2: raise Broken(name)
-            l=stack.pop(); stack[-1].append(l)
-        elif m.group(3) is not None: stack[-1].append(Q(unesc(m.group(3)[1:-1])))
-        else: stack[-1].append(m.group(4))
-    if len(stack)!=1 or not stack[0] or not isinstance(stack[0][0],list): raise Broken(name)
-    return stack[0][0]
+    # 大きな基板では何百万もの並びができる。そのたびに走るごみ集めが時間の半分を占めるので、読むあいだだけ止める
+    was=gc.isenabled(); gc.disable()
+    try: return _parse(s,name)
+    finally:
+        if was: gc.enable()
+def _parse(s,name):
+    end=0; stack=[]; top=[]; here=top
+    for m in TOK.finditer(s):
+        if m.start()!=end: break   # 読めない所: そこまで
+        end=m.end(); k=m.lastindex; t=m[k]
+        if k==4: here.append(t)
+        elif k==1:
+            new=[]; here.append(new); stack.append(here); here=new
+        elif k==2:
+            if not stack: raise Broken(name)
+            here=stack.pop()
+        else: here.append(Q(unesc(t[1:-1]) if '\\' in t else t[1:-1]))
+    if stack or not top or not isinstance(top[0],list): raise Broken(name)
+    return top[0]
 def dump(x,ind=0):
     if isinstance(x,list):
         simple=all(not isinstance(e,list) for e in x)

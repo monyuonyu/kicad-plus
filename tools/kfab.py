@@ -37,7 +37,7 @@ kfab: 発注前の確認と、基板屋への入稿データ(kicad-plus fab。20
   4 = 書き出しに失敗した(kicad-cli の失敗・要る層が出ない・書けない場所)。zip は作らない
   3・4 で同じ名前の zip が前からあれば消さずに残し、「前に作った物」と標準エラーで知らせる(JSON は old_zip)
 """
-import argparse, csv, json, os, re, shutil, subprocess, sys, tempfile, zipfile
+import argparse, concurrent.futures, csv, json, os, re, shutil, subprocess, sys, tempfile, zipfile
 try:
     import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
 except ImportError:
@@ -156,9 +156,11 @@ def make(board, out, paste=False, name=None):
         layers = copper + ["F.Mask", "B.Mask", "F.SilkS", "B.SilkS", "Edge.Cuts"] + (["F.Paste", "B.Paste"] if paste else [])
         opts = ["--subtract-soldermask"] if re.search(r"\(subtractmaskfromsilk\s+(yes|true)\)", pp) else []
         opts += ["--use-drill-file-origin"] if aux else []
-        run([cli(), "pcb", "export", "gerbers", "--layers", ",".join(layers), *opts, "-o", str(g) + os.sep, str(work)])
-        run([cli(), "pcb", "export", "drill", "--format", "excellon", "--excellon-units", "mm",
-             "--drill-origin", "plot" if aux else "absolute", "-o", str(g) + os.sep, str(work)])
+        jobs = [[cli(), "pcb", "export", "gerbers", "--layers", ",".join(layers), *opts, "-o", str(g) + os.sep, str(work)],
+                [cli(), "pcb", "export", "drill", "--format", "excellon", "--excellon-units", "mm",
+                 "--drill-origin", "plot" if aux else "absolute", "-o", str(g) + os.sep, str(work)]]
+        with concurrent.futures.ThreadPoolExecutor() as pool:   # 同時に
+            list(pool.map(run, jobs))
         files = sorted(p for p in g.iterdir() if p.is_file() and p.stat().st_size > 0)
         names = [p.name for p in files]
         need = {"表の銅箔": r"(F_Cu|\.gtl$)", "裏の銅箔": r"(B_Cu|\.gbl$)", "外形": r"(Edge_Cuts|\.gm1$)",

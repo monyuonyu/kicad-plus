@@ -127,6 +127,31 @@ def unplaced(board):
     return sorted(out, key=lambda r: (re.sub(r"\d", "", r[0]), int(re.sub(r"\D", "", r[0]) or 0)))
 
 
+def outside(board):
+    """発注してはいけない置き方の部品: パッドが 1 つも基板の上に無いもの（外形の外に残ったか、切り抜きの中）。
+    端からはみ出すコネクタ（パッドは基板の上）は数えない。
+    [{"ref", "x", "y", "cutout"}]。cutout は外形の内側の線（切り抜き）の中。外形が無い・閉じていなければ空"""
+    import pcbnew
+    if not any(d.GetLayer() == pcbnew.Edge_Cuts for d in board.GetDrawings()):
+        return []
+    poly = pcbnew.SHAPE_POLY_SET()
+    try:
+        ok = board.GetBoardPolygonOutlines(poly, False)
+    except TypeError:   # 8.0.9 は引数の形が違う
+        ok = board.GetBoardPolygonOutlines(poly)
+    if not ok or poly.OutlineCount() == 0:
+        return []
+    out = []
+    for f in board.GetFootprints():
+        at = [p.GetPosition() for p in f.Pads()]
+        if not at or any(poly.Contains(p) for p in at):
+            continue
+        cutout = any(poly.Outline(i).PointInside(p) for i in range(poly.OutlineCount()) for p in at)
+        x, y = f.GetPosition().x, f.GetPosition().y
+        out.append({"ref": f.GetReference(), "x": round(pcbnew.ToMM(x), 2), "y": round(pcbnew.ToMM(y), 2), "cutout": cutout})
+    return sorted(out, key=lambda r: (re.sub(r"\d", "", r["ref"]), int(re.sub(r"\D", "", r["ref"]) or 0)))
+
+
 # 基板のファイル形式の版（(version N)）と KiCad の版。N はその版で最後に変わった日付。おおよその対応
 # （6.0 = 20211014、7.0 = 20221018、8.0 = 20240108、9.0 = 20241229、10.0 = 2026…）
 _BOARD_VERSIONS = ((20211014, 6), (20221018, 7), (20240108, 8), (20241229, 9))
@@ -360,7 +385,13 @@ def main(argv=None):
     b = sp.add_parser("backup", help="（道具の中から使う）上書きの前の版を控える")
     b.add_argument("board")
     b.add_argument("step")
+    o = sp.add_parser("outside", help="（道具の中から使う）基板の上に無い部品を JSON で")
+    o.add_argument("board")
     a = ap.parse_args(argv)
+    if a.cmd == "outside":
+        import json
+        print(json.dumps(outside(open_board(a.board)), ensure_ascii=False))
+        return 0
     if a.cmd == "backup":
         p = backup(a.board, a.step)
         if p:

@@ -191,6 +191,8 @@ def main():
         except (ValueError, AssertionError):
             ap.error("--at は x,y の 2 つの数（mm）")
     fs = list(a.files)
+    if len(fs) >= 2 and fs[0].endswith(".kicad_pcb") and fs[1].endswith(".kicad_sch"):   # 逆でも取り違えない
+        fs[:2] = fs[1], fs[0]
     if len(fs) == 3:
         a.sch, a.pcb, a.out = fs
     elif len(fs) == 2 and (fs[0].endswith(".kicad_sch") or a.schematic is None and not fs[1].endswith(".kicad_pcb")):
@@ -205,8 +207,8 @@ def main():
         if a.out and not kwork.same_file(a.out, a.pcb):
             ap.error("--in-place と別の出力は一緒に使えない")
         a.out = a.pcb
-    elif a.out and kwork.same_file(a.out, a.pcb):
-        ap.error("出力が元の基板と同じ。上書きするなら --in-place(前の版は .kicad-plus/backup/ に控える)")
+    elif a.out and kwork.same_file(a.out, a.pcb):   # ほかの道具と同じく、同じ名前は上書き（前の版は控える）
+        a.in_place, a.out = True, a.pcb
     if not a.out and not a.dry_run:
         ap.error("出力の基板(-o)を指定する(元の基板を上書きするなら --in-place。見るだけなら --dry-run)")
     for f in (a.sch, a.pcb):

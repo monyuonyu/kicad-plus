@@ -22,6 +22,8 @@ kicad-plus: 改良した KiCad の道具をまとめた入口
   (pcb update-from-schematic は古い形式の基板を書く前に止まる。KICAD_PLUS_BUILD_8 に 8.0.9 版の build があればそれで書く)
 
 よく使う:
+  kicad-plus new <名前> [--width 60 --height 45] [--layers 2]
+                                                新しい設計(プロジェクト・回路図・基板)を作る。大きさを渡せば外形も
   kicad-plus drc <基板.kicad_pcb> [--refill] [--strict] [--json]
                                                 DRC を回して要点(種類ごとの件数と位置)を表示。要確認があれば終了コード 1
                                                 --refill でベタを塗り直してから(基板は変えない)
@@ -242,6 +244,7 @@ case "$cmd" in
   eeschema) exec eeschema-plus "$@" ;;
   python) exec kicad-python "$@" ;;
   route) exec kicad-route "$@" ;;
+  new) exec kicad-python "$KICAD_LOCAL_HOME/tools/knew.py" "$@" ;;
   drc) exec python3 "$KICAD_LOCAL_HOME/tools/kdrc.py" "$@" ;;
   fab) exec python3 "$KICAD_LOCAL_HOME/tools/kfab.py" "$@" ;;
   why) exec kicad-python "$KICAD_LOCAL_HOME/tools/kwhy.py" "$@" ;;
@@ -350,5 +353,8 @@ PY
   rebuild) cd "$BUILD" && ninja -j5 kicad-cli pcbnew_kiface eeschema_kiface cvpcb_kiface kicad_route kicad_gerber pcbnew/_pcbnew.so s3d_plugin_vrml s3d_plugin_oce s3d_plugin_idf 2>&1 | tail -20
     exit "${PIPESTATUS[0]}" ;;   # tail でなく ninja の終了コード（前はビルドに失敗しても 0）
   test) exec "$KICAD_LOCAL_HOME/test/regress.sh" ;;
-  *) echo "不明な命令: $cmd"; usage; exit 2 ;;
+  *) echo "不明な命令: $cmd" >&2
+     near=$(usage | sed -n 's/^  kicad-plus \([a-z][a-z-]*\).*/\1/p' | sort -u | python3 -c 'import difflib, sys; print("、".join(difflib.get_close_matches(sys.argv[1], sys.stdin.read().split(), 3, 0.6)))' "$cmd")
+     [ -n "$near" ] && echo "近い命令: $near" >&2
+     echo "一覧は kicad-plus help" >&2; exit 2 ;;
 esac

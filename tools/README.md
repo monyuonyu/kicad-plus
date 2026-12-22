@@ -13,6 +13,7 @@
 | kwork.py | `kicad-plus history / undo / clean` | 段ごとの上書きの控え(`.kicad-plus/backup/`)と作業用フォルダ。finish・autoroute・route・silkfix・pcbsync・models --assign・mech import が使う |
 | kmech.py | `kicad-plus mech export / import / check-models` | 機構との受け渡し(外形・穴・背の高い部品とその高さの出どころ・コネクタと差し込み空間の JSON と STEP。形は `docs/mech-bridge.md`)、3D モデルの置き方の確かめ |
 | kbomx.py / xlsxw.py | `kicad-plus bom export [--format jlcpcb]` | 部品の欄から部品表(xlsx・CSV。JLCPCB の BOM も)。xlsx は openpyxl なしで書く |
+| knew.py | `kicad-plus new 名前 [--width 60 --height 45]` | 新しい設計（プロジェクト・回路図・基板）を作る |
 | kfab.py | `kicad-plus fab 基板 [入稿.zip] [--assembly] [--jlcpcb]` | 発注前の確認と入稿の zip。実装用の部品表・実装位置、JLCPCB の BOM・CPL |
 | knetlist.py | `kicad-plus netlist 回路図|基板 [--json]` | ネットリストを JSON に(回路図は kicadxml から、基板はパッドのネットから) |
 | silkfix.py | `kicad-plus silkfix 入力 出力 部品番号 ...` | 部品番号の文字を重ならない所へ(広く探す) |

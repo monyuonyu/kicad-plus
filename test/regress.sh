@@ -319,9 +319,9 @@ assert 'C4*K4' in zipfile.ZipFile('now/bomx/fields_部品表.xlsx').read('xl/wor
 \""
 chk "kicad-plus bom export --check-urls の確かめ方(開ける・HEAD を受けない店・404。ネットにはつながない)" "python3 tests/url_check_test.py $KICAD_LOCAL_HOME/tools | grep -q ok"
 
-# 入稿データ: デモの基板はドリルマーク「小さい印」と DRC の要確認があるので、確認で止まり(終了コード 3・zip なし)、
+# 入稿データ: デモの基板は DRC の要確認があるので、確認で止まり(終了コード 3・zip なし)、
 # --force で作ると外形・レジストを含む 9 ファイル、ドリルは 1 本(mm)
-chk "kicad-plus fab(確認で止まる。--force で外形とレジストのある zip、ドリル 1 本)" "rm -rf now/fab && mkdir -p now/fab && cp in.kicad_pcb in.kicad_pro now/fab/; kicad-plus fab now/fab/in.kicad_pcb --json > now/fab/check.json; test \$? -eq 3 && test ! -e now/fab/in_入稿.zip && python3 -c \"import json; d=json.load(open('now/fab/check.json')); assert {c['kind'] for c in d['checks']}=={'drill_marks','drc'}, d\" && kicad-plus fab now/fab/in.kicad_pcb --force > now/fab/force.log; test \$? -eq 1 && test -s now/fab/in_入稿.zip && grep -q '^→ 入稿の zip: now/fab/in_入稿.zip' now/fab/force.log && python3 -c \"import zipfile; n=zipfile.ZipFile('now/fab/in_入稿.zip').namelist(); assert any(x.endswith('.gm1') for x in n) and any(x.endswith('.gts') for x in n) and [x for x in n if x.endswith('.drl')]==['in.drl'], n\" && grep -q 'unit\\|METRIC' <(unzip -p now/fab/in_入稿.zip in.drl)"
+chk "kicad-plus fab(確認で止まる。--force で外形とレジストのある zip、ドリル 1 本)" "rm -rf now/fab && mkdir -p now/fab && cp in.kicad_pcb in.kicad_pro now/fab/; kicad-plus fab now/fab/in.kicad_pcb --json > now/fab/check.json; test \$? -eq 3 && test ! -e now/fab/in_入稿.zip && python3 -c \"import json; d=json.load(open('now/fab/check.json')); assert {c['kind'] for c in d['checks']}=={'drc'}, d\" && kicad-plus fab now/fab/in.kicad_pcb --force > now/fab/force.log; test \$? -eq 1 && test -s now/fab/in_入稿.zip && grep -q '^→ 入稿の zip: now/fab/in_入稿.zip' now/fab/force.log && python3 -c \"import zipfile; n=zipfile.ZipFile('now/fab/in_入稿.zip').namelist(); assert any(x.endswith('.gm1') for x in n) and any(x.endswith('.gts') for x in n) and [x for x in n if x.endswith('.drl')]==['in.drl'], n\" && grep -q 'unit\\|METRIC' <(unzip -p now/fab/in_入稿.zip in.drl)"
 chk "kicad-plus fab --name(zip の中のファイル名とガーバーの ProjectId が英字の名前)" "kicad-plus fab now/fab/in.kicad_pcb --force --name brake -o now/fab/named.zip > /dev/null 2>&1; python3 -c \"import zipfile; z=zipfile.ZipFile('now/fab/named.zip'); n=z.namelist(); assert 'brake.drl' in n and all(x.startswith('brake') for x in n), n; g=[x for x in n if x.endswith('.gtl')][0]; assert b'%TF.ProjectId,brake,' in z.read(g)\""
 chk "kicad-plus fab -o に .zip が無ければ足す(終了コード 1 = 作った・引っかかりあり、JSON の zip の場所)" "kicad-plus fab now/fab/in.kicad_pcb --force -o now/fab/order --json > now/fab/order.json; test \$? -eq 1 && test -s now/fab/order.zip && test ! -e now/fab/order && python3 -c \"import json; d=json.load(open('now/fab/order.json')); assert d['written']['zip']=='now/fab/order.zip' and d['exit_code']==1, d\""
 # ドリルマーク: in.kicad_pcb の出力設定は drillshape 1。fab の zip の銅箔も、kicad-cli-plus の --board-plot-params も
@@ -475,6 +475,12 @@ fchk sim_nan "ksim: ばらつき・総当たりで測れない回（cross が届
 fchk bom_values "kicad-plus bom: 10M と 10m を別の値とみる、セルの中の改行、読めない部品表の理由と終了コード 2"
 fchk sync_inputs "pcbsync: ライブラリの指定が無い・見つからないフットプリントは一覧に出して続ける。--at・mech import の JSON の誤りは理由で"
 fchk finish_numbers "kicad-plus finish: 0・負・大きすぎる値は理由で止まる（--pitch 0 が終わらない、--round が外形より大きい）"
+fchk finish_room "finish: ビアが縁に乗らない・同じベタを重ねない・太くした配線がほかの銅に当たらない"
+fchk outside_board "kicad-plus new で作った基板。外形の外の部品と、二重の外形を drc・fab が止める"
+if [ -d /usr/share/kicad/symbols ]; then
+  fchk sch_typos "kicad-plus sch: 無い端子・欄の打ち間違い・順の取り違えを言う。出力を省くと上書き、insert は短い線を延ばす"
+fi
+[ "${kmajor:-10}" -ge 10 ] 2>/dev/null && fchk route_values "kicad-route: 数でない値・知らない層や指定・違うネットを、落ちたり黙って通したりせず言う"
 fchk sch_info_json "kicad-plus sch info --json は JSON を出す"
 fchk dirdiff_missing "kicad-gerber dirdiff: 無い・空のフォルダ、壊れた zip は「差なし」と言わず終了コード 2"
 fchk bad_args "無い jar・書けない --md/--dir・入力なしの sim parts を、Traceback や黙った代役でなく理由と終了コードで断る"

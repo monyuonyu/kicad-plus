@@ -6,11 +6,14 @@
                    [--region x0,y0,x1,y1] [--size 1600] [--json]
 
   --net      そのネットを明るく太く描き、ほかを薄くする（何度でも。* ? のワイルドカード可）
-  --drc      DRC の違反に番号つきの赤い丸を付け、未配線の組をオレンジの線で結ぶ。番号と内容の一覧も出す
+  --drc      DRC の違反と基板の外にある部品に番号つきの赤い丸を付け、未配線の組をオレンジの線で結ぶ。
+             番号と内容の一覧も出す
   --ref      部品番号を描く
   --layers   描く銅の層（既定はすべて）
   --region   この範囲（mm）だけを拡大して描く
   --json     画像のほかに、描いたもの（ネット・違反の番号と位置）を JSON で出す
+
+終了コード: 0 描いた／1 描いたが、--net に当たるネットが無い／2 読めない・範囲や層が違う／4 書けない
 
 AI や人が「見て」確かめるためのもの。色: 表の銅=赤、裏=青、内層=緑系、パッド=金、ビア=灰、ベタは薄く。
 """
@@ -27,6 +30,7 @@ import tempfile
 from pathlib import Path
 
 import pcbnew
+from kwork import outside
 from PIL import Image, ImageDraw, ImageFont
 
 LAYER_COLORS = {"F.Cu": (200, 52, 52), "B.Cu": (52, 92, 200)}
@@ -134,12 +138,13 @@ def main():
     board = kwork.open_board(path)
     # --net は GND でも /GND でも（回路図の一番上の階層のネットは先頭が「/」）。当たる形に読み替えて、そう言う
     import knetlist
-    net_notes = []
+    net_notes, missing = [], False
     for i, pat in enumerate(a.net):
         use, why = knetlist.resolve_pattern(board.GetNetsByName().keys(), pat)
         if why:
             sys.stderr.write(why + "\n")
             net_notes.append(why)
+            missing = missing or use == pat
         a.net[i] = use
 
     cu = [l for l in board.GetEnabledLayers().CuStack()]
@@ -246,8 +251,16 @@ def main():
             r = c.px(mm(t.GetWidth() if old_api else t.GetWidth(pcbnew.F_Cu)) / 2)  # 8.0 は層を取らない
             hi = a.net and picked(t.GetNetname())
             c.d.ellipse([x - r, y - r, x + r, y + r], fill=HIGHLIGHT if hi else fade(VIA, dim))
-    # 部品番号
+    # 部品番号と、部品の占める所（中庭の輪郭）
     if a.ref:
+        for fp in board.GetFootprints():
+            for lay in (pcbnew.F_CrtYd, pcbnew.B_CrtYd):
+                yard = fp.GetCourtyard(lay)
+                for i in range(yard.OutlineCount()):
+                    o = yard.Outline(i)
+                    pts = [c.p(mm(o.CPoint(k).x), mm(o.CPoint(k).y)) for k in range(o.PointCount())]
+                    if len(pts) > 2:
+                        c.d.line(pts + pts[:1], fill=(90, 90, 200) if lay == pcbnew.F_CrtYd else (200, 120, 60), width=1)
         f = font(max(10, c.px(1.0)))
         for fp in board.GetFootprints():
             x, y = c.p(mm(fp.GetPosition().x), mm(fp.GetPosition().y))
@@ -275,13 +288,29 @@ def main():
                 continue
             marks.append({"no": len(marks) + 1, "type": v["type"], "pos": pos, "layer": v.get("layer", ""),
                           "description": v.get("description", "")})
+        for v in outside(board):   # KiCad の DRC は外形の外を見ない
+            marks.append({"no": len(marks) + 1, "type": "outside_board", "pos": {"x": v["x"], "y": v["y"]}, "layer": "",
+                          "description": f"部品 {v['ref']} が" + ("切り抜きの中にある" if v["cutout"] else "基板の外形の外にある")})
+        at = {}   # 同じ所の違反は、丸を 1 つにして番号を並べる
         for mk in marks:
-            if mk["type"] == "unconnected_items":
-                continue
-            x, y = c.p(mk["pos"]["x"], mk["pos"]["y"])
-            r = max(8, c.px(1.0))
+            if mk["type"] != "unconnected_items":
+                at.setdefault((round(mk["pos"]["x"], 1), round(mk["pos"]["y"], 1)), []).append(mk["no"])
+        r, taken = max(8, c.px(1.0)), []
+        for (x, y), nos in at.items():
+            x, y = c.p(x, y)
             c.d.ellipse([x - r, y - r, x + r, y + r], outline=MARK, width=3)
-            c.d.text((x + r + 2, y - r), str(mk["no"]), fill=MARK, font=f, stroke_width=2, stroke_fill=(255, 255, 255))
+            label = ",".join(map(str, nos[:4])) + ("…" if len(nos) > 4 else "")
+            bx = c.d.textbbox((0, 0), label, font=f, stroke_width=2)
+            w, h = bx[2] - bx[0], bx[3] - bx[1]
+            for tx, ty in ((r + 2, -r), (r + 2, r - h), (-r - 2 - w, -r), (-r - 2 - w, r - h), (-w / 2, -r - 2 - h), (-w / 2, r + 2)):
+                box = (x + tx, y + ty, x + tx + w, y + ty + h)   # ほかの番号と重ならない側へ
+                if box[0] >= 0 and box[1] >= 0 and box[2] <= c.w and box[3] <= c.h and not any(
+                        box[0] < o[2] and o[0] < box[2] and box[1] < o[3] and o[1] < box[3] for o in taken):
+                    break
+            else:
+                box = (x + r + 2, y - r, x + r + 2 + w, y - r + h)
+            taken.append(box)
+            c.d.text((box[0] - bx[0], box[1] - bx[1]), label, fill=MARK, font=f, stroke_width=2, stroke_fill=(255, 255, 255))
 
     try:
         out.resolve().parent.mkdir(parents=True, exist_ok=True)
@@ -299,7 +328,7 @@ def main():
         for mk in marks:
             print(f"  {mk['no']:3d}. {mk['type']}  ({mk['pos']['x']:.2f}, {mk['pos']['y']:.2f}) {mk.get('layer', '')} "
                   f"{mk['description'][:80]}")
-    return 0
+    return 1 if missing else 0   # 打ち間違えた --net を、光らせる物が無い画像で済ませない
 
 
 if __name__ == "__main__":

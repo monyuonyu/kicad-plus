@@ -2,8 +2,8 @@
 """
 kicad-plus sch: 画面なしで回路図を直す(ローカル道具、2026-09-25。KiCad 8 形式のまま保存)
 
-  kicad-plus sch <入力.kicad_sch> <出力.kicad_sch|-> <手順ファイル|-> [--instructions 指示書.md]
-      出力を - にすると保存せず、確認だけ(接続の変化と ERC を表示)
+  kicad-plus sch <入力.kicad_sch> [出力.kicad_sch|-] <手順ファイル|-> [--instructions 指示書.md]
+      出力を省くと上書き（前の版は控える）。- にすると保存せず、確認だけ(接続の変化と ERC を表示)
 
 手順(1 行 1 命令。# 以降は注釈。値に空白があれば "..." で囲む):
   info R28                                 部品の値・欄・端子(位置とネット)
@@ -45,7 +45,7 @@ kicad-plus sch: 画面なしで回路図を直す(ローカル道具、2026-09-2
 保存後に必ず: 元の回路図との「接続の差」「部品表の差」と ERC の結果を表示する(意図どおりか確かめる)。
 基板への反映(部品の追加・形状の変更)は kicad-plus pcbsync（KiCad の画面の「回路図から基板を更新」と同じ）で行う。
 """
-import argparse, copy, fnmatch, math, re, shlex, subprocess, sys, uuid
+import argparse, copy, difflib, fnmatch, math, re, shlex, subprocess, sys, uuid
 try:
     import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
 except ImportError:
@@ -325,13 +325,19 @@ class Sch:
         s.insert(idx, ["property", Q(key), Q(val), ["at", at[1], at[2], "0"], eff(hide=hide)])
         return None
 
+    def lib_flag(self, lib_id, name):
+        """記号の「部品表から除く」「基板から除く」（取付穴・ロゴなど）。書いてなければ yes"""
+        e = sx.one(self.libsym(lib_id) or [], name)
+        return e[1] if e and len(e) > 1 else "yes"
+
     def newsym(self, lib_id, ref, val, x, y, rot, fields):
         if ref in [self.ref(s) for s in self.symbols()]:
             raise SystemExit(f"{ref} はもうある")
         self.ensure_lib(lib_id)
         pins = self.lib_pins(lib_id)
         s = ["symbol", ["lib_id", Q(lib_id)], ["at", num(x), num(y), str(rot)], ["unit", "1"],
-             ["exclude_from_sim", "no"], ["in_bom", "yes"], ["on_board", "yes"], ["dnp", "no"], ["fields_autoplaced", "yes"],
+             ["exclude_from_sim", "no"], ["in_bom", self.lib_flag(lib_id, "in_bom")],
+             ["on_board", self.lib_flag(lib_id, "on_board")], ["dnp", "no"], ["fields_autoplaced", "yes"],
              ["uuid", U()],
              ["property", Q("Reference"), Q(ref), ["at", num(x), num(y), "0"], eff()],
              ["property", Q("Value"), Q(val), ["at", num(x), num(y), "0"], eff()],
@@ -636,6 +642,32 @@ class Sch:
         v = (o[0] - pos[0], o[1] - pos[1])
         return (-(v[0] > 0) + (v[0] < 0), -(v[1] > 0) + (v[1] < 0))
 
+    def stretch(self, P, Qp, w, d, length):
+        """P から出て Qp のラベルで終わる線を、ラベルごと length まで延ばす。先が空いていなければ None"""
+        labels = [x for k in ("label", "global_label", "hierarchical_label") for x in sx.find(self.root, k)
+                  if (r3(sx.one(x, "at")[1]), r3(sx.one(x, "at")[2])) == Qp]
+        if not labels or len(self.wires_at(Qp)) != 1:
+            return None
+        E = (r3(P[0] + d[0] * length), r3(P[1] + d[1] * length))
+        x0, x1 = sorted((Qp[0], E[0]))
+        y0, y1 = sorted((Qp[1], E[1]))
+        within = lambda p: x0 <= p[0] <= x1 and y0 <= p[1] <= y1
+        pins = [pos for s in self.symbols() for pos, _, _ in self.pins(s).values()]
+        others = [(a, b) for a, b, o in self.wires() if o is not w]
+        crossing = [1 for a, b in others if max(min(a[0], b[0]), x0) <= min(max(a[0], b[0]), x1)
+                    and max(min(a[1], b[1]), y0) <= min(max(a[1], b[1]), y1)]
+        bodies = [1 for s in self.symbols() for r in [self.body_rect(s)] if r[0] < x1 + 1 and r[2] > x0 - 1 and r[1] < y1 + 1 and r[3] > y0 - 1
+                  and P not in [p for p, _, _ in self.pins(s).values()]]
+        if any(within(p) for p in pins) or crossing or bodies:
+            return None
+        for x in labels:
+            at = sx.one(x, "at")
+            at[1], at[2] = num(E[0]), num(E[1])
+        xy = sx.find(sx.one(w, "pts"), "xy")
+        k = 0 if (r3(xy[0][1]), r3(xy[0][2])) == Qp else 1
+        xy[k][1], xy[k][2] = num(E[0]), num(E[1])
+        return E
+
     def cmd_insert(self, a):
         """insert 部品番号 値 記号 at 部品.端子 [gap=2.54] ... / insert ... on x,y(配線の途中の点を中心に)"""
         ref, val, lib_id, how = a[0], a[1], a[2], a[3]
@@ -682,8 +714,12 @@ class Sch:
                 raise SystemExit(f"{where}: 部品({span:.2f}mm)が配線からはみ出す")
             gap = off
         need = gap + span
+        if L < need - 1e-6 and how == "at":   # add の短い線とラベルなら、ラベルごと先へ延ばす
+            Qp = self.stretch(P, Qp, w, d, need + 2.54) or Qp
+            L = abs(Qp[0] - P[0]) + abs(Qp[1] - P[1])
         if L < need - 1e-6:
-            raise SystemExit(f"{where} の配線が短い({L:.2f}mm。部品に {span:.2f}mm＋端子から {gap:.2f}mm 要る。gap=0 か on x,y も使える)")
+            raise SystemExit(f"{where} の配線が短い({L:.2f}mm。部品に {span:.2f}mm＋端子から {gap:.2f}mm 要る。"
+                             + ("gap=0 か on x,y も使える)" if gap else "先に部品の間を広げるか、delete と add で置き直す)"))
         a1 = (r3(P[0] + d[0] * gap), r3(P[1] + d[1] * gap))
         cx, cy = r3(a1[0] - p1[0]), r3(a1[1] - p1[1])
         a2 = (r3(cx + p2[0]), r3(cy + p2[1]))
@@ -707,6 +743,13 @@ class Sch:
         self.ensure_lib(lib_id)
         pinnums = {p[0] for p in self.lib_pins(lib_id)}
         nets = {k: opts.pop(k) for k in list(opts) if k in pinnums}
+        # 端子の番号に見えるのに無いもの（黙って欄にすると、つないだつもりの線が無いまま進む）
+        ghost = [k for k in opts if re.fullmatch(r"[A-Z]{0,2}\d+", k)]
+        if ghost:
+            raise SystemExit(f"{ref}({lib_id}) に端子 {'・'.join(ghost)} が無い（端子: {', '.join(sorted(pinnums, key=lambda k: (len(k), k)))}）")
+        near = [k for k in opts if k not in ("footprint", "Footprint") and difflib.get_close_matches(k.lower(), ["footprint"], 1, 0.8)]
+        if near:
+            raise SystemExit(f"欄 {near[0]} は footprint の打ち間違い？（別の欄にするなら、置いたあとに set で）")
         s = self.newsym(lib_id, ref, val, x, y, rot, opts)
         P = self.pins(s)
         for n, name in nets.items():
@@ -899,12 +942,18 @@ def main():
         return direct(sys.argv[1:])
     ap = argparse.ArgumentParser(description="画面なしで回路図を直す", formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog=__doc__)
-    ap.add_argument("input")
-    ap.add_argument("output")
-    ap.add_argument("steps")
+    ap.add_argument("input", metavar="回路図.kicad_sch")
+    ap.add_argument("output", metavar="出力.kicad_sch", help="省くと上書き（前の版は .kicad-plus/backup/ に）。- なら書かない")
+    ap.add_argument("steps", metavar="手順.txt", nargs="?", help="手順のファイル。- なら標準入力")
     ap.add_argument("--instructions", help="画面で同じ操作をするための指示書(Markdown)")
     ap.add_argument("--no-check", action="store_true", help="保存後の接続・部品表の差と ERC を省く(ほかの道具から続けて呼ぶとき)")
     a = ap.parse_args()
+    if a.steps is None:   # kicad-plus sch 回路図 手順.txt（route と同じ形。上書き）
+        if a.output.endswith(".kicad_sch"):
+            ap.error("手順のファイルが無い（kicad-plus sch 回路図.kicad_sch [出力.kicad_sch] 手順.txt。- なら標準入力）")
+        a.output, a.steps = a.input, a.output
+    elif a.steps.endswith(".kicad_sch"):
+        ap.error(f"順が違う: 手順のファイルは最後（kicad-plus sch {a.input} {a.steps} {a.output}）")
 
     if not Path(a.input).is_file():
         ap.error(f"回路図が無い: {a.input}")
@@ -928,7 +977,12 @@ def main():
         try:
             f(t[1:])
         except (IndexError, ValueError) as e:
-            raise SystemExit(f"{ln} 行目「{line}」の書き方が違う({e})。kicad-plus sch --help")
+            why = "足りない" if isinstance(e, IndexError) else f"違う({e})"
+            raise SystemExit(f"{ln} 行目「{line}」の書き方が{why}。kicad-plus sch --help")
+        except SystemExit as e:   # 無い部品・無い端子など。どの行かを付ける
+            if isinstance(e.code, str) and not re.match(r"\d+ 行目", e.code):
+                raise SystemExit(f"{ln} 行目「{line}」: {e.code}")
+            raise
 
     if a.output == "-":
         tmp = kwork.scratch() / Path(a.input).name

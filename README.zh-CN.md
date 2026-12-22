@@ -53,7 +53,8 @@ autoroute R10.2 C5.1                # 自动寻找最多 1 个过孔的路径
 check                               # 当场运行 DRC
 EOF
 
-kicad-plus sch 入力.kicad_sch 出力.kicad_sch 手順   # 无图形界面修改原理图（保存后检查连接和 BOM 的差异、ERC）
+kicad-plus new 试作/闪烁 --width 60 --height 45      # 新建设计（项目、原理图、带外形的电路板）
+kicad-plus sch 回路図.kicad_sch 手順               # 无图形界面修改原理图（保存后检查连接和 BOM 的差异、ERC）
 kicad-plus pcbsync 回路図 基板 出力                # 将原理图的修改同步到电路板
 kicad-plus pcb update-from-schematic --dry-run --json 基板.kicad_pcb   # 同上，kicad-cli 风格；--dry-run 只报告变化，实际写入后再做 DRC 一致性检查
 kicad-plus fab 基板.kicad_pcb -o 入稿.zip       # 下单前检查后生成投板用 zip 文件（退出码 0/1：已生成 zip，3：因检查未生成，4：失败）

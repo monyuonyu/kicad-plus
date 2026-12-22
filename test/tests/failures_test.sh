@@ -149,6 +149,7 @@ t_view_args() {
   rc_is 2 kicad-plus view "$f" --region 5,5,5,9 -o "$W/a.png"
   rc_is 2 kicad-plus view "$f" --layers 無い.Cu -o "$W/a.png"; said 'top_layer'
   rc_is 4 kicad-plus view "$f" -o "$W/a.知らない"; [ ! -e "$W/a.png" ] || die "画像を書いた"
+  rc_is 1 kicad-plus view "$f" --net 無いネット -o "$W/b.png"; said '当たる物が無い'
   rc_is 0 kicad-plus view "$f" --layers F.Cu --region 200,120,150,80 -o "$W/絵/a.png" --json; [ -s "$W/絵/a.png" ] || die "無い"
 }
 
@@ -327,8 +328,77 @@ t_finish_numbers() {
   board 基板; local f="$W/基板.kicad_pcb" o="$W/o.kicad_pcb"
   rc_is 2 timeout 60 kicad-plus finish stitch "$f" "$o" --net GND --pitch 0; said 'pitch'
   rc_is 2 kicad-plus finish widen "$f" "$o" --net GND --current=-1; said 'current'
-  rc_is 1 kicad-plus finish outline "$f" "$o" --round 90; said '大きすぎる'
+  rc_is 1 kicad-plus finish outline "$f" "$o" --replace --round 90; said '大きすぎる'
   [ ! -e "$o" ] || die "書いた"
+}
+
+# 部品 1 個を基板の外へ、もう 1 回は外形を二重に: DRC（KiCad）は 0 件のまま通した
+t_outside_board() {
+  rc_is 0 kicad-plus new "$W/新 規" --width 60 --height 45
+  [ -s "$W/新 規.kicad_sch" ] && [ -s "$W/新 規.kicad_pro" ] || die "ファイルが足りない"
+  rc_is 2 kicad-plus new "$W/新 規"; said 'もうある'
+  kicad-python - "$W/新 規.kicad_pcb" "$W" <<'PY' > /dev/null 2>&1 || die "基板を作れない"
+import pcbnew, sys
+def part(b, ref, x, y):
+    f = pcbnew.FOOTPRINT(b); f.SetReference(ref); p = pcbnew.PAD(f); p.SetNumber("1")
+    p.SetAttribute(pcbnew.PAD_ATTRIB_NPTH); p.SetShape(pcbnew.PAD_SHAPE_CIRCLE); p.SetLayerSet(pcbnew.PAD.UnplatedHoleMask())
+    p.SetSize(pcbnew.VECTOR2I(pcbnew.FromMM(3), pcbnew.FromMM(3))); p.SetDrillSize(p.GetSize()); f.Add(p)
+    f.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(x), pcbnew.FromMM(y))); f.SetAttributes(pcbnew.FP_BOARD_ONLY); b.Add(f)
+b = pcbnew.LoadBoard(sys.argv[1])
+part(b, "H1", 120, 120); b.Save(sys.argv[2] + "/中.kicad_pcb")
+part(b, "H2", 190, 120); b.Save(sys.argv[2] + "/外.kicad_pcb")
+PY
+  kicad-plus fab "$W/中.kicad_pcb" --check-only > "$W/log" 2>&1; ! grep -q '外形の外' "$W/log" || die "基板の上の部品を数えた"
+  rc_is 3 kicad-plus fab "$W/外.kicad_pcb"; said '外形の外に残った部品 1 個: H2'
+  rc_is 1 kicad-plus drc "$W/外.kicad_pcb"; said 'outside_board'
+  rc_is 1 kicad-plus finish outline "$W/中.kicad_pcb" "$W/二.kicad_pcb"; said '外形がもうある'
+  kicad-python - "$W/中.kicad_pcb" "$W/二.kicad_pcb" <<'PY' > /dev/null 2>&1 || die "外形を足せない"
+import pcbnew, sys
+b = pcbnew.LoadBoard(sys.argv[1]); s = pcbnew.PCB_SHAPE(b, pcbnew.SHAPE_T_RECTANGLE)
+s.SetStart(pcbnew.VECTOR2I(*map(pcbnew.FromMM, (110, 110)))); s.SetEnd(pcbnew.VECTOR2I(*map(pcbnew.FromMM, (130, 130))))
+s.SetLayer(pcbnew.Edge_Cuts); s.SetWidth(pcbnew.FromMM(0.1)); b.Add(s); b.Save(sys.argv[2])
+PY
+  rc_is 3 kicad-plus fab "$W/二.kicad_pcb"; said '切り抜き'; said '二重'
+}
+
+# ビアが基板の縁に乗らない（刻みによって縁ちょうどに来た）・同じベタを重ねない・太くした配線がほかの銅に当たらない
+t_finish_room() {
+  board 基板; local f="$W/基板.kicad_pcb"
+  kicad-python -c "import pcbnew, sys; b=pcbnew.LoadBoard(sys.argv[1]); [b.Remove(z) for z in list(b.Zones())]; b.Save(sys.argv[1])" "$f" > /dev/null 2>&1
+  rc_is 0 kicad-plus finish zone "$f" "$W/z.kicad_pcb" --net GND
+  rc_is 1 kicad-plus finish zone "$W/z.kicad_pcb" "$W/zz.kicad_pcb" --net GND; said 'もうある'
+  local p; for p in 7 8 9; do
+    rc_is 0 kicad-plus finish stitch "$W/z.kicad_pcb" "$W/s$p.kicad_pcb" --net GND --pitch $p
+    kicad-plus drc "$W/s$p.kicad_pcb" --json > "$W/s.json"
+    python3 -c "import json, sys; d = json.load(open(sys.argv[1])); bad = [v['type'] for v in d['violations'] if v['type'] in ('copper_edge_clearance', 'clearance', 'hole_clearance', 'shorting_items')]; assert not bad and not d['unconnected_items'], bad" "$W/s.json" || die "刻み $p"
+  done
+  rc_is 0 kicad-plus finish widen "$W/z.kicad_pcb" "$W/w.kicad_pcb" --net VCC --current 4; said '太くできない'
+  kicad-plus drc "$W/w.kicad_pcb" --json > "$W/s.json"
+  python3 -c "import json, sys; d = json.load(open(sys.argv[1])); bad = [v['type'] for v in d['violations'] if v['type'] in ('clearance', 'shorting_items')]; assert not bad, bad" "$W/s.json" || die "太くして当たった"
+}
+
+t_sch_typos() {
+  rc_is 0 kicad-plus new "$W/回"
+  printf 'add R1 10k Device:R at 101.6,81.28 1=VCC 2=OUT\n' > "$W/手.txt"
+  rc_is 1 kicad-plus sch "$W/回.kicad_sch" "$W/手.txt"   # 1 = ERC に注意（ラベルが片方だけ）。出力を省くと上書き
+  said '上書き'
+  printf 'add R2 10k Device:R at 121.92,81.28 1=OUT 3=GND\n' > "$W/手.txt"
+  rc_is 1 kicad-plus sch "$W/回.kicad_sch" "$W/手.txt"; said '1 行目'; said '端子 3 が無い'
+  printf 'add R2 10k Device:R at 121.92,81.28 footprnt=X\n' > "$W/手.txt"
+  rc_is 1 kicad-plus sch "$W/回.kicad_sch" "$W/手.txt"; said '打ち間違い'
+  rc_is 2 kicad-plus sch "$W/回.kicad_sch" "$W/手.txt" "$W/回.kicad_sch"; said '順が違う'
+  printf 'insert R9 1k Device:R at R1.2\n' > "$W/手.txt"   # 短い線はラベルごと延びる
+  kicad-plus sch "$W/回.kicad_sch" "$W/手.txt" > "$W/log" 2>&1; said '/OUT\*\*: R9.2'
+}
+
+t_route_values() {
+  board 基板; local f="$W/基板.kicad_pcb" o="$W/o.kicad_pcb" l
+  for l in 'width abc' 'width -1'; do echo "$l" > "$W/手.txt"; rc_is 2 timeout 60 kicad-plus route "$f" "$o" "$W/手.txt"; [ ! -e "$o" ] || die "書いた: $l"; done
+  for l in 'mode foo' 'findspace R10 0' 'findspace R10 abc' 'place R10 100,100 33x' 'autoroute R10.1 R10.2 shvo' 'route X.Cu R10.1 R10.2' \
+           'route F.Cu R10.1 R10.2' 'route F.Cu R10.1 1900,1900'; do
+    echo "$l" > "$W/手.txt"; rc_is 1 timeout 60 kicad-plus route "$f" - "$W/手.txt"; said 'NG\|できなかった'
+  done
+  rc_is 2 kicad-plus route "$f" "$W/無い.txt"; [ ! -e "$W/.kicad-plus" ] || die "控えだけ増えた"
 }
 
 t_sch_info_json() {

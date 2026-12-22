@@ -733,6 +733,10 @@ def cmd_import(a):
     polys = mech_polys(d)
     hs = d.get("holes") or []
     if not polys and not hs:
+        if d.get("outline"):
+            raise SystemExit(f"outline の形が違う: {'・'.join(map(str, d['outline']))} は知らない。outline は "
+                             '{"rect": {"x": 0, "y": 0, "width": 60, "height": 45, "corner_radius": 2}} か '
+                             '{"polygons": [{"outer": [[x, y], …], "holes": []}]}（docs/mech-bridge.md）')
         raise SystemExit("JSON に outline も holes も無い")
     if a.board:
         src = Path(a.board)

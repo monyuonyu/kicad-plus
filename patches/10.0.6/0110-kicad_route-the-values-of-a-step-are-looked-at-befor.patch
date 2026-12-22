@@ -1,0 +1,336 @@
+From 3f8684d1cd898db9bc9d0193baa6da3252b2e143 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Tue, 22 Dec 2026 11:30:07 +0900
+Subject: [PATCH] kicad_route: the values of a step are looked at before it
+ runs
+
+A width that is no number crashed, findspace with a step of 0 did not end, a
+negative width, an unknown mode, layer or option went through without a word.
+Each is said with its reason now (exit code 2, nothing written). Pads of two
+nets and points outside the outline are said too. describe names the parts,
+the outline and the texts.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ qa/tools/pns/kicad_route_main.cpp | 203 ++++++++++++++++++++++--------
+ 1 file changed, 154 insertions(+), 49 deletions(-)
+
+diff --git a/qa/tools/pns/kicad_route_main.cpp b/qa/tools/pns/kicad_route_main.cpp
+index de82c9805..fb3a57f63 100644
+--- a/qa/tools/pns/kicad_route_main.cpp
++++ b/qa/tools/pns/kicad_route_main.cpp
+@@ -395,13 +395,28 @@ static wxString padProblem( BOARD* aBoard, const std::string& aTok )
+ 
+ 
+ // 「x,y」または「部品番号.端子番号」を座標にする
++// 数だけの語（33x・abc は不可）
++static bool parseNum( const std::string& aTok, double& aOut )
++{
++    std::istringstream is( aTok );
++    double             v;
++
++    if( !( is >> v ) || !( is >> std::ws ).eof() || !std::isfinite( v ) )
++        return false;
++
++    aOut = v;
++    return true;
++}
++
++
+ static bool parsePt( BOARD* aBoard, const std::string& aTok, VECTOR2I& aOut )
+ {
+     double x, y;
+     char   comma;
+     std::istringstream is( aTok );
+ 
+-    if( ( is >> x >> comma >> y ) && comma == ',' )
++    if( ( is >> x >> comma >> y ) && comma == ',' && ( is >> std::ws ).eof()
++        && std::abs( x ) < 2000 && std::abs( y ) < 2000 )
+     {
+         aOut = VECTOR2I( pcbIUScale.mmToIU( x ), pcbIUScale.mmToIU( y ) );
+         return true;
+@@ -417,8 +432,79 @@ static bool parsePt( BOARD* aBoard, const std::string& aTok, VECTOR2I& aOut )
+ }
+ 
+ 
++// 引く前に分かる誤り: 端どうしのネットが違う、点が基板の外形の外。空なら問題なし
++static wxString endsProblem( BOARD* aBoard, const std::vector<std::string>& aToks )
++{
++    if( aToks.size() >= 2 )
++    {
++        PAD* a = findPad( aBoard, aToks.front() );
++        PAD* b = findPad( aBoard, aToks.back() );
++
++        if( a && b && a->GetNetCode() != b->GetNetCode() )
++        {
++            auto net = []( PAD* aPad )
++            {
++                return aPad->GetNetCode() > 0 ? wxString( aPad->GetNetname() ) : wxString( wxS( "ネットなし" ) );
++            };
++
++            return wxString::Format( wxS( "ネットが違う端子は配線でつなげない: %s は %s、%s は %s" ),
++                                     wxString::FromUTF8( aToks.front() ), net( a ),
++                                     wxString::FromUTF8( aToks.back() ), net( b ) );
++        }
++    }
++
++    SHAPE_POLY_SET outline;
++
++    if( aBoard->GetBoardPolygonOutlines( outline, false ) && outline.OutlineCount() > 0 )
++    {
++        for( const std::string& tok : aToks )
++        {
++            VECTOR2I p;
++
++            if( parsePt( aBoard, tok, p ) && !outline.Contains( p ) )
++                return wxString::Format( wxS( "点 %s が基板の外形の外にある" ), wxString::FromUTF8( tok ) );
++        }
++    }
++
++    return wxString();
++}
++
++
++// findspace・place auto の残りの語: [刻みmm] [x0,y0,x1,y1]
++static bool parseSearch( std::istream& aIn, double& aStep, BOX2I& aArea, bool& aHasArea )
++{
++    std::string t;
++
++    while( aIn >> t )
++    {
++        double             x0, y0, x1, y1;
++        char               c1, c2, c3;
++        std::istringstream ts( t );
++
++        if( ( ts >> x0 >> c1 >> y0 >> c2 >> x1 >> c3 >> y1 ) && c1 == ',' && c2 == ',' && c3 == ','
++            && ( ts >> std::ws ).eof() && x1 > x0 && y1 > y0 )
++        {
++            aArea = BOX2I( VECTOR2I( pcbIUScale.mmToIU( x0 ), pcbIUScale.mmToIU( y0 ) ),
++                           VECTOR2I( pcbIUScale.mmToIU( x1 - x0 ), pcbIUScale.mmToIU( y1 - y0 ) ) );
++            aHasArea = true;
++        }
++        else if( !parseNum( t, aStep ) || aStep < 0.05 )
++        {
++            msg( "  %d行: NG 刻み(0.05 mm 以上の数)でも範囲(x0,y0,x1,y1。左上と右下)でもない: %s\n",
++                 wxString::FromUTF8( t ) );
++            return false;
++        }
++    }
++
++    return true;
++}
++
++
+ static wxString describe( const BOARD_ITEM* aItem, const VECTOR2I& aPos )
+ {
++    if( aItem && aItem->Type() == PCB_FOOTPRINT_T )
++        return wxS( "部品 " ) + static_cast<const FOOTPRINT*>( aItem )->GetReference();
++
+     if( aItem && aItem->Type() == PCB_PAD_T )
+     {
+         const PAD* pad = static_cast<const PAD*>( aItem );
+@@ -428,7 +514,13 @@ static wxString describe( const BOARD_ITEM* aItem, const VECTOR2I& aPos )
+     wxString kind = !aItem                           ? wxS( "?" )
+                     : aItem->Type() == PCB_VIA_T     ? wxS( "ビア" )
+                     : aItem->Type() == PCB_ZONE_T    ? wxS( "ベタ" )
+-                                                     : wxS( "配線" );
++                    : aItem->GetLayer() == Edge_Cuts ? wxS( "外形" )
++                    : aItem->Type() == PCB_SHAPE_T   ? wxS( "図形" )
++                    : aItem->Type() == PCB_FIELD_T || aItem->Type() == PCB_TEXT_T
++                                    || aItem->Type() == PCB_TEXTBOX_T
++                            ? wxS( "文字" )
++                    : aItem->IsConnected() ? wxS( "配線" )
++                                           : wxS( "物" );
+     wxString extra;
+ 
+     if( aItem && aItem->IsConnected() )
+@@ -2229,7 +2321,7 @@ static bool doCheck( CTX& c, bool aAll )
+ 
+     if( found.count( wxS( "lib_footprint_issues" ) ) )
+         printf( "    (lib_footprint_issues はこのツールがライブラリ表を読まないために出る。"
+-                "正しい照合は kicad-local drc で)\n" );
++                "正しい照合は kicad-plus drc で)\n" );
+ 
+     for( auto& [k, v] : found )
+     {
+@@ -2411,6 +2503,15 @@ int main( int argc, char** argv )
+         {
+             std::string m;
+             is >> m;
++
++            if( m != "walkaround" && m != "mark" && m != "shove" )
++            {
++                msg( "  %d行: NG mode は shove・walkaround・mark のどれか: %s\n", wline );
++                ng++;
++                failed.push_back( wxString::Format( "`%s` — mode は shove・walkaround・mark のどれか", wline ) );
++                continue;
++            }
++
+             settings->SetMode( m == "walkaround" ? PNS::RM_Walkaround
+                                : m == "mark"     ? PNS::RM_MarkObstacles
+                                                  : PNS::RM_Shove );
+@@ -2420,7 +2521,18 @@ int main( int argc, char** argv )
+         {
+             std::string w;
+             is >> w;
+-            c.width = ( w == "auto" ) ? 0 : pcbIUScale.mmToIU( std::stod( w ) );
++            double mmWidth = 0;
++
++            if( w != "auto" && ( !parseNum( w, mmWidth ) || mmWidth < 0.01 || mmWidth > 100 ) )
++            {
++                // このあとの配線を別の幅で引かないよう、保存せずに止める
++                fprintf( stderr, "%d行: width は配線の幅(mm、0.01〜100)か auto: %s\n何も書いていない\n", g_line,
++                         w.empty() ? "(値が無い)" : w.c_str() );
++                fflush( stdout );
++                std::_Exit( 2 );
++            }
++
++            c.width = ( w == "auto" ) ? 0 : pcbIUScale.mmToIU( mmWidth );
+             continue;
+         }
+         else if( cmd == "route" )
+@@ -2436,6 +2548,14 @@ int main( int argc, char** argv )
+                 if( tok.rfind( "via:", 0 ) == 0 && !pts.empty() )
+                 {
+                     pts.back().second = pnsLayerByName( c, tok.substr( 4 ) );
++
++                    if( pts.back().second < 0 )
++                    {
++                        msg( "  %d行: NG 銅の層 %s は無い\n", wxString::FromUTF8( tok.substr( 4 ) ) );
++                        bad = true;
++                        break;
++                    }
++
+                     continue;
+                 }
+ 
+@@ -2468,12 +2588,18 @@ int main( int argc, char** argv )
+                         ends.push_back( et );
+             }
+ 
++            wxString why = bad ? wxString() : endsProblem( board.get(), ends );
++
+             if( bad )
+                 ;
++            else if( layer < 0 )
++                msg( "  %d行: NG 銅の層 %s は無い\n", wxString::FromUTF8( layerName ) );
+             else if( routingBlockedByUnplaced( board.get(), ends, warnedUnplaced ) )
+                 ;
+-            else if( layer < 0 || pts.size() < 2 )
+-                msg( "  %d行: NG route の書式: %s\n", wline );
++            else if( pts.size() < 2 )
++                msg( "  %d行: NG route の書式(層 点 [via:層] 点 ...): %s\n", wline );
++            else if( !why.IsEmpty() )
++                msg( "  %d行: NG %s\n", why );
+             else
+                 r = runRoute( c, layer, pts, true ).ok;
+         }
+@@ -2488,9 +2614,17 @@ int main( int argc, char** argv )
+             if( why.IsEmpty() )
+                 why = padProblem( board.get(), tb );
+ 
+-            if( parsePt( board.get(), ta, a ) && parsePt( board.get(), tb, b ) )
++            if( !opt.empty() && opt != "shove" )
++                msg( "  %d行: NG autoroute の 3 つ目は shove だけ: %s\n", wline );
++            else if( parsePt( board.get(), ta, a ) && parsePt( board.get(), tb, b ) )
+             {
+-                if( !routingBlockedByUnplaced( board.get(), { ta, tb }, warnedUnplaced ) )
++                wxString ends = endsProblem( board.get(), { ta, tb } );
++
++                if( routingBlockedByUnplaced( board.get(), { ta, tb }, warnedUnplaced ) )
++                    ;
++                else if( !ends.IsEmpty() )
++                    msg( "  %d行: NG %s\n", ends );
++                else
+                     r = doAutoroute( c, a, b, opt == "shove" );
+             }
+             else if( !why.IsEmpty() )
+@@ -2549,7 +2683,7 @@ int main( int argc, char** argv )
+         else if( cmd == "place" )
+         {
+             std::string ref, p;
+-            double      rot;
++            double      rot = 0;
+             VECTOR2I    pos;
+             is >> ref >> p;
+             std::optional<double> optRot;
+@@ -2560,33 +2694,21 @@ int main( int argc, char** argv )
+                 double      step = 0.5;
+                 BOX2I       area;
+                 bool        hasArea = false;
+-                std::string t;
+ 
+-                while( is >> t )
+-                {
+-                    double x0, y0, x1, y1;
+-                    char   c1, c2, c3;
+-                    std::istringstream ts( t );
++                if( parseSearch( is, step, area, hasArea ) )
++                    r = doPlaceAuto( c, wxString::FromUTF8( ref ), step, hasArea ? &area : nullptr );
++            }
+ 
+-                    if( ( ts >> x0 >> c1 >> y0 >> c2 >> x1 >> c3 >> y1 ) && c1 == ',' )
+-                    {
+-                        area = BOX2I( VECTOR2I( pcbIUScale.mmToIU( x0 ), pcbIUScale.mmToIU( y0 ) ),
+-                                      VECTOR2I( pcbIUScale.mmToIU( x1 - x0 ), pcbIUScale.mmToIU( y1 - y0 ) ) );
+-                        hasArea = true;
+-                    }
+-                    else
+-                    {
+-                        step = std::stod( t );
+-                    }
+-                }
++            std::string rotTok;
++            bool        badRot = p != "auto" && ( is >> rotTok ) && !parseNum( rotTok, rot );
+ 
+-                r = doPlaceAuto( c, wxString::FromUTF8( ref ), step, hasArea ? &area : nullptr );
+-            }
+-            else if( is >> rot )
++            if( !badRot && !rotTok.empty() )
+                 optRot = rot;
+ 
+             if( p == "auto" )
+                 ;
++            else if( badRot )
++                msg( "  %d行: NG 角度が数でない: %s\n", wxString::FromUTF8( rotTok ) );
+             else if( parsePt( board.get(), p, pos ) )
+                 r = doPlace( c, wxString::FromUTF8( ref ), pos, optRot );
+             else
+@@ -2594,31 +2716,14 @@ int main( int argc, char** argv )
+         }
+         else if( cmd == "findspace" )
+         {
+-            std::string ref, t;
++            std::string ref;
+             double      step = 0.5;
+             BOX2I       area;
+             bool        hasArea = false;
+             is >> ref;
+ 
+-            while( is >> t )
+-            {
+-                double x0, y0, x1, y1;
+-                char   c1, c2, c3;
+-                std::istringstream ts( t );
+-
+-                if( ( ts >> x0 >> c1 >> y0 >> c2 >> x1 >> c3 >> y1 ) && c1 == ',' )
+-                {
+-                    area = BOX2I( VECTOR2I( pcbIUScale.mmToIU( x0 ), pcbIUScale.mmToIU( y0 ) ),
+-                                  VECTOR2I( pcbIUScale.mmToIU( x1 - x0 ), pcbIUScale.mmToIU( y1 - y0 ) ) );
+-                    hasArea = true;
+-                }
+-                else
+-                {
+-                    step = std::stod( t );
+-                }
+-            }
+-
+-            r = doFindspace( c, wxString::FromUTF8( ref ), step, hasArea ? &area : nullptr );
++            if( parseSearch( is, step, area, hasArea ) )
++                r = doFindspace( c, wxString::FromUTF8( ref ), step, hasArea ? &area : nullptr );
+             logThis = false;
+         }
+         else
+-- 
+2.43.0
+

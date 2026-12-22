@@ -3,8 +3,9 @@
 
 使い方（出力を書くと入力は変えずに出力へ。出力を省くか入力と同じ名前にすると、入力を上書きし、前の版を
 <基板のフォルダ>/.kicad-plus/backup/ に控える（kicad-plus undo で戻す）。--json で機械が読む形）:
-  kicad-plus finish outline <入力> <出力> [--margin 3] [--round 1] [--replace]
-      部品（クーテッド。無ければ外形）を囲む長方形の外形を作る。--replace で今の外形を消してから
+  kicad-plus finish outline <入力> <出力> [--margin 3 | --width 60 --height 45 [--origin 100,100]] [--round 1] [--replace]
+      部品（クーテッド。無ければ外形）を囲む長方形の外形を作る。--width・--height なら決まった大きさで
+      （--origin は左上の角の座標。省くと部品の真ん中に合わせる）。外形がもうあれば止まる。--replace で今の外形を消してから
   kicad-plus finish zone <入力> <出力> --net GND [--layers F.Cu,B.Cu] [--clearance 0.3] [--priority 0]
       外形いっぱいに、そのネットのベタを作って塗る
   kicad-plus finish stitch <入力> <出力> --net GND [--pitch 5] [--drill 穴] [--size 径]（既定は基板の今のビアの設定）
@@ -54,8 +55,14 @@ def fill(board):
 
 
 def cmd_outline(board, a):
+    old = [d for d in board.GetDrawings() if d.GetLayer() == pcbnew.Edge_Cuts]
+    if old and not a.replace:   # 重ねると内側の線は切り抜きになり、部品が全部その中に入った基板ができる
+        return {"ok": False, "error": f"外形がもうある（線 {len(old)} 本）。作り直すなら --replace"}
     bb = None
-    for fp in board.GetFootprints():
+    if a.width and a.origin:
+        x, y = a.origin
+        bb = pcbnew.BOX2I(pcbnew.VECTOR2I(iu(x), iu(y)), pcbnew.VECTOR2L(iu(a.width), iu(a.height)))
+    for fp in [] if bb else board.GetFootprints():
         cy = fp.GetCourtyard(pcbnew.F_CrtYd)
         b = cy.BBox() if cy.OutlineCount() else None
         if b is None:
@@ -74,7 +81,10 @@ def cmd_outline(board, a):
             if d.GetLayer() == pcbnew.Edge_Cuts:
                 board.Remove(d)
                 removed += 1
-    m, r = iu(a.margin), iu(a.round)
+    m, r = 0 if a.width else iu(a.margin), iu(a.round)
+    if a.width and not a.origin:
+        c = bb.Centre()
+        bb = pcbnew.BOX2I(pcbnew.VECTOR2I(c.x - iu(a.width) // 2, c.y - iu(a.height) // 2), pcbnew.VECTOR2L(iu(a.width), iu(a.height)))
     x0, y0, x1, y1 = bb.GetLeft() - m, bb.GetTop() - m, bb.GetRight() + m, bb.GetBottom() + m
     if x1 <= x0 or y1 <= y0:
         return {"ok": False, "error": f"--margin {a.margin:g} では外形が残らない"}
@@ -131,7 +141,13 @@ def cmd_zone(board, a):
         a.net = name
     net = board.FindNet(name)
     made = []
-    for lid in layer_ids(board, a.layers):
+    lids = layer_ids(board, a.layers)
+    same = sorted({board.GetLayerName(l) for z in board.Zones() if not z.GetIsRuleArea() and z.GetNetCode() == net.GetNetCode()
+                   and z.GetAssignedPriority() == a.priority and z.GetBoundingBox().Contains(bb.Centre()) for l in lids if z.IsOnLayer(l)})
+    if same:   # 重ねると DRC の zones_intersect になる
+        return {"ok": False, "error": f"{a.net} のベタが {'・'.join(same)} にもうある（塗り直すだけなら finish fill、"
+                                      "重ねるなら --priority を変える）"}
+    for lid in lids:
         z = pcbnew.ZONE(board)
         z.SetLayer(lid)
         z.SetNetCode(net.GetNetCode())
@@ -214,13 +230,17 @@ def cmd_stitch(board, a):
     for d in board.GetDrawings():   # 銅の層の文字や図形
         if any(d.IsOnLayer(l) for l in cu):
             obstacles.append((d.GetEffectiveShape(), base_clear))
+    # ビアの縁から余裕を取った、両面のベタの内側。（Contains の余裕の引数は「外へのゆるめ」で、縁の外まで真になった）
+    for f in fills:
+        f.Simplify()
+        f.Deflate(r + base_clear, pcbnew.CORNER_STRATEGY_ROUND_ALL_CORNERS, iu(0.005))
     placed = 0
     x = bb.GetLeft() + pitch // 2
     while x < bb.GetRight():
         y = bb.GetTop() + pitch // 2
         while y < bb.GetBottom():
             p = pcbnew.VECTOR2I(int(x), int(y))
-            ok = all(f.Contains(p, -1, r + base_clear) for f in fills)   # ビアの縁から余裕を取って両面のベタの中
+            ok = all(f.Contains(p) for f in fills)
             if ok:
                 ok = all((p - hp).EuclideanNorm() >= hr + hrad + hole_min for hp, hrad in holes)
             if ok:
@@ -261,19 +281,60 @@ def say_net(why):
     sys.stderr.write(why + "\n")
 
 
+def apart(a, b, reach):
+    """2 つの箱が reach より離れているか（BOX2I.Intersects は Python からだと当たっていても False を返すことがある）"""
+    return (a.GetLeft() - reach > b.GetRight() or b.GetLeft() - reach > a.GetRight()
+            or a.GetTop() - reach > b.GetBottom() or b.GetTop() - reach > a.GetBottom())
+
+
 def widen_net(board, pattern, current, rise, copper):
     cu = list(board.GetEnabledLayers().CuStack())
     outer = {cu[0], cu[-1]}
     changed, need = 0, {}
+    base = max(board.GetDesignSettings().m_MinClearance, 0)
+    pads = [p for f in board.GetFootprints() for p in f.Pads()]
+
+    def fits(t, w):
+        """この幅にしても、ほかのネットの銅に近づきすぎないか"""
+        lay = t.GetLayer()
+        me = pcbnew.SHAPE_SEGMENT(t.GetStart(), t.GetEnd(), w)
+        near, reach = t.GetBoundingBox(), w + iu(2)
+        for o in list(board.GetTracks()) + pads:
+            if o.GetNetCode() == t.GetNetCode() or not o.IsOnLayer(lay) or apart(near, o.GetBoundingBox(), reach):
+                continue
+            if o.GetEffectiveShape(lay).Collide(me, max(base, t.GetOwnClearance(lay), o.GetOwnClearance(lay))):
+                return False
+        return True
+
     for t in board.GetTracks():
         if isinstance(t, pcbnew.PCB_VIA) or not knetlist.net_match(t.GetNetname(), pattern):
             continue
         w = kintent.ipc2221_width_mm(current, rise, copper, t.GetLayer() not in outer)
         need[board.GetLayerName(t.GetLayer())] = round(w, 3)
         if t.GetWidth() < iu(w):
-            t.SetWidth(iu(math.ceil(w * 100) / 100))
-            changed += 1
+            old, new = t.GetWidth(), iu(math.ceil(w * 100) / 100)
+            if type(t) is pcbnew.PCB_TRACK:   # （円弧は形が違うので、そのまま太くして DRC に任せる）
+                while new > old and not fits(t, new):
+                    new -= iu(0.05)
+                if new < iu(w):   # ここだけ細い
+                    new = max(new, old)
+                    c = t.GetPosition()
+                    NARROW.append({"net": t.GetNetname(), "layer": board.GetLayerName(t.GetLayer()), "width_mm": mm(new),
+                                   "x": mm(c.x), "y": mm(c.y)})
+            if new > old:
+                t.SetWidth(new)
+                changed += 1
     return changed, need
+
+
+NARROW = []   # ほかの物があって、必要な幅まで太くできなかった配線
+
+
+def say_narrow():
+    if NARROW:
+        t = min(NARROW, key=lambda n: n["width_mm"])
+        sys.stderr.write(f"注意: ほかの銅に近くて必要な幅まで太くできない配線が {len(NARROW)} 本（いちばん細い所 {t['width_mm']} mm、"
+                         f"{t['layer']} ({t['x']}, {t['y']})）。経路を変えるか、ベタ（finish zone）で流す\n")
 
 
 def cmd_widen(board, a):
@@ -316,6 +377,9 @@ def main():
     ap.add_argument("--margin", type=float, default=3.0)
     ap.add_argument("--round", type=float, default=1.0)
     ap.add_argument("--replace", action="store_true")
+    ap.add_argument("--width", type=float)
+    ap.add_argument("--height", type=float)
+    ap.add_argument("--origin", metavar="x,y")
     ap.add_argument("--net")
     ap.add_argument("--layers", default="F.Cu,B.Cu")
     ap.add_argument("--clearance", type=float, default=0.3)
@@ -330,13 +394,21 @@ def main():
     a = ap.parse_args()
     a.output = a.output or a.output_too
     # 0 や負の値: --pitch 0 は終わらず、--current -1 は幅の式で Traceback になった
-    for k in ("pitch", "current", "rise", "copper", "drill", "size"):
+    for k in ("pitch", "current", "rise", "copper", "drill", "size", "width", "height"):
         v = getattr(a, k)
         if v is not None and not v > 0:
             ap.error(f"--{k} は正の数（{v:g}）")
     for k in ("round", "clearance"):
         if getattr(a, k) < 0:
             ap.error(f"--{k} は 0 以上（{getattr(a, k):g}）")
+    if bool(a.width) != bool(a.height) or a.origin and not a.width:
+        ap.error("--width と --height は両方いる（--origin はその 2 つと一緒に）")
+    if a.origin:
+        try:
+            x, y = (float(v) for v in a.origin.split(","))
+        except ValueError:
+            ap.error(f"--origin は x,y（mm）: {a.origin}")
+        a.origin = (x, y)
     src = Path(a.input)
     if not src.is_file():
         sys.stderr.write(f"基板がない: {src}\n")
@@ -356,6 +428,9 @@ def main():
     board = kwork.open_board(str(src))
     res = {"outline": cmd_outline, "zone": cmd_zone, "stitch": cmd_stitch, "islands": cmd_islands,
            "widen": cmd_widen, "fill": lambda b, _: (fill(b), {"ok": True})[1]}[a.what](board, a)
+    if NARROW:
+        res["too_narrow"] = NARROW
+        say_narrow()
     if NET_NOTES:
         res["net_note"] = NET_NOTES[0]
     inplace = kwork.in_place(src, a.output)
@@ -376,7 +451,7 @@ def main():
         print()
     else:
         if res.get("ok"):
-            print(" ".join(f"{k}={v}" for k, v in res.items() if k not in ("ok", "output", "backup", "net_note")) + f" → {a.output}"
+            print(" ".join(f"{k}={v}" for k, v in res.items() if k not in ("ok", "output", "backup", "net_note", "too_narrow")) + f" → {a.output}"
                   + kwork.note(a.output, res.get("backup")))
         else:
             print("できなかった: " + res.get("error", ""))

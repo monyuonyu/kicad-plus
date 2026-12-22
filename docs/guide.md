@@ -33,6 +33,15 @@ kicad-plus route --help  # 画面なしの配線・部品移動の命令一覧
 # 0. 新しい版が来たら、まずまとめて確認(ERC・DRC・3D・前の版との差分・シミュレーション → 報告.md 1 枚)
 kicad-plus review 新しい版フォルダ 前の版フォルダ --sim 手順.toml ... --out 確認報告/
 
+# 0'. 何も無い所から: プロジェクト・回路図・基板(大きさを渡せば外形も)を作り、回路図に部品を置いて基板へ
+kicad-plus new 試作/点滅 --width 60 --height 45
+cat > 回路.txt <<'EOF'
+add R1 10k Device:R at 101.6,81.28 1=VCC 2=OUT footprint=Resistor_SMD:R_0603_1608Metric
+add R2 10k Device:R at 121.92,81.28 1=OUT 2=GND footprint=Resistor_SMD:R_0603_1608Metric
+EOF
+kicad-plus sch 試作/点滅.kicad_sch 回路.txt              # 端子=ネット の形で線とラベルが付く。書いたあとに ERC
+kicad-plus pcbsync --in-place 試作/点滅.kicad_pcb        # 部品は基板の外に仮置き → route の place で置く
+
 # 1. 現状を知る
 kicad-plus drc 基板.kicad_pcb            # 違反・未配線・回路図との不一致の要点
 kicad-plus erc 回路図.kicad_sch
@@ -64,7 +73,8 @@ kicad-plus silkfix 入力.kicad_pcb 出力.kicad_pcb R12 D6     # 文字の重�
 
 # 2''. 外形 → 配置 → ベタ → 配線 → スティッチ と段ごとに直すときは、1 つの基板を上書きしていく
 #      (出力を省くか入力と同じ名前に。前の版は <基板のフォルダ>/.kicad-plus/backup/ に番号つきで控える)
-kicad-plus finish outline 基板.kicad_pcb --round 2
+kicad-plus finish outline 基板.kicad_pcb --round 2       # 部品を囲む大きさ。--width 60 --height 45 [--origin 100,100] なら決まった大きさ
+                                                       # (外形がもうあれば止まる。作り直すなら --replace)
 kicad-plus route 基板.kicad_pcb 配置.txt               # 出力を省くと上書き
 kicad-plus finish zone 基板.kicad_pcb --net GND
 kicad-plus autoroute 基板.kicad_pcb                    # DSN・SES・ログは .kicad-plus/autoroute/
@@ -124,8 +134,12 @@ kicad-plus fab 基板.kicad_pcb 入稿.zip                  # -o 入稿.zip と�
 kicad-plus fab 基板.kicad_pcb --name board --assembly --jlcpcb
 ```
 
+発注前の確認: DRC の要確認のほかに、KiCad の DRC が何も言わない次の 3 つでも止まる。基板の外形の外に残った部品、
+切り抜きの中に入った部品（外形の線が二重のとき）、古いベタ（塗り直すと DRC の結果が変わる）。前の 2 つは `kicad-plus drc` にも
+`outside_board` として出る。パッドが 1 つでも基板の上にある部品（縁から口を出すコネクタなど）は数えない。
+
 ドリルマーク: `kicad-plus fab` のガーバーは、基板の出力設定（`drillshape`）にかかわらず穴の印なし（設定が
-「なし」以外なら確認で知らせる）。KiCad の画面のプロットもガーバーでは印なしに固定する。`kicad-cli pcb export gerbers
+「なし」以外でもそのまま作れる）。KiCad の画面のプロットもガーバーでは印なしに固定する。`kicad-cli pcb export gerbers
 --board-plot-params` だけは本家の KiCad 10.0.6 では出力設定の印をそのまま入れる。改良版の kicad-cli-plus は
 印なしに直した（パッチ 0109。本家の不具合の候補は `docs/issue-triage/local-findings.md`）。
 

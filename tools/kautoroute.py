@@ -155,6 +155,9 @@ def main():
         if a.json:
             print(json.dumps({"ok": False, "unplaced": [r for r, _, _ in un]}, ensure_ascii=False))
         return 1
+    if not any(p.GetNetCode() > 0 for f in board.GetFootprints() for p in f.Pads()):
+        sys.stderr.write("配線する物が無い: ネットの付いた部品が基板に 1 つも無い（先に kicad-plus pcbsync --in-place で回路図を反映する）\n")
+        return 2
     if a.jar and not Path(a.jar).expanduser().is_file():   # 黙って別の jar で配線しない
         sys.stderr.write(f"--jar の jar が無い: {a.jar}\n")
         return 2

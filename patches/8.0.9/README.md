@@ -41,8 +41,8 @@ kicad-cli-plus の DRC/ERC をシステム版と突き合わせて確認する�
 
 見送り: 001f22914 と d1191971d（8.0.9 には前提の制約・不具合が無い）
 
-10.0.6 の 0107〜0109（kicad_route の未配置の一覧・place auto、unroute/optimize のネット名の先頭 / の読み替え、
---board-plot-params のガーバーのドリルマーク）は 8.0.9 には未移植。kicad-plus autoroute の未配置の確認は Python（kwork.unplaced）
+10.0.6 の 0107〜0110（kicad_route の未配置の一覧・place auto、unroute/optimize のネット名の先頭 / の読み替え、
+--board-plot-params のガーバーのドリルマーク、手順の値の確かめ）は 8.0.9 には未移植。kicad-plus autoroute の未配置の確認は Python（kwork.unplaced）
 なので 8.0.9 でも効く。fab は出力設定のドリルマークを自分で外すので 8.0.9 でも印なし。test/regress.sh は該当の確認を 8 では飛ばす
 
 06 の移植方針: 9 ではレイトレーサを base/GL/RAM の 3 クラスに分割したが、その前提に RGBA 背景などの改修が

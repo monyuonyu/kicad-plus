@@ -66,7 +66,8 @@ EOF
 # 終わりに、基板の外に残った部品（未配置）を一覧にする。失敗か未配置があれば終了コード 1
 # （未配置の部品の端子へは配線しない。autoroute も未配置があれば始めない。構わず進めるなら --allow-unplaced）
 
-kicad-plus sch 入力.kicad_sch 出力.kicad_sch 手順   # 回路図を画面なしで直す（保存後に接続と部品表の差・ERC）
+kicad-plus new 試作/点滅 --width 60 --height 45     # 新しい設計（プロジェクト・回路図・外形のある基板）を作る
+kicad-plus sch 回路図.kicad_sch 手順               # 回路図を画面なしで直す（保存後に接続と部品表の差・ERC。前の版は控える）
 kicad-plus sch noconnect 回路図.kicad_sch A1.1,A1.D1/TX   # 使わない端子に未接続の印（番号か名前。接続点に。何度流しても同じ）
 kicad-plus sch set 回路図.kicad_sch H1,H2,H3,H4 --exclude-from-bom   # 記号の属性（--exclude-from-board・--dnp、--include-in-bom などで戻す）
 kicad-plus pcbsync 回路図 基板 出力                # 回路図の変更を基板へ

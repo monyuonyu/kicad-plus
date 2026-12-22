@@ -180,6 +180,16 @@ def main():
         else:
             base = a.out[:-4] if a.out and a.out.lower().endswith(".png") else (a.out or stem)
             outs = [f"{base}_{v}.png" for v in views]
+        for out in outs:   # 書けない場所は、描く前にそう言う
+            d = Path(out).resolve().parent
+            try:
+                d.mkdir(parents=True, exist_ok=True)
+            except OSError as e:
+                print(f"失敗: 画像を書けない: {out}（{e.strerror or e}）", file=sys.stderr)
+                return 4
+            if not os.access(d, os.W_OK) or Path(out).is_dir():
+                print(f"失敗: 画像を書けない: {out}（{'同じ名前のフォルダがある' if Path(out).is_dir() else '書き込みの権限が無い'}）", file=sys.stderr)
+                return 4
         rc, total = 0, time.time()
         for v, out in zip(views, outs):
             t = time.time()

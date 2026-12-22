@@ -71,7 +71,8 @@ EOF
 # At the end it lists parts still outside the board (unplaced); any failure or unplaced part gives exit code 1
 # (no routing to unplaced parts; autoroute does not start while parts are unplaced, unless --allow-unplaced)
 
-kicad-plus sch 入力.kicad_sch 出力.kicad_sch 手順   # edit a schematic without a GUI (after saving: connectivity and BOM diff, ERC)
+kicad-plus new 試作/点滅 --width 60 --height 45     # start a new design: project, schematic and a board with its outline
+kicad-plus sch 回路図.kicad_sch 手順               # edit a schematic without a GUI (after saving: connectivity and BOM diff, ERC)
 kicad-plus sch noconnect 回路図.kicad_sch A1.1,A1.D1/TX   # no-connect markers on unused pins (by number or name, at the connection point; idempotent)
 kicad-plus sch set 回路図.kicad_sch H1,H2,H3,H4 --exclude-from-bom   # symbol attributes (--exclude-from-board, --dnp; --include-in-bom etc. to undo)
 kicad-plus pcbsync 回路図 基板 出力                # push schematic changes to the board

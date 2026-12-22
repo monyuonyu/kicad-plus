@@ -8,8 +8,9 @@ kfab: 発注前の確認と、基板屋への入稿データ(kicad-plus fab。20
   出力は zip ファイル 1 つ(フォルダではない)。既定は基板の隣の <基板名>_入稿.zip。
   -o に .zip で終わらない名前を渡すと .zip を足す。既にあるフォルダを渡すと、その中に <基板名>_入稿.zip
   1. 発注前の確認(どれか引っかかれば zip は作らず終了コード 3。--force で作る)
-     - 製造データの出力設定のドリルマーク(drillshape)が「なし」でない(穴の位置に印が入ったガーバーになる)
-     - DRC の要確認(違反・未配線・回路図との不一致。kicad-plus drc と同じ数え方)
+     - DRC の要確認(違反・未配線・回路図との不一致。kicad-plus drc と同じ数え方。ベタを塗り直して調べる)
+     - ベタが古い(塗り直すと DRC の結果が変わる。kicad-plus finish fill <基板> で塗り直す)
+     - 基板の上に無い部品(外形の外に仮置きのまま・二重の外形で切り抜きの中)
      - 基板の外形(Edge.Cuts)が無い
   2. ガーバー(銅箔の全層・レジスト・シルク・外形。--paste でペースト。ドリルマークは基板の出力設定にかかわらず
      必ずなし)と、ドリル(Excellon、mm、
@@ -60,21 +61,32 @@ def plot_params(text):
 def checks(board, text):
     """発注前の確認 → [{"kind", "message"}]"""
     found = []
-    pp = plot_params(text)
-    m = re.search(r"\(drillshape\s+(\d+)\)", pp)
-    if m and m.group(1) != "0":
-        shape = {"1": "小さい印", "2": "実寸の印"}.get(m.group(1), m.group(1))
-        found.append({"kind": "drill_marks", "message": f"製造データの出力設定でドリルマークが「{shape}」(drillshape {m.group(1)})。"
-                      "そのままガーバーを出すと穴の位置に印が入る(このコマンドの出力は「なし」にして出す)"})
     if '"Edge.Cuts"' not in text and "Edge.Cuts" not in re.findall(r"\(layer \"?([^\")]+)", text):
         found.append({"kind": "no_outline", "message": "基板の外形(Edge.Cuts)の線が無い"})
-    r = subprocess.run([sys.executable, str(HERE / "kdrc.py"), str(board), "--json"], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(HERE / "kdrc.py"), str(board), "--stale", "--json"], capture_output=True, text=True)
     try:
         d = json.loads(r.stdout)
     except ValueError:
         found.append({"kind": "drc_failed", "message": "DRC を実行できなかった: " + (r.stderr or r.stdout).strip()[-300:]})
     else:
-        if d.get("problems"):
+        stale = d.get("strict", [])
+        for s in stale:
+            found.append({"kind": "stale_zone_fill", "message": s["description"].split("（", 1)[0]
+                          + f"(kicad-plus finish fill {board} で塗り直してから)"})
+        d["problems"] = d.get("problems", 0) - len(stale)
+        away = [v for v in d.get("violations", []) if v["type"] == "outside_board"]
+        if away:
+            for cut in (False, True):
+                refs = [v["description"].split()[1] for v in away if ("切り抜き" in v["description"]) == cut]
+                if refs:
+                    found.append({"kind": "outside_board", "message":
+                                  ("切り抜き(外形の内側の線)の中にある部品" if cut else "基板の外形の外に残った部品") + f" {len(refs)} 個: "
+                                  + "、".join(refs[:12]) + (" …" if len(refs) > 12 else "")
+                                  + ("(外形の線が二重になっていないか確かめる。作り直すなら kicad-plus finish outline <基板> --replace)" if cut
+                                     else "(kicad-plus route <基板> - で place <部品> x,y か auto)")})
+        d["violations"] = [v for v in d.get("violations", []) if v["type"] != "outside_board"]
+        d["problems"] -= len(away)
+        if d["problems"] > 0:
             kinds = {}
             for v in d.get("violations", []) + d.get("schematic_parity", []):
                 if v["type"] not in d.get("noise_types", []):

@@ -45,6 +45,10 @@ done
 if [ ${#pos[@]} -eq 2 ] && [[ "${pos[0]}" == *.kicad_pcb ]] && [[ "${pos[1]}" != *.kicad_pcb ]]; then
   pos=("${pos[0]}" "${pos[0]}" "${pos[1]}")
 fi
+# 手順が無ければ、控える前に止まる（前は控えだけが 1 つ増え、「上書き。控えた」と出た）
+if [ ${#pos[@]} -ge 3 ] && [ "${pos[2]}" != "-" ] && [ ! -r "${pos[2]}" ]; then
+  echo "手順ファイルが開けない: ${pos[2]}" >&2; exit 2
+fi
 saved=""
 if [ ${#pos[@]} -ge 3 ] && [ -f "${pos[0]}" ] && [ "${pos[1]}" != "-" ] \
    && [ "$(readlink -f "${pos[0]}")" = "$(readlink -f "${pos[1]}")" ]; then

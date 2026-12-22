@@ -9,9 +9,13 @@
                1. ネットの無いパッド（同じ部品のほかのパッドはネットにつながっている）
                2. ネットクラスより細い配線（KiCad は既定でネットクラスの幅を強制しない）
                3. 古いベタ（塗り直すと DRC の結果が変わる）
+  --stale    上の 3（古いベタ）だけを調べる（--refill も付く。kicad-plus fab が使う）
   --json     結果を JSON で出す（機械が読む用）。description は KiCad の出したまま（英語の環境なら英語）。
              KiCad の日本語の翻訳（配布版に同梱の kicad.mo か本家の KiCad のもの）があれば、
              英語の description の横に日本語の「説明」を足す（訳の無い部分は英語のまま）
+
+KiCad の DRC が見ない「基板の上に無い部品」（外形の外に仮置きのまま・切り抜きの中）も、いつも調べて
+outside_board として違反に数える（パッドが 1 つでも基板の上にあれば数えない）。
 
 終了コード: 0 = 要確認の項目なし、1 = あり、2 = 使い方の誤り・DRC を実行できない
 回路図がある場合は、回路図との整合（--schematic-parity）も必ず調べる。
@@ -313,8 +317,26 @@ def stale_zones(board, drc_refilled):
                             "（塗り直した結果で判定している。ファイルは KiCad で塗り直して保存すること）"}]
 
 
+def outside_board(board):
+    """基板の上に無い部品（KiCad の DRC は外形の外を見ない）→ (違反の並び, 確かめられなかったわけ)"""
+    r = subprocess.run(["kicad-python", str(Path(__file__).resolve().parent / "kwork.py"), "outside", str(board)],
+                       capture_output=True, text=True)
+    try:
+        found = json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return [], (r.stderr or r.stdout).strip()[-300:] or f"終了コード {r.returncode}"
+    out = []
+    for f in found:
+        why = ("切り抜き（外形の内側の線）の中にある。外形の線が二重になっていないか確かめる" if f["cutout"]
+               else "基板の外形の外にある（仮置きのまま）")
+        out.append({"type": "outside_board", "severity": "error", "description": f"部品 {f['ref']} が{why}",
+                    "pos": {"x": f["x"], "y": f["y"]},
+                    "items": [{"description": f"部品 {f['ref']}: {why}", "pos": {"x": f["x"], "y": f["y"]}}]})
+    return out, None
+
+
 def items_text(v):
-    return " ⇔ ".join(i.get("description", "")[:48] for i in v.get("items", [])[:2])
+    return " ⇔ ".join(i.get("description", "")[:48 if len(v.get("items", [])) > 1 else 90] for i in v.get("items", [])[:2]) or v.get("description", "")[:120]
 
 
 def human(d, strict, note, lib):
@@ -329,7 +351,11 @@ def human(d, strict, note, lib):
                 for v in [x for x in arr if x["type"] == t][:8]:
                     p = v.get("pos") or (v.get("items") or [{}])[0].get("pos")
                     ps = f"({p['x']:.2f}, {p['y']:.2f})" if p else ""
+                    if p and not v.get("items") and not p.get("x") and not p.get("y"):
+                        ps = ""   # 場所の無いもの（基板に無い部品など）
                     print(f"       {ps} {v.get('layer', '')} {items_text(v)}")
+                if n > 8:
+                    print(f"       …ほか {n - 8} 件（--json で全部）")
     show("DRC 違反", d.get("violations", []))
     show("未配線", d.get("unconnected_items", []))
     show("回路図との不一致", d.get("schematic_parity", []))
@@ -366,6 +392,7 @@ def main():
     ap.add_argument("board")
     ap.add_argument("--refill", action="store_true")
     ap.add_argument("--strict", action="store_true")
+    ap.add_argument("--stale", action="store_true")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
     board = Path(a.board)
@@ -373,7 +400,7 @@ def main():
         sys.stderr.write(f"基板がない: {board}\n")
         return 2
 
-    d = run_drc(board, refill=a.refill or a.strict)
+    d = run_drc(board, refill=a.refill or a.strict or a.stale)
     spelling = mark_spelling(d)
     strict, note = None, None
     if a.strict:
@@ -381,10 +408,16 @@ def main():
         load_net_names(tree)
         narrow, note = narrow_tracks(tree, board.with_suffix(".kicad_pro"))
         strict = netless_pads(tree, schematic_pins(board)) + narrow + stale_zones(board, d)
+    elif a.stale:
+        strict = stale_zones(board, d)
     tree = sx.parse(board.read_text(encoding="utf-8"))
     load_net_names(tree)
     load_owners(tree)
     lib = split_library(d)  # stale_zones は分ける前の全部で比べる
+    beyond, unsure = outside_board(board)
+    d["violations"] = beyond + d.get("violations", [])
+    if unsure:
+        sys.stderr.write(f"注意: 基板の外に残った部品の確認ができなかった（{unsure}）\n")
 
     bad = [v for v in d.get("violations", []) if v["type"] not in NOISE]
     bad += d.get("unconnected_items", []) + [v for v in d.get("schematic_parity", []) if v["type"] not in NOISE]

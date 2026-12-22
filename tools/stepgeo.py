@@ -17,56 +17,53 @@ import re
 import sys
 from pathlib import Path
 
-_ENT = re.compile(r"#(\d+)\s*=\s*", re.S)
+# 実体: 番号 = 終わりの「;」まで（文字列の中の ; は飛ばす）
+_ENT = re.compile(r"#(\d+)\s*=\s*((?:[^;']+|'[^']*')*)")
 _REF = re.compile(r"#(\d+)")
+_TYPE = re.compile(r"\s*([A-Z0-9_]+)\s*\(")
+_PAREN = re.compile(r"[()]|'[^']*'")
+_TOKEN = re.compile(r"'(?:[^']|'')*'|#\d+|\.[A-Z_]+\.|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|[(),$*]|[A-Z_]+")
 ARC_STEPS = 48
 
 
-def _entities(text):
-    """DATA の中の {番号: [(種類, 引数の文字列), ...]}（複合の実体は種類が複数）"""
-    m = re.search(r"\bDATA\s*;", text)
-    body = text[m.end():] if m else text
-    ents = {}
-    i, n = 0, len(body)
-    while True:
-        m = _ENT.search(body, i)
-        if not m:
-            break
-        num = int(m.group(1))
-        j = m.end()
-        # 実体の終わりの「;」（文字列の中の ; は飛ばす）
-        k, q = j, False
-        while k < n:
-            c = body[k]
-            if c == "'":
-                q = not q
-            elif c == ";" and not q:
-                break
-            k += 1
-        ents[num] = _split_types(body[j:k].strip())
-        i = k + 1
-    return ents
+class _Entities(dict):
+    """DATA の中の 番号 → [(種類, 引数の文字列), ...]（複合の実体は種類が複数）。書いてあるままの文字列で持ち、
+    聞かれたものだけ分ける（何万もの実体のうち、箱を測るのに要るのは一部）"""
+
+    def __init__(self, text):
+        m = re.search(r"\bDATA\s*;", text)
+        super().__init__()
+        self.raw = {int(n): t.strip() for n, t in _ENT.findall(text, m.end() if m else 0)}
+
+    def __missing__(self, n):
+        self[n] = _split_types(self.raw[n]) if n in self.raw else []
+        return self[n]
+
+    def named(self, part):
+        """種類の名前に part を含みそうなものだけの (番号, 中身)"""
+        return [(n, self[n]) for n, t in self.raw.items() if part in t]
 
 
 def _split_types(s):
     """'NAME(args)' か '( A(args) B(args) )' → [(NAME, args), ...]"""
-    out = []
-    if s.startswith("("):
+    if not s.startswith("("):
+        m = _TYPE.match(s)
+        if m and s.endswith(")"):   # ほとんどの実体は種類が 1 つ。最後の括弧まで
+            return [(m.group(1), s[m.end():-1])]
+    else:
         s = s[1:s.rfind(")")]
+    out = []
     i, n = 0, len(s)
     while i < n:
-        m = re.compile(r"\s*([A-Z0-9_]+)\s*\(").match(s, i)
+        m = _TYPE.match(s, i)
         if not m:
             break
-        depth, k, q = 1, m.end(), False
-        while k < n and depth:
-            c = s[k]
-            if c == "'":
-                q = not q
-            elif not q:
-                depth += c == "("
-                depth -= c == ")"
-            k += 1
+        depth, k = 1, n + 1
+        for p in _PAREN.finditer(s, m.end()):
+            depth += {"(": 1, ")": -1}.get(p.group(), 0)
+            if not depth:
+                k = p.end()
+                break
         out.append((m.group(1), s[m.end():k - 1]))
         i = k
     return out
@@ -74,7 +71,7 @@ def _split_types(s):
 
 def _args(s):
     """引数の文字列 → 入れ子のリスト（#番号は ('ref', n)、数は float、文字列・列挙は文字列のまま）"""
-    toks = re.findall(r"'(?:[^']|'')*'|#\d+|\.[A-Z_]+\.|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|[(),$*]|[A-Z_]+", s)
+    toks = _TOKEN.findall(s)
     stack = [[]]
     for t in toks:
         if t == "(":
@@ -95,21 +92,22 @@ def _args(s):
 
 class Step:
     def __init__(self, text):
-        self.e = _entities(text)
+        self.e = _Entities(text)
         self.unit = 25.4 if re.search(r"CONVERSION_BASED_UNIT\s*\(\s*'INCH'", text, re.I) else 1.0
-        self._pa = {}
+        self._pa = {}     # 番号 → 置き方の枠
+        self._read = {}   # (番号, 種類) → 引数。同じ点・向き・頂点を何本もの稜線が使う
 
     def typed(self, n, name):
-        for t, a in self.e.get(n, ()):
-            if t == name:
-                return _args(a)
-        return None
+        key = (n, name)
+        if key not in self._read:
+            self._read[key] = next((_args(a) for t, a in self.e[n] if t == name), None)
+        return self._read[key]
 
     def types(self, n):
-        return [t for t, _ in self.e.get(n, ())]
+        return [t for t, _ in self.e[n]]
 
     def first(self, n):
-        ts = self.e.get(n)
+        ts = self.e[n]
         return (ts[0][0], _args(ts[0][1])) if ts else (None, None)
 
     def point(self, r):
@@ -269,13 +267,12 @@ class Step:
             if n in seen or n in stop:
                 continue
             seen.add(n)
-            for _, a in self.e.get(n, ()):
-                todo.extend(int(m) for m in _REF.findall(a))
+            todo.extend(map(int, _REF.findall(self.e.raw.get(n, ""))))
         return seen
 
     def points(self):
-        reps = {n for n, ts in self.e.items() if any(t.endswith("SHAPE_REPRESENTATION") for t, _ in ts)}
-        edges = [n for n, ts in self.e.items() if ts and ts[0][0] == "EDGE_CURVE"]
+        reps = {n for n, ts in self.e.named("SHAPE_REPRESENTATION") if any(t.endswith("SHAPE_REPRESENTATION") for t, _ in ts)}
+        edges = [n for n, ts in self.e.named("EDGE_CURVE") if ts and ts[0][0] == "EDGE_CURVE"]
         if not edges:
             return None
         # 同じ形の表し方どうし（変換なしの SHAPE_REPRESENTATION_RELATIONSHIP）はひとまとめ、変換つきは子 → 親
@@ -287,7 +284,7 @@ class Step:
                 r = parent[r]
             return r
         links = []   # (子, 親, 変換)
-        for n, ts in self.e.items():
+        for n, ts in self.e.named("REPRESENTATION_RELATIONSHIP"):
             names = [t for t, _ in ts]
             rr = next((_args(a) for t, a in ts if t in ("REPRESENTATION_RELATIONSHIP", "SHAPE_REPRESENTATION_RELATIONSHIP")), None)
             if not rr or len(rr) < 4 or not isinstance(rr[2], tuple) or not isinstance(rr[3], tuple):
@@ -354,7 +351,7 @@ class Step:
                 pts = local
                 while chain:
                     (i1, i2), chain = chain
-                    pts = [self._map(p, i1, i2) for p in pts]
+                    pts = self._map(pts, i1, i2)
                 out.extend(pts)
         # どの表し方にも入らない稜線（組立品の作りが読めないとき）は、そのままの座標で
         for n in edges:
@@ -362,12 +359,15 @@ class Step:
                 out.extend(self.edge_points(n))
         return out or None
 
-    def _map(self, p, i1, i2):
+    def _map(self, pts, i1, i2):
         o1, x1, y1, z1 = self.placement(i1)
         o2, x2, y2, z2 = self.placement(i2)
-        d = [p[i] - o1[i] for i in range(3)]
-        l = (sum(d[i] * x1[i] for i in range(3)), sum(d[i] * y1[i] for i in range(3)), sum(d[i] * z1[i] for i in range(3)))
-        return tuple(o2[i] + l[0] * x2[i] + l[1] * y2[i] + l[2] * z2[i] for i in range(3))
+        out = []
+        for p in pts:
+            d = [p[i] - o1[i] for i in range(3)]
+            l = (sum(d[i] * x1[i] for i in range(3)), sum(d[i] * y1[i] for i in range(3)), sum(d[i] * z1[i] for i in range(3)))
+            out.append(tuple(o2[i] + l[0] * x2[i] + l[1] * y2[i] + l[2] * z2[i] for i in range(3)))
+        return out
 
 
 def all_cartesian(text):

@@ -104,7 +104,42 @@ def netclass_rules(pro_path, net):
     return cls.get("track_width"), cls.get("clearance")
 
 
-def diagnose(board, a, b, net, pro_path):
+class Copper:
+    """基板の銅を層ごとに 1 回だけ集めた物。組ごとに全部の配線の形を聞き直すと、時間が 組 × 配線 で増える"""
+
+    def __init__(self, board):
+        self.keepouts, self.fills, self.items = [], [], collections.defaultdict(list)
+        self.layers = list(board.GetEnabledLayers().CuStack())
+        for z in board.Zones():
+            if z.GetIsRuleArea():
+                if z.GetDoNotAllowTracks():
+                    self.keepouts.append(z)
+            else:
+                self.fills.append(z)
+        for t in board.GetTracks():
+            self._add(t, None)
+        for fp in board.GetFootprints():
+            for p in fp.Pads():
+                self._add(p, p.GetPosition())
+        self.edges = [d for d in board.GetDrawings() if d.GetLayer() == pcbnew.Edge_Cuts]
+
+    def _add(self, it, pad_at):
+        for layer in self.layers:
+            if it.IsOnLayer(layer):
+                box = it.GetBoundingBox()
+                self.items[layer].append((it, it.GetNetname(), it.GetOwnClearance(layer), pad_at,
+                                          box.GetLeft(), box.GetTop(), box.GetRight(), box.GetBottom()))
+
+    def near(self, layer, a, b, half, clear):
+        """a―b の帯に外形の箱が届く物だけ → (物, ネット, 自分のクリアランス, パッドの中心)"""
+        x0, x1, y0, y1 = min(a.x, b.x), max(a.x, b.x), min(a.y, b.y), max(a.y, b.y)
+        for it, net, own, at, left, top, right, bottom in self.items[layer]:
+            d = half + max(clear, own) + 1
+            if left - d <= x1 and right + d >= x0 and top - d <= y1 and bottom + d >= y0:
+                yield it, net, own, at
+
+
+def diagnose(board, copper, a, b, net, pro_path):
     """a, b: 両端の点（VECTOR2I）。net: ネット名。層ごとの妨げ"""
     bds = board.GetDesignSettings()
     w_mm, c_mm = netclass_rules(pro_path, net)
@@ -112,35 +147,26 @@ def diagnose(board, a, b, net, pro_path):
     clear = iu(c_mm) if c_mm else bds.m_MinClearance
     half = width // 2
     seg = pcbnew.SHAPE_SEGMENT(a, b, 0)
-    layers = [l for l in board.GetEnabledLayers().CuStack()]
+    at_edge = any(d.GetEffectiveShape().Collide(seg, half + bds.m_CopperEdgeClearance) for d in copper.edges)
     per_layer = {}
-    for layer in layers:
+    for layer in copper.layers:
         found = collections.defaultdict(list)
         # 配線禁止の区域
-        for z in board.Zones():
-            if z.GetIsRuleArea() and z.GetDoNotAllowTracks() and z.IsOnLayer(layer):
-                if z.Outline().Collide(seg, half):
-                    found["keepout"].append(z.GetZoneName() or "(名前なし)")
-            elif not z.GetIsRuleArea() and z.IsOnLayer(layer) and z.GetNetname() != net and z.GetFilledPolysList(layer).OutlineCount():
+        for z in copper.keepouts:
+            if z.IsOnLayer(layer) and z.Outline().Collide(seg, half):
+                found["keepout"].append(z.GetZoneName() or "(名前なし)")
+        # ほかのネットのベタ・配線・ビア・パッド
+        for z in copper.fills:
+            if z.IsOnLayer(layer) and z.GetNetname() != net and z.GetFilledPolysList(layer).OutlineCount():
                 if z.GetFilledPolysList(layer).Collide(seg, half + clear):
                     found["other_net"].append(item_name(z))
-        # ほかのネットの配線・ビア・パッド
-        for t in board.GetTracks():
-            if t.GetNetname() != net and t.IsOnLayer(layer):
-                if t.GetEffectiveShape(layer).Collide(seg, half + max(clear, t.GetOwnClearance(layer))):
-                    found["other_net"].append(item_name(t))
-        for fp in board.GetFootprints():
-            for p in fp.Pads():
-                if p.GetNetname() != net and p.IsOnLayer(layer):
-                    # 両端のパッド自身は数えない
-                    if p.GetPosition() in (a, b):
-                        continue
-                    if p.GetEffectiveShape(layer).Collide(seg, half + max(clear, p.GetOwnClearance(layer))):
-                        found["other_net"].append(item_name(p))
-        # 基板の外形
-        for d in board.GetDrawings():
-            if d.GetLayer() == pcbnew.Edge_Cuts and d.GetEffectiveShape().Collide(seg, half + bds.m_CopperEdgeClearance):
-                found["board_edge"].append("外形")
+        for it, its_net, own, pad_at in copper.near(layer, a, b, half, clear):
+            if its_net == net or pad_at is not None and pad_at in (a, b):   # 両端のパッド自身は数えない
+                continue
+            if it.GetEffectiveShape(layer).Collide(seg, half + max(clear, own)):
+                found["other_net"].append(item_name(it))
+        if at_edge:
+            found["board_edge"].append("外形")
         per_layer[board.GetLayerName(layer)] = {k: sorted(set(v)) for k, v in found.items()}
     blocked = [l for l, f in per_layer.items() if f]
     free = [l for l, f in per_layer.items() if not f]
@@ -162,7 +188,7 @@ def main():
                                  epilog=__doc__.split("\n", 2)[2])
     ap.add_argument("board")
     ap.add_argument("--json", action="store_true")
-    ap.add_argument("--max", type=int, default=50, help="調べる未配線の組の数の上限（既定 50）")
+    ap.add_argument("--max", type=int, help="調べる未配線の組の数の上限（既定は全部）")
     a = ap.parse_args()
     path = Path(a.board)
     if not path.is_file():
@@ -170,6 +196,7 @@ def main():
         return 2
     unconnected = drc_unconnected(path)
     board = kwork.open_board(path)
+    copper = Copper(board)
     results = []
     for v in unconnected[:a.max]:
         items = v.get("items", [])
@@ -180,7 +207,7 @@ def main():
         pts[0] = near_point(ends[0], pts[1], pts[0])
         pts[1] = near_point(ends[1], pts[0], pts[1])
         net = ends[0].GetNetname() if ends[0] is not None else ""
-        r = diagnose(board, pts[0], pts[1], net, path.with_suffix(".kicad_pro"))
+        r = diagnose(board, copper, pts[0], pts[1], net, path.with_suffix(".kicad_pro"))
         r["ends"] = [item_name(e) if e is not None else i.get("description", "") for e, i in zip(ends, items)]
         results.append(r)
     if a.json:
@@ -188,7 +215,7 @@ def main():
                   ensure_ascii=False, indent=1)
         print()
     else:
-        print(f"未配線: {len(unconnected)} 組" + (f"（先頭 {a.max} 組を調べた）" if len(unconnected) > a.max else ""))
+        print(f"未配線: {len(unconnected)} 組" + (f"（先頭 {a.max} 組を調べた）" if a.max is not None and len(unconnected) > a.max else ""))
         for r in results:
             print(f"- {r['ends'][0]} ― {r['ends'][1]}  [{r['net']}]  {r['length_mm']}mm"
                   f"（幅 {r['track_width_mm']} / クリアランス {r['clearance_mm']}）")

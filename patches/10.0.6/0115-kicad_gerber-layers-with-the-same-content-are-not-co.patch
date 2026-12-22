@@ -1,0 +1,105 @@
+From 07cda77951f9d26cc25f05e685e0737fc3e32296 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Tue, 22 Dec 2026 23:50:42 +0900
+Subject: [PATCH 115/115] kicad_gerber: layers with the same content are not
+ compared, a changed layer is compared once
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ gerbview/kicad_gerber_main.cpp | 41 +++++++++++++++++++++++++++++-----
+ 1 file changed, 36 insertions(+), 5 deletions(-)
+
+diff --git a/gerbview/kicad_gerber_main.cpp b/gerbview/kicad_gerber_main.cpp
+index e1bc827e2..731fb3e69 100644
+--- a/gerbview/kicad_gerber_main.cpp
++++ b/gerbview/kicad_gerber_main.cpp
+@@ -14,6 +14,7 @@
+  */
+ 
+ #include <cstdio>
++#include <fstream>
+ #include <cstdlib>
+ #include <cmath>
+ #include <map>
+@@ -336,11 +337,42 @@ struct DIFF_OUT
+ };
+ 
+ 
++// 書き出した日時・ソフト・プロジェクト名の行を除いた中身
++static std::string drawnContent( const wxString& aPath )
++{
++    std::ifstream in( aPath.fn_str(), std::ios::binary );
++    std::string   line, all;
++
++    while( std::getline( in, line ) )
++    {
++        bool about = line.rfind( "G04 Created by", 0 ) == 0 || line.rfind( "; DRILL file", 0 ) == 0;
++
++        for( const char* word : { "TF.CreationDate", "TF.GenerationSoftware", "TF.ProjectId" } )
++            about = about || line.find( word ) != std::string::npos;
++
++        if( !about )
++            all += line + '\n';
++    }
++
++    return all;
++}
++
++
+ static DIFF_OUT diffFiles( const wxString& aRef, const wxString& aCmp, const wxString& aPng, int aDpi,
+-                           const wxString& aTitle )
++                           const wxString& aTitle, bool aPngAlways )
+ {
+     DIFF_OUT out;
+     auto     ref = loadImage( aRef );
++
++    // 中身が同じ層は、差をとるまでもない(1 層だけ変えた基板でも、前は全部の層で図形どうしの差をとっていた)
++    if( ref && !aPngAlways && drawnContent( aRef ) == drawnContent( aCmp ) )
++    {
++        out.res.overlapArea = ConvertGerberToPolySet( ref.get() ).Area() * 1e-10;
++        out.res.referenceArea = out.res.comparisonArea = out.res.overlapArea;
++        out.ok = true;
++        return out;
++    }
++
+     auto     cmp = loadImage( aCmp );
+ 
+     if( !ref || !cmp )
+@@ -356,7 +388,7 @@ static DIFF_OUT diffFiles( const wxString& aRef, const wxString& aCmp, const wxS
+     out.regions = findRegions( out.res.additions, out.res.removals, 0.0005 );
+     out.ok = true;
+ 
+-    if( !aPng.IsEmpty() )
++    if( !aPng.IsEmpty() && ( aPngAlways || !out.regions.empty() ) )
+         renderDiffPng( out.res, pr, pc, out.regions, aTitle, aPng, aDpi );
+ 
+     return out;
+@@ -468,7 +500,7 @@ static int cmdDirDiff( const wxString& aRefDir, const wxString& aCmpDir, const w
+ 
+         wxString png = wxFileName( aOutDir, wxFileName( n ).GetName() + wxS( "_" ) + ext + wxS( "_diff.png" ) )
+                                .GetFullPath();
+-        DIFF_OUT d = diffFiles( fr.GetFullPath(), fc.GetFullPath(), wxEmptyString, aDpi, n );
++        DIFF_OUT d = diffFiles( fr.GetFullPath(), fc.GetFullPath(), png, aDpi, n, false );   // 差がある層だけ画像にする
+ 
+         if( !d.ok )
+         {
+@@ -485,7 +517,6 @@ static int cmdDirDiff( const wxString& aRefDir, const wxString& aCmpDir, const w
+         if( !d.regions.empty() )
+         {
+             changed++;
+-            diffFiles( fr.GetFullPath(), fc.GetFullPath(), png, aDpi, n );   // 差がある層だけ画像にする
+             details += wxS( "\n## " ) + n + wxS( "\n\n![](" ) + wxFileName( png ).GetFullName() + wxS( ")\n\n" );
+ 
+             for( size_t i = 0; i < d.regions.size() && i < 30; i++ )
+@@ -569,7 +600,7 @@ int main( int argc, char** argv )
+     else if( cmd == "diff" && pos.size() == 2 )
+     {
+         wxString a = wxString::FromUTF8( pos[0] ), b = wxString::FromUTF8( pos[1] );
+-        DIFF_OUT d = diffFiles( a, b, png, dpi, wxFileName( a ).GetFullName() + wxS( " → " ) + wxFileName( b ).GetFullName() );
++        DIFF_OUT d = diffFiles( a, b, png, dpi, wxFileName( a ).GetFullName() + wxS( " → " ) + wxFileName( b ).GetFullName(), !png.IsEmpty() );
+ 
+         if( !d.ok )
+         {
+-- 
+2.43.0
+

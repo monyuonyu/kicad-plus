@@ -29,6 +29,7 @@ try:
 except ImportError:
     pass
 import collections
+import concurrent.futures
 import json
 import os
 import re
@@ -308,9 +309,8 @@ def vkey(v):
     return (v.get("type"), round(p.get("x", 0), 2), round(p.get("y", 0), 2))
 
 
-def stale_zones(board, drc_refilled):
+def stale_zones(before, drc_refilled):
     """塗り直しの前後で DRC の結果が違えば、ベタが古い"""
-    before = run_drc(board, refill=False)
     a = collections.Counter(vkey(v) for v in before.get("violations", []) + before.get("unconnected_items", []))
     b = collections.Counter(vkey(v) for v in drc_refilled.get("violations", []) + drc_refilled.get("unconnected_items", []))
     gone, new = a - b, b - a
@@ -417,18 +417,20 @@ def main():
         sys.stderr.write(f"基板がない: {board}\n")
         return 2
 
-    d = run_drc(board, refill=a.refill or a.strict or a.stale)
+    if a.strict or a.stale:   # 塗り直しの前と後を同時に
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            d, before = pool.map(lambda refill: run_drc(board, refill), (True, False))
+    else:
+        d = run_drc(board, refill=a.refill)
     spelling = mark_spelling(d)
     strict, note = None, None
-    if a.strict:
-        tree = sx.read(board)
-        load_net_names(tree)
-        narrow, note = narrow_tracks(tree, board.with_suffix(".kicad_pro"))
-        strict = netless_pads(tree, schematic_pins(board)) + narrow + stale_zones(board, d)
-    elif a.stale:
-        strict = stale_zones(board, d)
     tree = sx.read(board)
     load_net_names(tree)
+    if a.strict:
+        narrow, note = narrow_tracks(tree, board.with_suffix(".kicad_pro"))
+        strict = netless_pads(tree, schematic_pins(board)) + narrow + stale_zones(before, d)
+    elif a.stale:
+        strict = stale_zones(before, d)
     load_owners(tree)
     lib = split_library(d)  # stale_zones は分ける前の全部で比べる
     beyond, unsure = outside_board(board)

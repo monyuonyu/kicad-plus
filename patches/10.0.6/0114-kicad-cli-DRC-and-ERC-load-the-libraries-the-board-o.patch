@@ -1,0 +1,140 @@
+From c3f5d433971a8623d52bd693eebc547a8f9cc3ad Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Tue, 22 Dec 2026 23:40:35 +0900
+Subject: [PATCH 114/115] kicad-cli: DRC and ERC load the libraries the board
+ or schematic uses, not all of them
+
+Reading all the standard footprint or symbol libraries took longer than the
+check itself: 6 to 13 s on every run, even of a board with ten parts.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ common/libraries/library_manager.cpp | 21 +++++++++++++++++++++
+ eeschema/eeschema_jobs_handler.cpp   | 14 ++++++++++++--
+ include/libraries/library_manager.h  |  8 ++++++++
+ pcbnew/pcbnew_jobs_handler.cpp       | 10 ++++++++--
+ 4 files changed, 49 insertions(+), 4 deletions(-)
+
+diff --git a/common/libraries/library_manager.cpp b/common/libraries/library_manager.cpp
+index 910d4b079..d29dca573 100644
+--- a/common/libraries/library_manager.cpp
++++ b/common/libraries/library_manager.cpp
+@@ -1789,6 +1789,18 @@ std::optional<LIB_STATUS> LIBRARY_MANAGER_ADAPTER::GetLibraryStatus( const wxStr
+ 
+ 
+ void LIBRARY_MANAGER_ADAPTER::AsyncLoad()
++{
++    asyncLoad( nullptr );
++}
++
++
++void LIBRARY_MANAGER_ADAPTER::AsyncLoad( const std::set<wxString>& aNicknames )
++{
++    asyncLoad( &aNicknames );
++}
++
++
++void LIBRARY_MANAGER_ADAPTER::asyncLoad( const std::set<wxString>* aNicknames )
+ {
+     std::unique_lock<std::mutex> asyncLock( m_loadMutex, std::try_to_lock );
+ 
+@@ -1810,6 +1822,15 @@ void LIBRARY_MANAGER_ADAPTER::AsyncLoad()
+ 
+     std::vector<LIBRARY_TABLE_ROW*> rows = m_manager.Rows( Type() );
+ 
++    if( aNicknames )
++    {
++        std::erase_if( rows,
++                       [&]( const LIBRARY_TABLE_ROW* aRow )
++                       {
++                           return !aNicknames->contains( aRow->Nickname() );
++                       } );
++    }
++
+     m_loadTotal.store( rows.size() );
+     m_loadCount.store( 0 );
+ 
+diff --git a/eeschema/eeschema_jobs_handler.cpp b/eeschema/eeschema_jobs_handler.cpp
+index 7536e8eb7..66f96fda7 100644
+--- a/eeschema/eeschema_jobs_handler.cpp
++++ b/eeschema/eeschema_jobs_handler.cpp
+@@ -1350,9 +1350,19 @@ int EESCHEMA_JOBS_HANDLER::JobSchErc( JOB* aJob )
+     std::shared_ptr<SHEETLIST_ERC_ITEMS_PROVIDER> markersProvider =
+             std::make_shared<SHEETLIST_ERC_ITEMS_PROVIDER>( sch );
+ 
+-    // Running ERC requires libraries be loaded, so make sure they have been
++    // Running ERC requires the libraries of the schematic's symbols be loaded, so make sure they
++    // have been
++    std::set<wxString> usedLibraries;
++    SCH_SCREENS        screens( sch->Root() );
++
++    for( SCH_SCREEN* screen = screens.GetFirst(); screen; screen = screens.GetNext() )
++    {
++        for( SCH_ITEM* item : screen->Items().OfType( SCH_SYMBOL_T ) )
++            usedLibraries.insert( static_cast<SCH_SYMBOL*>( item )->GetLibId().GetLibNickname() );
++    }
++
+     SYMBOL_LIBRARY_ADAPTER* adapter = PROJECT_SCH::SymbolLibAdapter( &sch->Project() );
+-    adapter->AsyncLoad();
++    adapter->AsyncLoad( usedLibraries );
+     adapter->BlockUntilLoaded();
+ 
+     ERC_TESTER ercTester( sch );
+diff --git a/include/libraries/library_manager.h b/include/libraries/library_manager.h
+index 56ca0aec9..fb8f9430a 100644
+--- a/include/libraries/library_manager.h
++++ b/include/libraries/library_manager.h
+@@ -24,6 +24,7 @@
+ #include <future>
+ #include <memory>
+ #include <mutex>
++#include <set>
+ #include <shared_mutex>
+ 
+ #include <kicommon.h>
+@@ -148,6 +149,10 @@ public:
+     /// Loads all available libraries for this adapter type in the background
+     void AsyncLoad();
+ 
++    /// Loads the named libraries only. A command line check needs the few libraries its board or
++    /// schematic uses; reading all the standard ones took longer than the check itself.
++    void AsyncLoad( const std::set<wxString>& aNicknames );
++
+     virtual std::optional<LIB_STATUS> LoadOne( LIB_DATA* aLib ) = 0;
+ 
+     /// Returns async load progress between 0.0 and 1.0, or nullopt if load is not in progress
+@@ -217,6 +222,9 @@ protected:
+     /// Aborts any async load in progress; blocks until fully done aborting
+     void abortLoad();
+ 
++    /// Loads the libraries in the background: those named, or all of them for nullptr
++    void asyncLoad( const std::set<wxString>* aNicknames );
++
+     /// Aborts pending loads and resets every project-scope cache entry in place
+     /// (plugin and row cleared, status returned to INVALID) while preserving the
+     /// nickname keys. Keeping the keys acts as a sentinel: fetchIfLoaded() finds
+diff --git a/pcbnew/pcbnew_jobs_handler.cpp b/pcbnew/pcbnew_jobs_handler.cpp
+index f8b9e62ba..e0ad6d1f1 100644
+--- a/pcbnew/pcbnew_jobs_handler.cpp
++++ b/pcbnew/pcbnew_jobs_handler.cpp
+@@ -2313,9 +2313,15 @@ int PCBNEW_JOBS_HANDLER::JobExportDrc( JOB* aJob )
+     if( !drcJob->m_variant.IsEmpty() )
+         brd->SetCurrentVariant( drcJob->m_variant );
+ 
+-    // Running DRC requires libraries be loaded, so make sure they have been
++    // Running DRC requires the libraries of the board's footprints be loaded, so make sure they
++    // have been
++    std::set<wxString> usedLibraries;
++
++    for( const FOOTPRINT* footprint : brd->Footprints() )
++        usedLibraries.insert( footprint->GetFPID().GetLibNickname() );
++
+     FOOTPRINT_LIBRARY_ADAPTER* adapter = PROJECT_PCB::FootprintLibAdapter( brd->GetProject() );
+-    adapter->AsyncLoad();
++    adapter->AsyncLoad( usedLibraries );
+     adapter->BlockUntilLoaded();
+ 
+     if( drcJob->GetConfiguredOutputPath().IsEmpty() )
+-- 
+2.43.0
+

@@ -94,6 +94,39 @@ class Canvas:
         """mm → 画素"""
         return ((x - self.x0) * self.scale, (y - self.y0) * self.scale)
 
+    def outline(self, chain):
+        """多角形の頂点を画素で。描く時間は辺の数 × 高さなので、前の点から 1/8 画素も動かない点は省く
+        （塗ったベタの丸い角は、見分けのつかない細かさの辺が何千本もある）"""
+        k = self.scale / pcbnew.PCB_IU_PER_MM
+        ox, oy = self.x0 * self.scale, self.y0 * self.scale
+        pts = []
+        for i in range(chain.PointCount()):
+            v = chain.CPoint(i)
+            x, y = v.x * k - ox, v.y * k - oy
+            if not pts or abs(x - pts[-1][0]) > 0.125 or abs(y - pts[-1][1]) > 0.125:
+                pts.append((x, y))
+        return pts
+
+    def fill(self, polys, color):
+        """塗ったベタ。穴はスリットで外形につないだ 1 本の線（何万もの辺）になっていて、そのまま描くと 1 枚で数秒かかる。
+        穴に戻して型紙に外形と穴を描き、型紙どおりに塗る"""
+        polys = pcbnew.SHAPE_POLY_SET(polys)
+        try:
+            polys.Unfracture()
+        except TypeError:   # 8.0
+            polys.Unfracture(pcbnew.SHAPE_POLY_SET.PM_FAST)
+        mask = Image.new("L", (self.w, self.h), 0)
+        d = ImageDraw.Draw(mask)
+        for i in range(polys.OutlineCount()):
+            pts = self.outline(polys.Outline(i))
+            if len(pts) > 2:
+                d.polygon(pts, fill=255)
+            for k in range(polys.HoleCount(i)):
+                pts = self.outline(polys.Hole(i, k))
+                if len(pts) > 2:
+                    d.polygon(pts, fill=0, outline=255)   # 穴の縁の画素は銅
+        self.img.paste(color[:3], mask=mask)
+
     def px(self, mm_len):
         return max(1, int(mm_len * self.scale))
 
@@ -192,18 +225,13 @@ def main():
         for l in cu:
             if not z.IsOnLayer(l):
                 continue
-            polys = z.GetFilledPolysList(l)
-            for i in range(polys.OutlineCount()):
-                o = polys.Outline(i)
-                pts = [c.p(mm(o.CPoint(k).x), mm(o.CPoint(k).y)) for k in range(o.PointCount())]
-                if len(pts) > 2:
-                    base = HIGHLIGHT if a.net and picked(z.GetNetname()) else color[l]
-                    c.d.polygon(pts, fill=fade(base, 0.82 if not (a.net and picked(z.GetNetname())) else 0.6))
+            hi = a.net and picked(z.GetNetname())
+            c.fill(z.GetFilledPolysList(l), fade(HIGHLIGHT if hi else color[l], 0.6 if hi else 0.82))
     # 配線禁止の区域（斜線の代わりに枠）
     for z in board.Zones():
         if z.GetIsRuleArea():
             o = z.Outline().Outline(0)
-            pts = [c.p(mm(o.CPoint(k).x), mm(o.CPoint(k).y)) for k in range(o.PointCount())]
+            pts = c.outline(o)
             if len(pts) > 2:
                 c.d.polygon(pts, fill=(120, 0, 160, 40), outline=(120, 0, 160))
     # 外形
@@ -224,7 +252,7 @@ def main():
     for poly in edges:
         for i in range(poly.OutlineCount()):
             o = poly.Outline(i)
-            pts = [c.p(mm(o.CPoint(k).x), mm(o.CPoint(k).y)) for k in range(o.PointCount())]
+            pts = c.outline(o)
             if len(pts) > 1:
                 c.d.line(pts + [pts[0]], fill=EDGE, width=2)
     # 配線（裏から）
@@ -250,7 +278,7 @@ def main():
             hi = a.net and picked(p.GetNetname())
             for i in range(poly.OutlineCount()):
                 o = poly.Outline(i)
-                pts = [c.p(mm(o.CPoint(k).x), mm(o.CPoint(k).y)) for k in range(o.PointCount())]
+                pts = c.outline(o)
                 if len(pts) > 2:
                     c.d.polygon(pts, fill=HIGHLIGHT if hi else fade(PAD, dim))
     # ビア
@@ -267,7 +295,7 @@ def main():
                 yard = fp.GetCourtyard(lay)
                 for i in range(yard.OutlineCount()):
                     o = yard.Outline(i)
-                    pts = [c.p(mm(o.CPoint(k).x), mm(o.CPoint(k).y)) for k in range(o.PointCount())]
+                    pts = c.outline(o)
                     if len(pts) > 2:
                         c.d.line(pts + pts[:1], fill=(90, 90, 200) if lay == pcbnew.F_CrtYd else (200, 120, 60), width=1)
         f = font(max(10, c.px(1.0)))

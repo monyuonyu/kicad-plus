@@ -112,7 +112,7 @@ t_diff_fails() {   # 前は製造データも 3D 画像も出せないまま「�
   rc_is 0 kicad-plus fabdiff "$W/基板.kicad_pcb" "$W/基板.kicad_pcb" "$W/比較"; said '差のあったファイル: 0'
   [ "$(kicad-cli-plus version 2>/dev/null | tail -1 | cut -d. -f1)" -ge 10 ] || return 0   # KiCad 8 の kicad-cli に pcb render は無い
   rc_is 2 kicad-plus renderdiff "$W/基板.kicad_pcb"
-  rc_is 2 kicad-plus renderdiff "$W/途中.kicad_pcb" "$W/基板.kicad_pcb" top "$W/r.png"; said '比べられない'
+  rc_is 2 kicad-plus renderdiff "$W/途中.kicad_pcb" "$W/基板.kicad_pcb" top "$W/r.png"; said '基板を読めない'
   rc_is 2 kicad-plus renderdiff "$W/基板.kicad_pcb" "$W/基板.kicad_pcb" 上 "$W/r.png"; said '視点'
   rc_is 4 kicad-plus renderdiff "$W/基板.kicad_pcb" "$W/基板.kicad_pcb" top "$W/r.知らない"; ! grep -q '^→' "$W/log" || die "書けたと言った"
   rc_is 0 kicad-plus renderdiff --help; said 'renderdiff'
@@ -121,7 +121,9 @@ t_diff_fails() {   # 前は製造データも 3D 画像も出せないまま「�
 
 t_review_honest() {   # 前は DRC の行が無いまま終了コード 0、シルク（.gto）だけの違いは「0/3 ファイル」
   board 基板; head -c 60000 in.kicad_pcb > "$W/途中.kicad_pcb"; mkdir "$W/新"; cp in.kicad_pro "$W/新/基板.kicad_pro"
-  rc_is 1 kicad-plus review "$W/途中.kicad_pcb" --out "$W/報告1"; said '要確認  DRC: 実行できない'; said '要確認  3D 画像'
+  rc_is 2 kicad-plus review "$W/途中.kicad_pcb" --out "$W/報告1"; said '基板を読めない'; [ ! -e "$W/報告1" ] || die "読めない基板の報告を作った"
+  mkdir "$W/偽"; printf '#!/bin/sh\nexit 1\n' > "$W/偽/kicad-cli-plus"; cp "$W/偽/kicad-cli-plus" "$W/偽/kicad-plus"; chmod +x "$W/偽/"*   # 基板は読めるが、KiCad の命令が動かない
+  rc_is 1 env PATH="$W/偽:$PATH" python3 "$KICAD_LOCAL_HOME/tools/review.py" "$W/基板.kicad_pcb" --out "$W/報告1"; said '要確認  DRC: 実行できない'; said '要確認  3D 画像'
   rc_is 2 kicad-plus review "$W/無い.kicad_pcb" --out "$W/報告2"; said '設計'
   rc_is 0 kicad-plus silkfix "$W/基板.kicad_pcb" "$W/新/基板.kicad_pcb" R1 --r 20
   rc_is 1 kicad-plus review "$W/新/基板.kicad_pcb" "$W/基板.kicad_pcb" --out "$W/報告3"; said '製造データの差: 1/5 ファイル(F_Silkscreen)'

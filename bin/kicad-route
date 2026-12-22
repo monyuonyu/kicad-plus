@@ -37,6 +37,8 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || { echo "kicad-plus route: --instructions に書き出すファイルの名前が要る（使い方は kicad-plus route --help）" >&2; exit 2; }
       opts+=("$1" "$2"); shift 2 ;;
     -h|--help|--*) opts+=("$1"); shift ;;
+    # 出力は 2 番目の引数で書く。-o などは、下の readlink が自分のオプションと取って分からない文を出した
+    -?*) echo "kicad-plus route: 引数の誤り: 知らない引数: $1（出力のファイルは 2 番目に書く。使い方は kicad-plus route --help）" >&2; exit 2 ;;
     *) pos+=("$1"); shift ;;
   esac
 done

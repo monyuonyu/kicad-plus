@@ -213,14 +213,43 @@ print("(先頭が ! の項目が要確認。ライブラリ差分・シルクの
 PY
 }
 
+kicad_words() {  # kicad-cli の失敗の文を日本語に(tools/oserr.py)
+  tail -3 "$1" | python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import oserr; print(oserr.cli(sys.stdin.read()))' "$KICAD_LOCAL_HOME/tools"
+}
+
 two_boards() {  # fabdiff・renderdiff の引数の確かめ: 命令の名前 基板A 基板B ...
   local name=$1; shift
   case " $* " in *" -h "*|*" --help "*) usage | grep -A 4 "^  kicad-plus $name "; exit 0 ;; esac
   [ $# -ge 2 ] || { echo "使い方: kicad-plus $name <基板A> <基板B> ...（kicad-plus help で全部）" >&2; exit 2; }
-  local f; for f in "$1" "$2"; do [ -f "$f" ] || { echo "基板がない: $f" >&2; exit 2; }; done
+  local f; for f in "$@"; do case "$f" in -*) echo "kicad-plus $name: 知らない引数: $f" >&2; exit 2 ;; esac; done
+  for f in "$1" "$2"; do
+    [ -f "$f" ] || { echo "基板がない: $f" >&2; exit 2; }
+    python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import kwork; kwork.need_board(sys.argv[2])' "$KICAD_LOCAL_HOME/tools" "$f" || exit 2
+  done
 }
 
 cmd=${1:-help}; shift || true
+# --json を付けた命令が、JSON を書く前に終わったとき（基板が無い・読めない・引数の誤りなど）も、標準出力を JSON にする:
+# {"ok": false, "exit_code": 2, "error": "…"}。呼ぶ側が空の出力で困らないように。標準エラーの文はそのまま
+if [ -z "${KICAD_PLUS_JSON:-}" ]; then
+  for a in "$@"; do
+    [ "$a" = --json ] || continue
+    case "$cmd" in cli|gui|pcbnew|eeschema|python|gerber) break ;; esac
+    t=$(mktemp -d) || break; trap 'rm -rf "$t"' EXIT
+    KICAD_PLUS_JSON=1 "$0" "$cmd" "$@" 2>&1 >"$t/out" | tee "$t/err" >&2
+    rc=${PIPESTATUS[0]}
+    cat "$t/out"
+    if [ "$rc" -ne 0 ] && [ ! -s "$t/out" ]; then
+      python3 - "$rc" "$t/err" <<'PY'
+import json, sys
+lines = [l.strip() for l in open(sys.argv[2], encoding="utf-8", errors="replace") if l.strip()]
+wrong = [l.split("引数の誤り: ", 1)[1] for l in lines if "引数の誤り: " in l]
+print(json.dumps({"ok": False, "exit_code": int(sys.argv[1]), "error": wrong[-1] if wrong else "\n".join(lines[-5:]) or "わけは出ていない"}, ensure_ascii=False, indent=1))
+PY
+    fi
+    exit "$rc"
+  done
+fi
 case "$cmd" in
   help|-h|--help) usage ;;
   version|--version|-V)
@@ -295,7 +324,7 @@ case "$cmd" in
       # 書き出せなければ比べない（前は失敗を捨て、空どうしを比べて「差のあったファイル: 0」と終了コード 0 だった）
       (cd "$t/$k" && kicad-cli-plus pcb export gerbers --board-plot-params -o gbr/ board.kicad_pcb >log 2>&1 \
                   && kicad-cli-plus pcb export drill -o gbr/ board.kicad_pcb >log 2>&1) \
-        || { echo "製造データを書き出せないので比べられない: $src" >&2; tail -3 "$t/$k/log" >&2; exit 2; }
+        || { echo "製造データを書き出せないので比べられない: $src" >&2; kicad_words "$t/$k/log" >&2; exit 2; }
       [ -n "$(ls "$t/$k/gbr")" ] || { echo "製造データが 1 つも出ない（出力設定の層の選び方を確かめる）: $src" >&2; exit 2; }
     done
     mkdir -p "$out" || exit 4
@@ -325,7 +354,7 @@ case "$cmd" in
     for k in a b; do
       src=$([ $k = a ] && echo "$a" || echo "$b")
       kicad-cli-plus pcb render --side "$side" -w 1600 -h 1200 -o "$t/$k.png" "$src" >"$t/log" 2>&1 && [ -s "$t/$k.png" ] \
-        || { echo "3D 画像を描けないので比べられない: $src" >&2; tail -3 "$t/log" >&2; exit 2; }
+        || { echo "3D 画像を描けないので比べられない: $src" >&2; kicad_words "$t/log" >&2; exit 2; }
     done
     mkdir -p "$(dirname "$out")" || exit 4
     python3 - "$t/a.png" "$t/b.png" "$out" "$(basename "$a")" "$(basename "$b")" <<'PY'
@@ -339,8 +368,17 @@ hl=Image.composite(Image.blend(b,tint,0.55),base,d)
 # 変わった所を枠で囲む
 box=d.getbbox()
 W,H=a.size; out=Image.new("RGB",(W*3,H+50),"white"); dr=ImageDraw.Draw(out)
-try: f=ImageFont.truetype("/usr/share/fonts/opentype/ipaexfont-gothic/ipaexg.ttf",30)
-except Exception: f=None
+import subprocess
+def fonts():   # 日本語の字のあるフォント（IPAex が無い機械では □ になっていた）
+    yield "/usr/share/fonts/opentype/ipaexfont-gothic/ipaexg.ttf",0
+    try: r=subprocess.run(["fc-match","-f","%{file}|%{index}","sans:lang=ja"],capture_output=True,text=True).stdout.split("|")
+    except OSError: r=[]
+    if len(r)==2 and r[1].isdigit(): yield r[0],int(r[1])
+    for n in ("NotoSansCJK-Regular.ttc","meiryo.ttc","YuGothM.ttc","msgothic.ttc"): yield n,0
+f=None
+for name,k in fonts():
+    try: f=ImageFont.truetype(name,30,index=k); break
+    except Exception: pass
 for i,(im,t) in enumerate(((a,"A: "+sys.argv[4]),(b,"B: "+sys.argv[5]),(hl,"差分(変わった所を桃色)"))):
     out.paste(im,(i*W,50)); dr.text((i*W+10,8),t,fill="black",font=f)
 n=sum(1 for p in d.getdata() if p)

@@ -181,6 +181,68 @@ def drc_parity(sch, pcb, pro):
                  "items": [i.get("description") for i in v.get("items", [])]} for v in d.get("schematic_parity", [])]
 
 
+def is_via(t):
+    return t.Type() == pcbnew.PCB_VIA_T
+
+
+def count_words(n):
+    return f"{n['track'] + n['via']} 本" + (f"（うちビア {n['via']} 個）" if n["via"] else "")
+
+
+def ends_on(b, f):
+    """[(配線, その端)]: 部品 f の端子の上で終わっている配線"""
+    pads = list(f.Pads())
+    return [(t, at) for t in b.GetTracks() if not is_via(t) for at in (t.GetStart(), t.GetEnd())
+            if any(p.GetNetname() == t.GetNetname() and p.IsOnLayer(t.GetLayer()) and p.HitTest(at) for p in pads)]
+
+
+def trim(b, loose):
+    """部品が無くなって宙に浮いた配線の端から、ほかの配線・端子・ベタにつながる所まで消す → 消した数"""
+    gone, dead = {"track": 0, "via": 0}, set()
+
+    def held(net, layers, at, me):
+        """at に、me のほかに同じネットの銅がある"""
+        for f in b.GetFootprints():
+            if any(p.GetNetname() == net and any(p.IsOnLayer(k) for k in layers) and p.HitTest(at) for p in f.Pads()):
+                return True
+        for z in b.Zones():
+            if z.GetNetname() == net and any(z.IsOnLayer(k) and z.HitTestFilledArea(k, at) for k in layers):
+                return True
+        return any(t.GetNetname() == net and str(t.m_Uuid.AsString()) not in dead and t is not me
+                   and str(t.m_Uuid.AsString()) != str(me.m_Uuid.AsString())
+                   and any(t.IsOnLayer(k) for k in layers) and t.HitTest(at) for t in b.GetTracks())
+
+    left = list(loose)
+    while left:
+        t, at = left.pop()
+        key = str(t.m_Uuid.AsString())
+        if key in dead:
+            continue
+        layers = [k for k in b.GetEnabledLayers().CuStack() if t.IsOnLayer(k)]
+        net = t.GetNetname()
+        if is_via(t):   # ビアは、つながる物が 1 つの層だけになったら要らない
+            if sum(held(net, [k], at, t) for k in layers) > 1:
+                continue
+        elif held(net, layers, at, t):
+            continue
+        dead.add(key)
+        gone["via" if is_via(t) else "track"] += 1
+        ends = [t.GetPosition()] if is_via(t) else [p for p in (t.GetStart(), t.GetEnd()) if p != at]
+        for p in ends:
+            for o in b.GetTracks():
+                if o.GetNetname() != net or str(o.m_Uuid.AsString()) in dead or not any(o.IsOnLayer(k) for k in layers):
+                    continue
+                if is_via(o):
+                    if o.HitTest(p):
+                        left.append((o, o.GetPosition()))
+                else:
+                    left += [(o, e) for e in (o.GetStart(), o.GetEnd()) if t.HitTest(e)]
+    for t in list(b.GetTracks()):
+        if str(t.m_Uuid.AsString()) in dead:
+            b.Remove(t)
+    return gone
+
+
 def main():
     ap = argparse.ArgumentParser(prog="kicad-plus pcbsync",
                                  description="回路図の変更を基板に反映する(画面の「回路図から基板を更新」F8 の画面なし版)")
@@ -234,6 +296,7 @@ def main():
     # その版の kicad-plus のビルド（KICAD_PLUS_BUILD_<版>）があればそれで流し直し、無ければ書かずに止める
     # （--allow-format-upgrade で新しい形式で書く）。書いたあとの文字の置き換えで古い形式に戻すのは、
     # 形式の違い（層の名前・欄・属性の書き方）を全部は戻せないので、しない
+    kwork.need_board(a.pcb)
     fv, wv = kwork.file_version(a.pcb), int(getattr(pcbnew, "SEXPR_BOARD_FILE_VERSION", 0) or 0)
     upgrade = None
     if fv and wv and fv < wv and not a.dry_run:
@@ -313,6 +376,7 @@ def main():
 
     changed_val = []
     swapped = []
+    loose = []   # 消した・差し替えた部品の端子に付いていた配線の端
     for ref, c in comps.items():
         f = fps.get(ref)
         if not f:
@@ -340,6 +404,7 @@ def main():
                     nf.SetPosition(f.GetPosition())
                     nf.SetOrientation(f.GetOrientation())
                     oldnets = {p.GetNumber(): nname(p) for p in f.Pads()}
+                    loose += ends_on(b, f)
                     b.Remove(f)
                     b.Add(nf)
                     for p in nf.Pads():
@@ -389,6 +454,7 @@ def main():
         say(f"  基板にだけある部品: {r}" + ("(消した)" if a.delete else ""))
         rep["deleted" if a.delete else "extra"].append(r)
         if a.delete:
+            loose += ends_on(b, fps[r])
             b.Remove(fps[r])
 
     after = {}
@@ -396,15 +462,7 @@ def main():
         for p in f.Pads():
             if nname(p):
                 after.setdefault(nname(p), set()).add(f"{f.GetReference()}.{p.GetNumber()}")
-    # 端子の組が変わったネットの配線を消す(新しい部品が加わっただけのネットは、既存の配線を残してよい)
     newrefs = set(added)
-    # 差し替えた部品につながる配線は、端子の位置が変わるので消す
-    for ref in swapped:
-        nets = {nname(p) for p in fps[ref].Pads() if nname(p) and nname(p) not in ("GND", "/GND")}
-        for t in list(b.GetTracks()):
-            if t.GetNetname() in nets:
-                b.Remove(t)
-        say(f"  {ref} のネット {', '.join(sorted(show(n) for n in nets))} の配線を消した(GND はベタなので残す)")
     # 名前だけが変わったネット（端子の組が同じ。生成元の NC_J_USB_SBU1 → 回路図の unconnected-(J_USB-SBU1-PadA8)
     # など）は、配線・ビア・ベタを新しい名前に移す（消して引き直す必要はない）
     renamed = {}
@@ -429,22 +487,38 @@ def main():
             else:
                 say(f"  ネット名 {show(o)} → {show(n)}（つながりは同じ。配線は残した）")
     rep["renamed_nets"] = [{"old": o, "new": n} for o, n in sorted(renamed.items())]
-    redo = []
+    # 残る端子が別のネットへ移ったネットは、配線を残すと短絡するので消す。端子が減っただけ・増えただけのネットの
+    # 配線は残す（前は部品を 1 個消すと、つながっていた電源や GND の配線とビアが全部消えた。試用の報告 2026-12-22）
+    now = {x: n for n, ps in after.items() for x in ps}
+    here = {f"{f.GetReference()}.{p.GetNumber()}" for f in b.GetFootprints() for p in f.Pads()}
+    redo, moved = [], set()
     for net in (set(before) | set(after)) - set(renamed) - set(renamed.values()):
-        old = before.get(net, set())
-        new = {x for x in after.get(net, set()) if x.split(".")[0] not in newrefs}
-        if old != new or (after.get(net, set()) - old):
+        old, new = before.get(net, set()), after.get(net, set())
+        if any(x in here and now.get(x) != net for x in old):
+            moved.add(net)
+        # （端子が 1 つだけのネットは引くものが無い）
+        if len(new) > 1 and (new - old or net in moved or any(x.split(".")[0] in swapped for x in new)):
             redo.append(net)
-    removed = 0
+    gone = {"track": 0, "via": 0}
     for t in list(b.GetTracks()):
-        if t.GetNetname() in redo:
-            old = before.get(t.GetNetname(), set())
-            new = {x for x in after.get(t.GetNetname(), set()) if x.split(".")[0] not in newrefs}
-            if old != new:   # 既存の端子どうしのつながりが変わった → 残すと短絡
-                b.Remove(t)
-                removed += 1
+        if t.GetNetname() in moved:
+            gone["via" if is_via(t) else "track"] += 1
+            b.Remove(t)
+    cut = trim(b, loose)
+    for k in gone:
+        gone[k] += cut[k]
+    removed = sum(gone.values())
+    if sum(cut.values()):
+        say(f"  消した・差し替えた部品の端子で終わっていた配線の切れ端を消した: {count_words(cut)}（ほかの配線は残した）")
+    if (rep["added"] or rep["deleted"] or rep["swapped"] or rep["pad_nets"] or removed) and not a.dry_run:
+        filled = [z for z in b.Zones() if z.IsFilled() and not z.GetIsRuleArea()]
+        if filled:   # 前の端子に合わせたベタのままだと、新しい端子と短絡して見える
+            pcbnew.ZONE_FILLER(b).Fill(b.Zones())
+            say(f"  ベタを塗り直した: {len(filled)} 面")
+            rep["zones_refilled"] = len(filled)
     rep["redo_nets"] = [{"net": show(n), "nodes": sorted(after.get(n, set()))} for n in sorted(redo)]
     rep["tracks_removed"] = removed
+    rep["vias_removed"] = gone["via"]
     rep["dry_run"] = a.dry_run
     rep["file_format"] = {"input": fv, "output": None if a.dry_run else wv, "upgraded": upgrade}
     if upgrade:
@@ -476,9 +550,9 @@ def main():
     for net in sorted(redo):
         print(f"  {show(net)}: " + " ".join(sorted(after.get(net, set()))))
     if a.dry_run:
-        print(f"(--dry-run: 基板は書いていない。消える配線 {removed} 本)")
+        print(f"(--dry-run: 基板は書いていない。消える配線 {count_words(gone)})")
         return 0
-    print(f"消した配線 {removed} 本 → {a.out}" + kwork.note(a.out, rep.get("backup")))
+    print(f"消した配線 {count_words(gone)} → {a.out}" + kwork.note(a.out, rep.get("backup")))
     if rep["parity"]:
         print(f"照合: 回路図との食い違いが {len(rep['parity'])} 件残った")
         for x in rep["parity"][:20]:

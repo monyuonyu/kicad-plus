@@ -97,7 +97,8 @@ def parse_netlist(text):
             fields[name] = str(vals[0]) if vals else ""
         comps[ref] = {"ref": ref, "value": val(c, "value"), "footprint": val(c, "footprint"),
                       "lib": f"{val(lib, 'lib')}:{plain_kind(val(lib, 'part'))}" if lib is not None else "",
-                      "fields": fields, "pins": {}}
+                      "fields": fields, "pins": {},
+                      **{k: True for k in ("dnp", "exclude_from_bom") if any(val(p, "name") == k for p in sx.find(c, "property"))}}
     nets = {}
     for n in sx.find(sx.one(root, "nets") or [], "net"):
         name = val(n, "name")

@@ -8,6 +8,9 @@
       （--origin は左上の角の座標。省くと部品の真ん中に合わせる）。外形がもうあれば止まる。--replace で今の外形を消してから
   kicad-plus finish zone <入力> <出力> --net GND [--layers F.Cu,B.Cu] [--clearance 0.3] [--priority 0]
       外形いっぱいに、そのネットのベタを作って塗る
+  kicad-plus finish zone <入力> <出力> --net GND --connect solid|thermal [--pads J1.A1,J1.B12]
+      もうあるベタの、パッドへのつなぎ方を変えて塗り直す（solid は直結、thermal は細い橋。DRC の starved_thermal）。
+      --pads なら、その端子だけ（ベタはそのまま。直結は手ではんだしにくいので、要る端子だけにするとよい）
   kicad-plus finish stitch <入力> <出力> --net GND [--pitch 5] [--drill 穴] [--size 径]（既定は基板の今のビアの設定）
       そのネットのベタが両面にある所に、ほかの物に当たらないようスティッチングビアを格子状に置く
   kicad-plus finish islands <入力> <出力>
@@ -133,6 +136,10 @@ def words(what, r):
         s += f"。前の外形の線 {r['removed_edges']} 本を消した" if r["removed_edges"] else ""
         return s + (f"\n注意: 外形の外に部品が {len(r['outside'])} 個: " + "、".join(r["outside"][:12])
                     + ("…" if len(r["outside"]) > 12 else "") if r.get("outside") else "")
+    if what == "zone" and "connect" in r:
+        how = "直結" if r["connect"] == "solid" else "細い橋（サーマル）"
+        where = "端子 " + "、".join(r["pads"]) if r.get("pads") else f"{r['net']} のベタ {r['zones']} 枚"
+        return f"{where}のつなぎ方を{how}にして塗り直した"
     if what == "zone":
         return f"{r['net']} のベタを {'・'.join(r['layers'])} に作って塗った"
     if what == "stitch":
@@ -169,6 +176,32 @@ def layer_ids(board, names):
     return out
 
 
+CONNECT = {"solid": pcbnew.ZONE_CONNECTION_FULL, "thermal": pcbnew.ZONE_CONNECTION_THERMAL}
+
+
+def connect_pads(board, a):
+    """--pads: その端子だけ、ベタへのつなぎ方を変える"""
+    done, wrong = [], []
+    for tok in (t.strip() for t in a.pads.split(",") if t.strip()):
+        ref, _, num = tok.rpartition(".")
+        fp = board.FindFootprintByReference(ref) if ref else None
+        pads = [p for p in fp.Pads() if p.GetNumber() == num] if fp else []
+        if not pads:
+            wrong.append(f"{tok}（{'端子' if fp else '部品'}が無い）")
+            continue
+        other = [p for p in pads if p.GetNetname() != a.net]
+        if other:
+            wrong.append(f"{tok}（ネットは {other[0].GetNetname() or 'なし'}。{a.net} ではない）")
+            continue
+        for p in pads:
+            p.SetLocalZoneConnection(CONNECT[a.connect])
+        done.append(tok)
+    if wrong or not done:
+        return {"ok": False, "error": "変えられない端子: " + "、".join(wrong) if wrong else "--pads に端子が無い（例: J1.A1,J1.B12）"}
+    fill(board)
+    return {"ok": True, "net": a.net, "connect": a.connect, "pads": done}
+
+
 def cmd_zone(board, a):
     bb = edge_bbox(board)
     if bb is None:
@@ -182,18 +215,27 @@ def cmd_zone(board, a):
     net = board.FindNet(name)
     made = []
     lids = layer_ids(board, a.layers)
+    mine = [z for z in board.Zones() if not z.GetIsRuleArea() and z.GetNetCode() == net.GetNetCode() and any(z.IsOnLayer(l) for l in lids)]
+    if a.pads:
+        a.connect = a.connect or "solid"
+        return connect_pads(board, a) if mine else {"ok": False, "error": f"{a.net} のベタがまだ無い（先に --pads なしの finish zone）"}
+    if a.connect and mine:
+        for z in mine:
+            z.SetPadConnection(CONNECT[a.connect])
+        fill(board)
+        return {"ok": True, "net": a.net, "connect": a.connect, "zones": len(mine)}
     same = sorted({board.GetLayerName(l) for z in board.Zones() if not z.GetIsRuleArea() and z.GetNetCode() == net.GetNetCode()
                    and z.GetAssignedPriority() == a.priority and z.GetBoundingBox().Contains(bb.Centre()) for l in lids if z.IsOnLayer(l)})
     if same:   # 重ねると DRC の zones_intersect になる
         return {"ok": False, "error": f"{a.net} のベタが {'・'.join(same)} にもうある（塗り直すだけなら finish fill、"
-                                      "重ねるなら --priority を変える）"}
+                                      "パッドへのつなぎ方を変えるなら --connect、重ねるなら --priority を変える）"}
     for lid in lids:
         z = pcbnew.ZONE(board)
         z.SetLayer(lid)
         z.SetNetCode(net.GetNetCode())
         z.SetLocalClearance(iu(a.clearance))
         z.SetAssignedPriority(a.priority)
-        z.SetPadConnection(pcbnew.ZONE_CONNECTION_THERMAL)
+        z.SetPadConnection(CONNECT[a.connect or "thermal"])
         ol = z.Outline()
         ol.NewOutline()
         for x, y in ((bb.GetLeft(), bb.GetTop()), (bb.GetRight(), bb.GetTop()),
@@ -454,6 +496,8 @@ def main():
     ap.add_argument("--net", metavar="名前", help="zone・stitch・widen: ネットの名前")
     ap.add_argument("--layers", default="F.Cu,B.Cu", metavar="層,層", help="zone: ベタを作る層（既定 F.Cu,B.Cu）")
     ap.add_argument("--clearance", type=float, default=0.3, metavar="mm", help="zone: ほかの銅とのすき間（既定 0.3 mm）")
+    ap.add_argument("--connect", choices=list(CONNECT), help="zone: パッドへのつなぎ方（solid 直結・thermal 細い橋）。もうあるベタなら、つなぎ方だけ変える")
+    ap.add_argument("--pads", metavar="部品.端子,...", help="zone: つなぎ方を変える端子（--connect を省くと solid）")
     ap.add_argument("--priority", type=int, default=0, metavar="数", help="zone: 重なったとき大きい方が勝つ（既定 0）")
     ap.add_argument("--pitch", type=float, default=5.0, metavar="mm", help="stitch: ビアの間隔（既定 5 mm）")
     ap.add_argument("--drill", type=float, metavar="mm", help="stitch: ビアの穴（既定は基板の設定）")

@@ -77,6 +77,19 @@ def item_name(it):
     return it.GetClass()
 
 
+def near_point(it, there, given):
+    """端の点。ベタは DRC が書き始めの点を渡すので、塗った銅のうち相手にいちばん近い点、配線は近い方の端にする"""
+    if isinstance(it, pcbnew.ZONE):
+        found = []
+        for layer in it.GetLayerSet().CuStack():
+            fill = it.GetFilledPolysList(layer)
+            found += [fill.Outline(i).NearestPoint(there) for i in range(fill.OutlineCount())]
+        return min(found, key=lambda p: (p - there).EuclideanNorm(), default=given)
+    if isinstance(it, pcbnew.PCB_TRACK) and not isinstance(it, pcbnew.PCB_VIA):
+        return min((it.GetStart(), it.GetEnd()), key=lambda p: (p - there).EuclideanNorm())
+    return given
+
+
 def netclass_rules(pro_path, net):
     """プロジェクトの設定から、ネットのネットクラスの配線幅とクリアランス（mm）。無ければ None"""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -164,6 +177,8 @@ def main():
             continue
         ends = [item_by_uuid(board, i.get("uuid", "")) for i in items[:2]]
         pts = [pcbnew.VECTOR2I(iu(i["pos"]["x"]), iu(i["pos"]["y"])) for i in items[:2]]
+        pts[0] = near_point(ends[0], pts[1], pts[0])
+        pts[1] = near_point(ends[1], pts[0], pts[1])
         net = ends[0].GetNetname() if ends[0] is not None else ""
         r = diagnose(board, pts[0], pts[1], net, path.with_suffix(".kicad_pro"))
         r["ends"] = [item_name(e) if e is not None else i.get("description", "") for e, i in zip(ends, items)]

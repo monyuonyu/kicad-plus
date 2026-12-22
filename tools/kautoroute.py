@@ -39,6 +39,7 @@ from pathlib import Path
 import pcbnew
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kitrans  # noqa: E402
 import kwork  # noqa: E402
 
 JARS = ["~/.local/share/kicad-ja-plus/freerouting.jar", "~/.local/share/freerouting/freerouting.jar",
@@ -251,7 +252,7 @@ def main():
             print(f"  切れ端を消した: {len(stubs)} 本（" + "、".join(f"{x['net'] or '-'} {x['length_mm']}mm"
                                                            for x in stubs[:6]) + ("…" if len(stubs) > 6 else "") + "）")
         for u in res["unconnected"][:10]:
-            print(f"  残った: {u}")
+            print(f"  残った: {kitrans.japanese(u) if isinstance(u, str) else u}")
         for t, n in new_types.items():
             print(f"  ! 新しく増えた違反: {t} {n} 件")
         print(f"→ {dst}" + (f"（Freerouting のログ: {log}）" if log else "") + kwork.note(dst, saved))

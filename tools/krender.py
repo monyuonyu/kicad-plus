@@ -2,7 +2,7 @@
 """
 krender: kicad-plus render / step の中身(2026-10-20)
 
-  kicad-plus render <基板> [視点,視点,...] [出力.png] [--placeholder-boxes] [--height 5] [-w 1600 -h 1200]
+  kicad-plus render <基板> [視点,視点,...] [出力.png] [--placeholder-boxes] [--height 5] [-w 1600 -h 1200] [--zoom 0.8]
       視点は top / bottom / left / right / front / back / iso / iso-hq。カンマで並べると 1 回で全部描き、
       出力は <出力の名前>_<視点>.png(出力を省くと <基板名>_<視点>.png)。視点ごとの時間を表示
   kicad-plus step <基板> [出力.step | -o 出力.step] [--placeholder-boxes] [--height 5] [--strict] [--no-vrml-subst] [kicad-cli pcb export step の引数 ...]
@@ -31,6 +31,7 @@ VIEWS = {"top": ["--side", "top"], "bottom": ["--side", "bottom"], "left": ["--s
          "right": ["--side", "right"], "front": ["--side", "front"], "back": ["--side", "back"],
          "iso": ["--rotate", "-45,0,45", "--perspective"],
          "iso-hq": ["--rotate", "-45,0,45", "--perspective", "--quality", "high", "--floor"]}
+ISO_ZOOM = 0.8   # 遠近をつけると手前の角が大きく写り、等倍では画面の下で切れる
 
 
 def prepare(pcb, boxes, height, tmp, models_map=None, step=False):
@@ -151,6 +152,7 @@ def main():
         ap.add_argument("out", nargs="?")
         ap.add_argument("-w", "--width", default="1600")
         ap.add_argument("-h", "--height-px", default="1200")
+        ap.add_argument("--zoom", type=float, metavar="倍", help=f"大きさ（1 で KiCad の既定。省くと iso は {ISO_ZOOM:g}、ほかは 1）")
         a = ap.parse_args(sys.argv[2:])
     else:
         ap.add_argument("out", nargs="?")
@@ -164,6 +166,8 @@ def main():
         if a.out and a.output and a.out != a.output:
             ap.error(f"出力が 2 つ: {a.out} と -o {a.output}")
         a.out = a.output or a.out   # 前は -o を kicad-cli に渡していて「Duplicate argument -o」で失敗した
+    if getattr(a, "zoom", None) is not None and not a.zoom > 0:
+        ap.error(f"--zoom は正の数（{a.zoom:g}）")
     if not Path(a.pcb).is_file():
         print(f"基板がない: {a.pcb}", file=sys.stderr)
         return 2
@@ -176,7 +180,8 @@ def main():
         views = [v.strip() for v in a.views.split(",") if v.strip()]
         bad = [v for v in views if v not in VIEWS]
         if bad:
-            sys.exit(f"視点 {', '.join(bad)} は無い。使えるのは {' / '.join(VIEWS)}(カンマで並べると複数)")
+            print(f"視点 {', '.join(bad)} は無い。使えるのは {' / '.join(VIEWS)}(カンマで並べると複数)", file=sys.stderr)
+            return 2
         if len(views) == 1:
             outs = [a.out or f"{stem}_{views[0]}.png"]
         else:
@@ -195,7 +200,8 @@ def main():
         rc, total = 0, time.time()
         for v, out in zip(views, outs):
             t = time.time()
-            r = subprocess.run(["kicad-cli-plus", "pcb", "render", *VIEWS[v], "-w", a.width, "-h", a.height_px,
+            zoom = a.zoom or (ISO_ZOOM if v.startswith("iso") else 1)
+            r = subprocess.run(["kicad-cli-plus", "pcb", "render", *VIEWS[v], "--zoom", f"{zoom:g}", "-w", a.width, "-h", a.height_px,
                                 "-o", os.path.abspath(out), src], capture_output=True, text=True)
             ok = r.returncode == 0 and Path(out).exists()
             print(f"→ {out}  ({v}、{time.time() - t:.1f} 秒)" if ok else f"× {v}: 失敗\n{(r.stdout + r.stderr)[-800:]}")

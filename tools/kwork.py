@@ -265,6 +265,23 @@ def open_board(path):
         sys.exit(2)
 
 
+def need_board(path):
+    """基板として読めるか（pcbnew なしで）。読めなければ理由を出して終了コード 2 で終わる。→ 読んだ中身"""
+    import sx
+    if not Path(path).is_file():
+        sys.stderr.write(f"基板がない: {path}\n")
+        sys.exit(2)
+    try:
+        tree = sx.read(path)
+    except sx.Broken as e:   # 空・途中で切れた・文字コードの違い
+        sys.stderr.write(f"基板を読めない: {e}\n")
+        sys.exit(2)
+    if not tree or tree[0] != "kicad_pcb":
+        sys.stderr.write(f"基板を読めない: {path}（KiCad の基板の形式（(kicad_pcb で始まる S 式）ではない）\n")
+        sys.exit(2)
+    return tree
+
+
 def write_board(path, board):
     """基板を書く。pcbnew.SaveBoard は書けなくても例外を出さず False を返すだけなので、ここで確かめる（前は
     書けない場所でも「書いた」と言って終了コード 0 だった）。書けなければ理由を出して終了コード 4 で終わる"""

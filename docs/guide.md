@@ -63,6 +63,7 @@ EOF
 
 # 2'. 回路図を直したら基板へ反映(部品の追加・ネット・フットプリントの差し替え)→ 置いて配線
 kicad-plus sch noconnect 回路図.kicad_sch A1.1,A1.D1/TX,A1.SDA/A4   # 使わない端子に未接続の印(番号か名前)
+kicad-plus sch tidy 回路図.kicad_sch                                  # 部品を消したあとに残った、どこにもつながらないラベルと線を消す
 kicad-plus sch set 回路図.kicad_sch H1-H4 --exclude-from-bom         # 取付穴を部品表から除く(下の注意)
 kicad-plus pcbsync 回路図.kicad_sch 基板.kicad_pcb 同期後.kicad_pcb --swap
 kicad-plus route 同期後.kicad_pcb - <<'EOF'                        # 基板の外に仮置きされた部品を置く
@@ -77,6 +78,8 @@ kicad-plus finish outline 基板.kicad_pcb --round 2       # 部品を囲む大�
                                                        # (外形がもうあれば止まる。作り直すなら --replace)
 kicad-plus route 基板.kicad_pcb 配置.txt               # 出力を省くと上書き
 kicad-plus finish zone 基板.kicad_pcb --net GND
+kicad-plus finish zone 基板.kicad_pcb --net GND --pads J1.A1,J1.B12   # 橋の足りない端子（starved_thermal）だけ直結に。
+                                                       # ベタ全体なら --connect solid（戻すのは --connect thermal）
 kicad-plus autoroute 基板.kicad_pcb                    # DSN・SES・ログは .kicad-plus/autoroute/
 kicad-plus finish stitch 基板.kicad_pcb --net GND
 kicad-plus pcbsync 回路図.kicad_sch 基板.kicad_pcb --in-place

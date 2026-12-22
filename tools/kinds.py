@@ -16,7 +16,7 @@ KINDS = {
     "zones_intersect": ("違うネットのベタが重なっている", "外形か優先度を分ける"),
     "isolated_copper": ("どこにもつながらない銅の島がある", "finish stitch でビアを打つか、島を消す設定で塗り直す（finish fill）"),
     "starved_thermal": ("ベタとパッドをつなぐ橋（サーマル）が足りない",
-                        "周りの配線をどけるか、そのパッドのベタへのつなぎを「直結」にする"),
+                        "周りの配線をどけるか、そのパッドを直結にする（kicad-plus finish zone 基板 --net GND --connect solid --pads J1.A1,J1.B12）"),
     "via_dangling": ("ビアがつながっていないか、1 つの層だけにつながっている", "要らないビアなら消す"),
     "track_dangling": ("配線の端がどこにもつながっていない", "端までつなぐか、消す"),
     "hole_clearance": ("穴と銅が近すぎる", "銅を離す"),

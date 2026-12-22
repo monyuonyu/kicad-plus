@@ -18,7 +18,7 @@ kfab: 発注前の確認と、基板屋への入稿データ(kicad-plus fab。20
   中身は P板.com の入稿の形(ガーバー RS-274X ＋ Excellon のドリル 1 本、mm、ドリルマークなし)。ほかの基板屋も同じ形で受ける
   --name: zip の中のファイル名とガーバーの %TF.ProjectId に使う名前(英字。基板の名前が日本語だと、ファイル名が
           日本語になり ProjectId は「____」に化ける。基板屋のアップローダーや CAM には日本語を嫌うところがある)
-  --paste: メタルマスク用にペースト層も入れる
+  --paste: メタルマスク用にペースト層も入れる（--jlcpcb なら、実装のはんだ印刷に要るので付けなくても入る）
   --check-only: 確認だけ(zip を作らない)
   --assembly: 実装用に、部品表(<名前>_部品表.xlsx・.csv。部品の欄から。kicad-plus bom export と同じ)と
           実装位置(<名前>_実装位置.csv。KiCad の形、mm、両面、実装しない部品は除く)も zip の隣に書く(P板.com などの実装)
@@ -50,6 +50,7 @@ import sx
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import kinds  # noqa: E402
+import kwork  # noqa: E402
 
 
 def cli():
@@ -279,7 +280,7 @@ def main():
         print(f"--name は英数字と _ . - だけ: {a.name}", file=sys.stderr)
         return EXIT_USAGE
     out, out_note = output_path(board, a.output, a.name)
-    sx.read(board)  # (壊れていれば、確認を並べる前に終わる)
+    kwork.need_board(board)  # (壊れていれば、確認を並べる前に終わる)
     text = board.read_text(encoding="utf-8")
     found = checks(board, text)
     hint = hints(board, text)
@@ -287,7 +288,7 @@ def main():
     error = None
     if not a.check_only and (not found or a.force):
         try:
-            result["written"] = make(board, out, a.paste, a.name)
+            result["written"] = make(board, out, a.paste or a.jlcpcb, a.name)
             if a.assembly or a.jlcpcb:
                 result["assembly"] = assembly(board, out, a.name, result["written"]["drill_origin"] == "plot", a.assembly, a.jlcpcb)
             os.replace(part_path(out), out)

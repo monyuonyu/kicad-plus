@@ -533,7 +533,7 @@ t_fab_empty() {   # 部品も配線も無い基板で入稿の zip を作らな�
   ! ls "$W"/*.zip > /dev/null 2>&1 || die "zip を作った"
 }
 
-t_broken_board() {   # 途中で切れた・空・別の形式の基板は、Traceback でなく一言と終了コード 2 で。何も書かない
+t_broken_board_fab() {   # 途中で切れた・空・別の形式の基板は、Traceback でなく一言と終了コード 2 で。何も書かない
   cp sch/interf_u.kicad_sch "$W/図.kicad_sch"; mkdir "$W/先"
   printf '(kicad_pcb (version 2024' > "$W/切れた.kicad_pcb"; : > "$W/空.kicad_pcb"; head -c 900 /dev/urandom > "$W/乱数.kicad_pcb"
   local b
@@ -542,6 +542,80 @@ t_broken_board() {   # 途中で切れた・空・別の形式の基板は、Tra
     rc_is 2 kicad-plus ingest "$W/図.kicad_sch" "$W/$b.kicad_pcb" --out "$W/先/o.kicad_pcb"; said "読めない: .*$b"
   done
   [ -z "$(ls "$W/先")" ] || die "途中まで写した"
+}
+
+usbled() { cp usbled/usbled.kicad_* "$W/"; b="$W/usbled.kicad_pcb"; s="$W/usbled.kicad_sch"; }
+
+t_sync_delete() {   # 部品を消しても、残る部品の配線は消えない（前は端子の減ったネットの配線を全部消した）。要らない切れ端だけ消す
+  usbled; echo 'delete C3' > "$W/手.txt"
+  rc_is 0 kicad-plus sch "$s" "$W/手.txt" --no-check
+  kicad-plus pcbsync "$b" --schematic "$s" --delete -o "$W/o.kicad_pcb" --json > "$W/o.json" 2> "$W/log"
+  python3 - "$b" "$W/o.kicad_pcb" "$W/o.json" <<'PY' || die "C3 だけを消したのに配線が減りすぎる"
+import json, re, sys
+n = [len(re.findall(r"\n\t\((?:segment|via)\b", open(p, encoding="utf-8").read())) for p in sys.argv[1:3]]
+r = json.load(open(sys.argv[3])); gone = r["tracks_removed"] + r.get("vias_removed", 0)
+print(n, gone); sys.exit(0 if n[0] - n[1] <= 6 and gone == n[0] - n[1] else 1)
+PY
+  kicad-plus drc "$W/o.kicad_pcb" > "$W/log" 2>&1; said '未配線: 0 件'
+}
+
+t_bom_dnp() {   # 実装しない・部品表から除くの変更も、sch の部品表の差に出る
+  usbled; rc_is 0 kicad-plus sch set "$s" C4 --dnp; said '実装しない'
+  rc_is 0 kicad-plus sch set "$s" C2 --exclude-from-bom; said '部品表から除く'
+}
+
+t_zone_connect() {   # 橋の足りないパッドを、端子を選んで直結にする
+  usbled
+  rc_is 0 kicad-plus finish zone "$b" --net GND --connect thermal --pads J1.A1,J1.B12
+  kicad-plus drc "$b" > "$W/log" 2>&1; said 'starved_thermal'; said 'connect solid'
+  rc_is 1 kicad-plus finish zone "$b" --net GND --pads J1.A5,Q9.1; said 'J1.A5（ネットは'; said 'Q9.1（部品が無い）'
+  rc_is 0 kicad-plus finish zone "$b" --net GND --pads J1.A1,J1.B12; said '直結'
+  rc_is 0 kicad-plus drc "$b"
+}
+
+t_silk_body() {   # 部品番号を、部品の胴体の下に置かない
+  usbled; rc_is 0 kicad-plus silkfix "$b" C3 C4 U1 J1 R1
+  kicad-python - "$b" 2>/dev/null <<'PY' || die "胴体の下に文字がある"
+import sys, pcbnew
+b = pcbnew.LoadBoard(sys.argv[1])
+bodies = [f.GetCourtyard(pcbnew.F_CrtYd) for f in b.GetFootprints()]
+sys.exit(any(c.Contains(b.FindFootprintByReference(r).Reference().GetBoundingBox().GetCenter()) for r in ("C3", "C4", "U1", "J1", "R1") for c in bodies))
+PY
+}
+
+t_route_near() {   # 同じ番号の端子は近い方へ。何度動かしても番号の文字は部品のそば。外に残る部品へは引き寄せられない
+  usbled; printf 'unroute /GND\nplace C3 auto\nplace C3 130,107.5 90\nautoroute J1.B1 J1.SH\n' > "$W/手.txt"
+  rc_is 0 kicad-route "$b" "$W/o.kicad_pcb" "$W/手.txt"
+  python3 - "$W/log" <<'PY' || die "J1.B1 から近い SH（1.2 mm）へ引いていない"
+import re, sys
+m = re.search(r"経路 \S+ ([\d.]+)mm", open(sys.argv[1], encoding="utf-8").read()); sys.exit(0 if m and float(m.group(1)) < 3 else 1)
+PY
+  kicad-python - "$W/o.kicad_pcb" 2>/dev/null <<'PY' || die "C3 の文字が離れている"
+import sys, pcbnew
+f = pcbnew.LoadBoard(sys.argv[1]).FindFootprintByReference("C3"); sys.exit((f.Reference().GetPosition() - f.GetPosition()).EuclideanNorm() > 3.5e6)
+PY
+  cp usbled/usbled.kicad_pro "$W/置く前.kicad_pro"; echo 'place U1 auto' > "$W/手.txt"
+  timeout 200 kicad-route usbled/置く前.kicad_pcb "$W/p.kicad_pcb" "$W/手.txt" > "$W/log" 2>&1; said 'OK place U1 auto'
+}
+
+t_sch_tidy() {   # 部品を消したあとに残る、どこにもつながらないラベルと線を消す。つながっている物は残す
+  usbled; echo 'delete C2' > "$W/手.txt"; rc_is 0 kicad-plus sch "$s" "$W/手.txt" --no-check; said 'tidy で消せる'
+  rc_is 0 kicad-plus sch tidy "$s"; said '2 か所消した'; grep -A1 '接続の差' "$W/log" | grep -q 'なし' || die "つながりが変わった"
+  cp "$s" "$W/前.kicad_sch"; rc_is 0 kicad-plus sch tidy "$s"; said '消すものは無い'; cmp -s "$s" "$W/前.kicad_sch" || die "変わらないのに書いた"
+}
+
+t_review_library() {   # 部品のライブラリ由来の違反は、drc・fab と同じく要確認にしない
+  usbled; rc_is 0 kicad-plus review "$b" --out "$W/確認"; said 'DRC: 部品のライブラリ由来'
+}
+
+t_json_error() {   # --json を付けた命令は、失敗しても標準出力が JSON
+  local c
+  for c in "fab" "drc" "erc" "why" "models" "autoroute" "finish fill" "bom check" "sch info"; do
+    kicad-plus $c "$W/無い" --json > "$W/o.json" 2> "$W/log"; [ $? -eq 2 ] || die "$c: 終了コードが 2 でない"
+    python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["ok"] is False and d["exit_code"]==2 and d["error"], d' "$W/o.json" || die "$c: JSON でない"
+  done
+  rc_is 2 kicad-plus render usbled/usbled.kicad_pcb 斜め; said '視点 斜め は無い'
+  rc_is 2 kicad-plus new "$W/n" --width 0 --height 20; said '0 より大きく'
 }
 
 declare -F "t_$name" > /dev/null || die "その試験は無い: $name"

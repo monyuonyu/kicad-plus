@@ -493,8 +493,16 @@ fchk finish_checks "finish: 輪の無いビア・無い層・桁違いの銅の�
 fchk file_errors "読めない・書けないファイルを、英語の errno でなく日本語の理由と終了コード 2・4 で"
 fchk view_region_out "kicad-plus view: 基板から外れた --region で真っ白な画像を作らない"
 fchk fab_narrow "kicad-plus fab: ネットクラスより細い配線を、止めずに参考として知らせる"
-fchk broken_board "fab・ingest: 途中で切れた・空の基板を、日本語の一言と終了コード 2 で"
+fchk broken_board_fab "fab・ingest: 途中で切れた・空の基板を、日本語の一言と終了コード 2 で"
 fchk fab_empty "kicad-plus fab: 部品も配線も無い基板で入稿の zip を作らない"
+fchk sync_delete "pcbsync --delete: 残る部品の配線を消さず、要らない切れ端だけ消して数を言う"
+fchk bom_dnp "sch・review: 実装しない・部品表から除くの変更も部品表の差に出る"
+fchk zone_connect "kicad-plus finish zone --connect・--pads: 橋の足りないパッドを直結に"
+fchk silk_body "kicad-plus silkfix: 部品番号を部品の胴体の下に置かない"
+fchk sch_tidy "kicad-plus sch tidy: どの端子にもつながらないラベル・線だけを消す"
+fchk review_library "kicad-plus review: 部品のライブラリ由来の違反は drc・fab と同じく要確認にしない"
+fchk json_error "--json: 失敗しても標準出力が JSON（ok・exit_code・error）"
+[ "${kmajor:-10}" -ge 10 ] 2>/dev/null && fchk route_near "kicad-route: 同じ番号の端子は近い方へ、番号の文字は部品のそばに"
 
 # プロジェクトのロック(~<名前>.kicad_pro.lck)を残さない(kicad_route は前は終わるときに外さなかった)
 chk "プロジェクトのロック(~*.kicad_pro.lck)が残っていない" "test -z \"\$(find . -name '~*.lck' -newer now/in.rpt)\""

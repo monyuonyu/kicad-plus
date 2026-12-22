@@ -26,6 +26,8 @@ kicad-plus sch: 画面なしで回路図を直す(元の回路図の形式の版
   label +3V3 at A1.17                      端子に短い線とラベルを付ける
   noconnect J1.A6,J1.B6,A1.D1/TX          使わない端子に未接続の印(×)を付ける(端子は番号か名前。印がもう
                                            ある端子と、線・ラベル・ほかの端子がつながる端子は飛ばす)
+  tidy                                     どの端子にもつながらなくなったラベルと線を消す(部品を消した
+                                           あとの残り。名前を付け替えているラベルの組は残す)
   text "注記の文" at 45.72,198.12          注記
   title rev="B" date=2026-09-25            表題欄(title / date / rev / company)
 
@@ -36,6 +38,7 @@ kicad-plus sch: 画面なしで回路図を直す(元の回路図の形式の版
                                            --include-on-board、--dnp / --no-dnp、--exclude-from-sim / --include-in-sim、
                                            --exclude-from-pos-files / --include-in-pos-files（--no-exclude-from-… も）
   kicad-plus sch set <回路図> R1,R2 Value 4.7kΩ   欄
+  kicad-plus sch tidy <回路図>                 どの端子にもつながらないラベルと線を消す
   kicad-plus sch info <回路図> A1              部品の値・欄・端子（Device:LED なら、置く前の記号の端子）
   （-o 出力 で別の名前に、--json で結果を機械が読む形に、--no-check で ERC などを省く）
   取付穴（H1〜H4）の footprint_symbol_mismatch「Exclude from bill of materials」は、記号を --exclude-from-bom に
@@ -343,15 +346,16 @@ class Sch:
             raise SystemExit(f"{ref} はもうある")
         self.ensure_lib(lib_id)
         pins = self.lib_pins(lib_id)
+        lib = {p[1]: str(p[2]) for p in sx.find(self.libsym(lib_id), "property")}   # 記号が持っている既定(KiCad の画面で置くのと同じ)
         s = ["symbol", ["lib_id", Q(lib_id)], ["at", num(x), num(y), str(rot)], ["unit", "1"],
              ["exclude_from_sim", "no"], ["in_bom", self.lib_flag(lib_id, "in_bom")],
              ["on_board", self.lib_flag(lib_id, "on_board")], ["dnp", "no"], ["fields_autoplaced", "yes"],
              ["uuid", U()],
              ["property", Q("Reference"), Q(ref), ["at", num(x), num(y), "0"], eff()],
              ["property", Q("Value"), Q(val), ["at", num(x), num(y), "0"], eff()],
-             ["property", Q("Footprint"), Q(fields.pop("footprint", fields.pop("Footprint", ""))), ["at", num(x), num(y), "0"], eff(hide=True)],
-             ["property", Q("Datasheet"), Q("~"), ["at", num(x), num(y), "0"], eff(hide=True)],
-             ["property", Q("Description"), Q(fields.pop("Description", "")), ["at", num(x), num(y), "0"], eff(hide=True)]]
+             ["property", Q("Footprint"), Q(fields.pop("footprint", fields.pop("Footprint", lib.get("Footprint", "")))), ["at", num(x), num(y), "0"], eff(hide=True)],
+             ["property", Q("Datasheet"), Q(fields.pop("Datasheet", lib.get("Datasheet") or "~")), ["at", num(x), num(y), "0"], eff(hide=True)],
+             ["property", Q("Description"), Q(fields.pop("Description", lib.get("Description", ""))), ["at", num(x), num(y), "0"], eff(hide=True)]]
         for k, v in fields.items():
             s.append(["property", Q(k), Q(v), ["at", num(x), num(y), "0"], eff(hide=True)])
         for n in dict.fromkeys(p[0] for p in pins):
@@ -673,6 +677,76 @@ class Sch:
             self.root.remove(s)
         self.log.append(f"{ref} を削除し、つながっていた配線の端にラベルを置く({', '.join(placed)})")
         print(f"delete {ref}(ラベル {', '.join(placed) or 'なし'})")
+        left = self.islands()
+        if left:
+            print(f"  注意: どの端子にもつながらない線・ラベルが {len(left)} か所ある"
+                  f"（{'、'.join(n or '名前なし' for n, _ in left[:6])}）。tidy で消せる")
+
+    LABELS = ("label", "global_label", "hierarchical_label")
+
+    def islands(self):
+        """どの端子にもつながらない線・ラベルのかたまり: [(名前, 要素の並び)]。バス・シートの端子・階層ラベルに触れるものと、
+        名前が 2 つ以上あるもの(ネットの名前を付け替えている)は、消すとつながりが変わるので入れない"""
+        at = lambda e: (r3(sx.one(e, "at")[1]), r3(sx.one(e, "at")[2]))
+        near = lambda p, q: abs(p[0] - q[0]) < 0.005 and abs(p[1] - q[1]) < 0.005
+
+        def on(p, a, b):
+            """点 p が線 a-b の上（端も含む）か"""
+            if not (min(a[0], b[0]) - 0.005 <= p[0] <= max(a[0], b[0]) + 0.005 and min(a[1], b[1]) - 0.005 <= p[1] <= max(a[1], b[1]) + 0.005):
+                return False
+            return abs((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) < 0.005 * max(1.0, math.dist(a, b))
+
+        items = [("wire", a, b, w) for a, b, w in self.wires()]
+        for k in self.LABELS + ("junction", "no_connect"):
+            items += [(k, at(e), at(e), e) for e in sx.find(self.root, k)]
+        keep = [pos for s in self.symbols() for pos, _, _ in self.pins(s).values()]
+        for sheet in sx.find(self.root, "sheet"):
+            keep += [at(p) for p in sx.find(sheet, "pin")]
+        for e in sx.find(self.root, "bus_entry"):
+            p, size = at(e), sx.one(e, "size")
+            keep += [p, (r3(p[0] + float(size[1])), r3(p[1] + float(size[2])))]
+        for e in sx.find(self.root, "bus"):
+            keep += [(r3(q[1]), r3(q[2])) for q in sx.find(sx.one(e, "pts"), "xy")]
+        parent = list(range(len(items)))
+
+        def top(i):
+            while parent[i] != i:
+                parent[i] = i = parent[parent[i]]
+            return i
+
+        for i, (ki, a, b, _) in enumerate(items):
+            for j in range(i):
+                kj, c, d, _ = items[j]
+                if on(a, c, d) or on(b, c, d) or on(c, a, b) or on(d, a, b):
+                    parent[top(i)] = top(j)
+        groups = {}
+        for i, it in enumerate(items):
+            groups.setdefault(top(i), []).append(it)
+        out = []
+        for g in groups.values():
+            names = {str(e[1]) for k, _, _, e in g if k in self.LABELS}
+            kinds = {k for k, _, _, _ in g}
+            if len(names) > 1 or "hierarchical_label" in kinds or not kinds & {"wire", *self.LABELS}:
+                continue
+            if any(on(p, a, b) if k == "wire" else near(p, a) for p in keep for k, a, b, _ in g):
+                continue
+            out.append((next(iter(names), ""), [e for _, _, _, e in g]))
+        return out
+
+    def cmd_tidy(self, a):
+        """tidy: どの端子にもつながらない線・ラベルを消す"""
+        if a:
+            raise SystemExit("tidy に引数は無い")
+        left = self.islands()
+        gone = {id(e) for _, g in left for e in g}
+        self.root[:] = [e for e in self.root if id(e) not in gone]
+        names = "、".join(sorted({n for n, _ in left if n})) or "名前なし"
+        if left:
+            self.log.append(f"どの端子にもつながらない線・ラベルを消す（{names}）")
+            print(f"tidy: どの端子にもつながらない線・ラベルを {len(left)} か所消した（{names}）")
+        else:
+            print("tidy: 消すものは無い")
+        self.result["tidy"] = [n for n, _ in left]
 
     def _wire_dir(self, pos, d):
         """配線の端に置くラベルの向き: 配線と反対(部品のあった側)"""
@@ -790,8 +864,11 @@ class Sch:
         near = [k for k in opts if k not in ("footprint", "Footprint") and difflib.get_close_matches(k.lower(), ["footprint"], 1, 0.8)]
         if near:
             raise SystemExit(f"欄 {near[0]} は footprint の打ち間違い？（別の欄にするなら、置いたあとに set で）")
+        given = "footprint" in opts or "Footprint" in opts
         s = self.newsym(lib_id, ref, val, x, y, rot, opts)
         fp = sx.prop(s, "Footprint")
+        if fp is not None and str(fp[2]).strip() and not given:
+            print(f"  {ref} のフットプリントは記号の既定: {fp[2]}（違えば footprint= で）")
         if not ref.startswith("#") and (fp is None or not str(fp[2]).strip()):
             print(f"  注意: {ref} のフットプリントが空（基板に足せない。footprint=ライブラリ:名前 を付けるか、あとで set）")
         P = self.pins(s)
@@ -900,19 +977,21 @@ PIN_KIND = {"input": "入力", "output": "出力", "bidirectional": "双方向",
             "free": "自由", "unspecified": "指定なし", "power_in": "電源の入力", "power_out": "電源の出力",
             "open_collector": "オープンコレクタ", "open_emitter": "オープンエミッタ", "no_connect": "つながない"}
 KNOWN_FIELDS = ("Reference", "Value", "Footprint", "Datasheet", "Description")
-DIRECT = ("noconnect", "set", "info")
+DIRECT = ("noconnect", "set", "tidy", "info")
 
 
 def direct(argv):
-    """kicad-plus sch noconnect|set|info <回路図> ...: 手順ファイルなしで 1 つの命令を回路図に（既定は上書き。
+    """kicad-plus sch noconnect|set|tidy|info <回路図> ...: 手順ファイルなしで 1 つの命令を回路図に（既定は上書き。
     前の版は .kicad-plus/backup/ に控える。変わらなければ書かない）"""
     cmd = argv[0]
     ap = argparse.ArgumentParser(prog=f"kicad-plus sch {cmd}", formatter_class=argparse.RawDescriptionHelpFormatter,
                                  description={"noconnect": "使わない端子に未接続の印（×）を、端子の接続点に付ける",
                                               "set": "部品の欄か属性（部品表から除く・基板から除く・DNP など）を変える",
+                                              "tidy": "どの端子にもつながらない線・ラベルを消す",
                                               "info": "部品の値・欄・端子（位置とネット）"}[cmd], epilog=__doc__)
     ap.add_argument("schematic")
-    ap.add_argument("target", help="noconnect は 部品.端子 の並び（A1.1,A1.D1/TX。端子は番号か名前）、set・info は部品（H1,H2 / H* / H1-H4）。info はライブラリの記号（Device:LED）も")
+    if cmd != "tidy":
+        ap.add_argument("target", help="noconnect は 部品.端子 の並び（A1.1,A1.D1/TX。端子は番号か名前）、set・info は部品（H1,H2 / H* / H1-H4）。info はライブラリの記号（Device:LED）も")
     if cmd == "set":
         ap.add_argument("field", nargs="*", help="欄の名前と値（例: Value 10k）。属性なら下の --… を使う")
     ap.add_argument("-o", "--output", help="別の名前で書く（省くと上書き）")
@@ -946,6 +1025,8 @@ def _direct_edit(sch, cmd, a, flags, ap):
         if not flags and len(a.field) != 2:
             ap.error("set <回路図> <部品> <欄> <値> か、set <回路図> <部品> --exclude-from-bom などの属性")
         sch.cmd_set([a.target] + (flags or a.field))
+    elif cmd == "tidy":
+        sch.cmd_tidy([])
     else:
         sch.cmd_noconnect([a.target])
 
@@ -1020,7 +1101,7 @@ def main():
             raise SystemExit(f"{ln} 行目「{line}」の引用符が閉じていない({e})")
         f = getattr(sch, f"cmd_{t[0]}", None)
         if not f:
-            raise SystemExit(f"{ln} 行目: 命令 {t[0]} が無い(info/set/rename/symbol/delete/insert/add/label/noconnect/text/title)")
+            raise SystemExit(f"{ln} 行目: 命令 {t[0]} が無い(info/set/rename/symbol/delete/insert/add/label/noconnect/tidy/text/title)")
         try:
             f(t[1:])
         except (IndexError, ValueError) as e:

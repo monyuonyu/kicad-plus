@@ -1,0 +1,247 @@
+From 381d9f101d901d8e18be65b5d28e6aa9493237c0 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Tue, 22 Dec 2026 16:35:47 +0900
+Subject: [PATCH] kicad_route: nearest of the pads with one number, references
+ kept by their part, parts still outside not counted
+
+- autoroute and the other two-point steps take the nearest pair when several pads have the same number (the SH pads of a USB-C socket).
+- A reference left more than 2 mm from its part by earlier moves is brought back.
+- place auto and findspace do not count the pads of parts that are still outside the board.
+- The number of unconnected pairs is the one of the summary line.
+- A board that is missing or cannot be read is said in one line, with exit code 2.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ qa/tools/pns/kicad_route_main.cpp | 116 ++++++++++++++++++++++++++----
+ 1 file changed, 102 insertions(+), 14 deletions(-)
+
+diff --git a/qa/tools/pns/kicad_route_main.cpp b/qa/tools/pns/kicad_route_main.cpp
+index cbd9e0131..19a46dc26 100644
+--- a/qa/tools/pns/kicad_route_main.cpp
++++ b/qa/tools/pns/kicad_route_main.cpp
+@@ -333,7 +333,8 @@ static FOOTPRINT* findFp( BOARD* aBoard, const wxString& aRef )
+ 
+ 
+ // 「部品番号.端子番号」→ パッド
+-static PAD* findPad( BOARD* aBoard, const std::string& aTok )
++// 同じ番号の端子がいくつもあるとき(コネクタの SH など)は、先に置いた物から見て aNear に近いもの
++static PAD* findPad( BOARD* aBoard, const std::string& aTok, const VECTOR2I* aNear = nullptr )
+ {
+     size_t dot = aTok.rfind( '.' );
+ 
+@@ -346,12 +347,60 @@ static PAD* findPad( BOARD* aBoard, const std::string& aTok )
+         return nullptr;
+ 
+     wxString num = wxString::FromUTF8( aTok.substr( dot + 1 ) );
++    PAD*     best = nullptr;
+ 
+     for( PAD* pad : fp->Pads() )
+-        if( pad->GetNumber() == num )
++    {
++        if( pad->GetNumber() != num )
++            continue;
++
++        if( !aNear )
+             return pad;
+ 
+-    return nullptr;
++        if( !best || ( pad->GetPosition() - *aNear ).EuclideanNorm()
++                             < ( best->GetPosition() - *aNear ).EuclideanNorm() )
++        {
++            best = pad;
++        }
++    }
++
++    return best;
++}
++
++
++// 端子の組のうち、いちばん近いどうしの場所(同じ番号の端子がいくつもあるとき)
++static void nearestPads( BOARD* aBoard, const std::string& aFrom, const std::string& aTo, VECTOR2I& aA, VECTOR2I& aB )
++{
++    PAD* first = findPad( aBoard, aFrom );
++
++    if( !first )
++    {
++        if( PAD* pad = findPad( aBoard, aTo, &aA ) )
++            aB = pad->GetPosition();
++
++        return;
++    }
++
++    double best = -1;
++
++    for( PAD* from : first->GetParentFootprint()->Pads() )
++    {
++        if( from->GetNumber() != first->GetNumber() )
++            continue;
++
++        VECTOR2I a = from->GetPosition();
++        PAD*     to = findPad( aBoard, aTo, &a );
++        VECTOR2I b = to ? to->GetPosition() : aB;
++        double   d = ( a - b ).EuclideanNorm();
++
++        // (同じ所どうしは、つなぐ相手ではない)
++        if( from != to && ( best < 0 || d < best ) )
++        {
++            best = d;
++            aA = a;
++            aB = b;
++        }
++    }
+ }
+ 
+ 
+@@ -1259,13 +1308,21 @@ static wxString relocateRef( CTX& c, FOOTPRINT* aFp, wxString* aFailed )
+     VECTOR2I  p0 = ref.GetTextPos();
+     EDA_ANGLE a0 = ref.GetTextAngle();
+ 
+-    if( fits( textBox( &ref ), false ) )   // 本当の重なりが無ければ動かさない
++    // 本当の重なりが無ければ動かさない。ただし本体から離れた文字(部品を何度も動かすうちに、前の場所で
++    // 避けたずれが残ったもの)は、どの部品の番号か分からないので近くへ戻す
++    BOX2I body = aFp->GetBoundingBox( false );
++    bool  fitsNow = fits( textBox( &ref ), false );
++    BOX2I around = body;
++    around.Inflate( pcbIUScale.mmToIU( 2.0 ) );
++
++    if( fitsNow && around.Intersects( textBox( &ref ) ) )
+         return wxString();
+ 
+-    // 部品本体の中心から近い順に(0.25mm 刻みで 6mm まで)、元の向き・90° 回した向きの両方で探す
+-    VECTOR2I center = aFp->GetBoundingBox( false ).Centre();
++    // 部品本体の中心から近い順に(0.25mm 刻みで 6mm か本体の外側 3mm まで)、元の向き・90° 回した向きの両方で探す
++    VECTOR2I center = body.Centre();
++    int      reach = std::max( 24, KiROUND( ( mm( std::max( body.GetWidth(), body.GetHeight() ) ) / 2 + 3.0 ) / 0.25 ) );
+ 
+-    for( int r = 1; r <= 24; r++ )
++    for( int r = 1; r <= std::min( reach, 160 ); r++ )
+     {
+         double rad = r * 0.25;
+         int    n = 8 * r;
+@@ -1292,7 +1349,7 @@ static wxString relocateRef( CTX& c, FOOTPRINT* aFp, wxString* aFailed )
+     ref.SetTextAngle( a0 );
+     ref.SetTextPos( p0 );
+ 
+-    if( aFailed )
++    if( aFailed && !fitsNow )
+         *aFailed = wxS( "部品番号 " ) + aFp->GetReference() + wxS( " の文字の置き場所が近くに無い(手で調整)" );
+ 
+     return wxString();
+@@ -1688,7 +1745,12 @@ static bool moveDirectly( CTX& c, FOOTPRINT* aFp, const VECTOR2I& aDelta, wxStri
+ }
+ 
+ 
+-static double ratsnestMm( CTX& c, FOOTPRINT* aFp, const FP_AT_ROT& aShapes, const VECTOR2I& aPos )
++static std::vector<FOOTPRINT*> unplacedFootprints( BOARD* aBoard );
++
++
++// aWaiting: まだ基板の外にある部品。その仮の置き場所へ引き寄せられないように数えない
++static double ratsnestMm( CTX& c, FOOTPRINT* aFp, const FP_AT_ROT& aShapes, const VECTOR2I& aPos,
++                          const std::vector<FOOTPRINT*>& aWaiting )
+ {
+     double total = 0;
+ 
+@@ -1701,7 +1763,7 @@ static double ratsnestMm( CTX& c, FOOTPRINT* aFp, const FP_AT_ROT& aShapes, cons
+ 
+         for( FOOTPRINT* fp : c.board->Footprints() )
+         {
+-            if( fp == aFp )
++            if( fp == aFp || std::find( aWaiting.begin(), aWaiting.end(), fp ) != aWaiting.end() )
+                 continue;
+ 
+             for( PAD* pad : fp->Pads() )
+@@ -1735,6 +1797,7 @@ static std::vector<SPACE_CAND> findCandidates( CTX& c, FOOTPRINT* fp, double aSt
+     int   step = pcbIUScale.mmToIU( aStepMm );
+     int   cl = clearanceOf( c.board );
+     std::vector<OBST> obs = collectObstacles( c.board, fp );
++    std::vector<FOOTPRINT*> waiting = unplacedFootprints( c.board );
+ 
+     typedef SPACE_CAND CAND;
+     std::vector<CAND> found;
+@@ -1752,7 +1815,7 @@ static std::vector<SPACE_CAND> findCandidates( CTX& c, FOOTPRINT* fp, double aSt
+                 checked++;
+ 
+                 if( fitsAt( c, fp, shapes, p, obs, cl, edge, nullptr ) )
+-                    found.push_back( { ratsnestMm( c, fp, shapes, p ), p, rot } );
++                    found.push_back( { ratsnestMm( c, fp, shapes, p, waiting ), p, rot } );
+             }
+         }
+     }
+@@ -2076,6 +2139,7 @@ static bool routingBlockedByUnplaced( BOARD* aBoard, const std::vector<std::stri
+ static void listUnconnected( BOARD* aBoard )
+ {
+     std::set<wxString> lines;
++    size_t             count = 0;
+ 
+     aBoard->GetConnectivity()->RunOnUnconnectedEdges(
+             [&]( CN_EDGE& aEdge )
+@@ -2088,6 +2152,7 @@ static void listUnconnected( BOARD* aBoard )
+                 if( sb < sa )
+                     std::swap( sa, sb );
+ 
++                count++;
+                 lines.insert( sa + wxS( " ― " ) + sb + wxS( "  [" ) + a->Parent()->GetNetname()
+                               + wxS( "]" ) );
+                 return true;
+@@ -2099,7 +2164,10 @@ static void listUnconnected( BOARD* aBoard )
+         return;
+     }
+ 
+-    printf( "未配線 %zu か所:\n", lines.size() );
++    if( count > lines.size() )
++        printf( "未配線 %zu か所(同じ書き方になるものをまとめて %zu 行):\n", count, lines.size() );
++    else
++        printf( "未配線 %zu か所:\n", count );
+ 
+     for( const wxString& l : lines )
+         printf( "    %s\n", (const char*) l.utf8_str() );
+@@ -2496,6 +2564,12 @@ int main( int argc, char** argv )
+     SETTINGS_MANAGER mgr;
+     PROJECT*         project = nullptr;
+ 
++    if( !fnIn.FileExists() )
++    {
++        fprintf( stderr, "基板がない: %s\n", (const char*) fnIn.GetFullPath().utf8_str() );
++        return 2;
++    }
++
+     if( fnPro.FileExists() )
+     {
+         mgr.LoadProject( fnPro.GetFullPath() );
+@@ -2517,10 +2591,23 @@ int main( int argc, char** argv )
+         PCB_IO_KICAD_SEXPR io;
+         board.reset( io.LoadBoard( fnIn.GetFullPath(), nullptr, nullptr ) );
+     }
++    catch( const FUTURE_FORMAT_ERROR& e )
++    {
++        fprintf( stderr, "基板を読めない: %s（この kicad-route より新しい KiCad の形式。version %s）\n",
++                 (const char*) fnIn.GetFullPath().utf8_str(), (const char*) e.requiredVersion.utf8_str() );
++        return 2;
++    }
++    catch( const PARSE_ERROR& e )
++    {
++        fprintf( stderr, "基板を読めない: %s（%d 行目。中身が途中で切れているか、書き間違いか、KiCad の基板ではない）\n",
++                 (const char*) fnIn.GetFullPath().utf8_str(), e.lineNumber );
++        return 2;
++    }
+     catch( const IO_ERROR& e )
+     {
+-        fprintf( stderr, "読み込み失敗: %s\n", (const char*) e.What().utf8_str() );
+-        return 1;
++        fprintf( stderr, "基板を読めない: %s（読む権限が無いか、壊れている: %s）\n",
++                 (const char*) fnIn.GetFullPath().utf8_str(), (const char*) e.Problem().utf8_str() );
++        return 2;
+     }
+ 
+     board->SetProject( project );
+@@ -2721,6 +2808,7 @@ int main( int argc, char** argv )
+             else if( parsePt( board.get(), ta, a ) && parsePt( board.get(), tb, b ) )
+             {
+                 wxString ends = endsProblem( board.get(), { ta, tb } );
++                nearestPads( board.get(), ta, tb, a, b );
+ 
+                 if( routingBlockedByUnplaced( board.get(), { ta, tb }, warnedUnplaced ) )
+                     ;
+-- 
+2.43.0
+

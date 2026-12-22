@@ -65,7 +65,7 @@ def main():
     if a.name.endswith(("/", os.sep)) or base.is_dir():   # フォルダなら、その中にフォルダと同じ名前で
         base = base / base.resolve().name
     files = {k: base.with_name(base.name + "." + k) for k in ("kicad_pro", "kicad_sch", "kicad_pcb")}
-    if bool(a.width) != bool(a.height):
+    if (a.width is None) != (a.height is None):
         ap.error("--width と --height は両方いる")
     if a.width is not None and not (0 < a.width <= 1000 and 0 < a.height <= 1000):
         ap.error("--width・--height は 0 より大きく 1000 mm まで")

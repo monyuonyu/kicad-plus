@@ -37,7 +37,8 @@ def find_design(p):
         if len(pros) != 1:
             pcbs = list(p.glob("*.kicad_pcb"))
             if len(pcbs) != 1:
-                sys.exit(f"{p} に設計が 1 つに決まらない(.kicad_pro {len(pros)} 個、.kicad_pcb {len(pcbs)} 個)。ファイルで指定して")
+                print(f"{p} に設計が 1 つに決まらない(.kicad_pro {len(pros)} 個、.kicad_pcb {len(pcbs)} 個)。ファイルで指定して", file=sys.stderr)
+                sys.exit(2)
             p = pcbs[0]
         else:
             p = pros[0]
@@ -93,9 +94,20 @@ def drc(pcb, t):
     d = json.loads(out.read_text())
     import kdrc   # ネット名の書き方だけの違い（「/」と {slash}）は参考に
     kdrc.mark_spelling(d)
+    import sx     # 部品のライブラリ由来（1 つのフットプリントの中だけの違反）は、drc・fab と同じく要確認に数えない
+    tree = sx.read(pcb)
+    kdrc.load_net_names(tree)
+    kdrc.load_owners(tree)
+    lib = kdrc.split_library(d)
     r = {k: check_list(k, d.get(k, [])) for k in ("violations", "unconnected_items", "schematic_parity")}
     if any(v["type"] == kdrc.SPELLING for v in d.get("schematic_parity", [])):
         r["schematic_parity"][1].append(f"- {kdrc.SPELLING}: {kdrc.SPELLING_NOTE}")
+    if lib:
+        s, lines, n = r["violations"]
+        refs = collections.Counter(v["footprint"] for v in lib)
+        lines = lines + [f"- 部品のライブラリ由来（参考。1 つのフットプリントの中だけの違反で、基板の側では直せない）: "
+                         + "、".join(f"{k} {c} 件" for k, c in refs.most_common(8))]
+        r["violations"] = (f"{s}、部品のライブラリ由来 {len(lib)} 件" if s != "なし" else f"部品のライブラリ由来 {len(lib)} 件だけ", lines, n)
     return r
 
 
@@ -145,6 +157,9 @@ def bom_diff(a, b):
             fa, fb = ca[r].get("footprint", ""), cb[r].get("footprint", "")
             if fa != fb:
                 ch.append(f"形状 {fa.split(':')[-1]} → {fb.split(':')[-1]}")
+            for k, on, off in (("dnp", "実装しない(DNP) にする", "実装する"), ("exclude_from_bom", "部品表から除く", "部品表に入れる")):
+                if ca[r].get(k, False) != cb[r].get(k, False):
+                    ch.append(on if cb[r].get(k) else off)
             for k in sorted(set(ca[r]["fields"]) | set(cb[r]["fields"])):
                 if k in ("Footprint", "Datasheet", "Description"):
                     continue
@@ -208,6 +223,9 @@ def main():
 
     sch, pcb = find_design(a.new)
     osch, opcb = find_design(a.old) if a.old else (None, None)
+    for p in (pcb, opcb):   # 読めない基板は、報告を作る前に言って終わる（前は「DRC: 実行できない」の報告になった）
+        if p:
+            kwork.need_board(p)
     name = (sch or pcb).stem
     out = Path(a.out or f"review_{name}_{datetime.datetime.now():%Y%m%d_%H%M}").resolve()
     out.mkdir(parents=True, exist_ok=True)

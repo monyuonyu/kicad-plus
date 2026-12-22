@@ -3,7 +3,8 @@
 silkfix: 部品番号の文字を、ほかのシルク・端子・基板の縁に重ならない所へ移す(kicad-route の silk より広く探す)
   kicad-python silkfix.py <入力.kicad_pcb> [出力.kicad_pcb] 部品番号 ... [--r 10]
   出力を省くか入力と同じ名前にすると上書き（前の版は .kicad-plus/backup/ に。kicad-plus undo で戻す）
-  部品の中心から近い順に、半径 r mm までの格子(0.25mm)と 横/縦 を試す。
+  部品の中心から近い順に、半径 r mm までの格子(0.25mm)と 横/縦 を試す。部品の胴体（外形枠）の下には、
+  ほかに空きが無いときだけ置く（そのときはそう言う）。
 """
 import argparse
 import sys, math
@@ -37,6 +38,35 @@ def boxes(b, skip_text):
         if d.GetLayer() in (pcbnew.F_SilkS, pcbnew.B_SilkS):
             out.append((d.GetLayer(), d.GetBoundingBox()))
     return out
+
+
+def bodies(b, layer):
+    """同じ面の部品の外形枠（コートヤード）。無い部品は端子を含む外形"""
+    out = []
+    for f in b.GetFootprints():
+        if (f.GetLayer() == pcbnew.F_Cu) != (layer == pcbnew.F_SilkS):
+            continue
+        poly = f.GetCourtyard(pcbnew.F_CrtYd if layer == pcbnew.F_SilkS else pcbnew.B_CrtYd)
+        out.append((poly, None) if poly.OutlineCount() else (None, f.GetBoundingBox(False, False)
+                                                             if pcbnew.Version().startswith("8") else f.GetBoundingBox(False)))
+    return out
+
+
+def under_body(bb, found):
+    """文字の枠 bb が、部品の胴体の下に入るか"""
+    for poly, box in found:
+        if poly is None:
+            if bb.Intersects(box):
+                return True
+            continue
+        if not bb.Intersects(poly.BBox()):
+            continue
+        nx, ny = max(2, bb.GetWidth() // FM(0.5) + 2), max(2, bb.GetHeight() // FM(0.5) + 2)
+        for i in range(nx):
+            for j in range(ny):
+                if poly.Contains(pcbnew.VECTOR2I(bb.GetLeft() + bb.GetWidth() * i // (nx - 1), bb.GetTop() + bb.GetHeight() * j // (ny - 1))):
+                    return True
+    return False
 
 
 def main():
@@ -74,13 +104,15 @@ def main():
             continue
         t = f.Reference()
         obs = [bx for L, bx in boxes(b, t) if L == "pad" or L == t.GetLayer()]
+        body = bodies(b, t.GetLayer())
         c = f.GetBoundingBox(False, False).GetCenter() if hasattr(f, "GetBoundingBox") else f.GetPosition()
         orig = (t.GetTextPos(), t.GetTextAngle())
         best = None
         steps = int(r / 0.25)
         cands = sorted(((dx * 0.25, dy * 0.25) for dx in range(-steps, steps + 1) for dy in range(-steps, steps + 1)
                         if (dx * dx + dy * dy) * 0.0625 <= r * r), key=lambda v: v[0] ** 2 + v[1] ** 2)
-        for dx, dy in cands:
+        # まず部品の胴体（外形枠）の外を探す。無ければ胴体の下でも、ほかの文字・端子に重ならない所
+        for dx, dy, out in [(x, y, True) for x, y in cands] + [(x, y, False) for x, y in cands]:
             for ang in (0, 90):
                 t.SetTextAngle(pcbnew.EDA_ANGLE(ang, pcbnew.DEGREES_T))
                 t.SetTextPos(pcbnew.VECTOR2I(c.x + FM(dx), c.y + FM(dy)))
@@ -90,13 +122,15 @@ def main():
                     continue
                 if any(bb.Intersects(o) for o in obs):
                     continue
-                best = (dx, dy, ang)
+                if out and under_body(bb, body):
+                    continue
+                best = (dx, dy, ang, out)
                 break
             if best:
                 break
         if best:
             p = t.GetTextPos()
-            print(f"  {ref}: 文字を ({MM(p.x):.2f}, {MM(p.y):.2f})・{best[2]}° へ")
+            print(f"  {ref}: 文字を ({MM(p.x):.2f}, {MM(p.y):.2f})・{best[2]}° へ" + ("" if best[3] else "（部品の外に空きが無く、胴体の下になる。載せたあとは見えない）"))
         else:
             t.SetTextPos(orig[0]); t.SetTextAngle(orig[1])
             print(f"  {ref}: 半径 {r}mm 以内に空きが無い(そのまま)")

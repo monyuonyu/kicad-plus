@@ -80,6 +80,10 @@ HELP = {
     "out": "出力（省くと入力の名前から決める）", "output": "出力（省くと入力の名前から決める）", "json": "結果を JSON で",
     "dry_run": "書かずに、することだけ表示",
 }
+# 使い方の行での呼び名（{outline,zone,…} input [output] のような英語の並びにしない）
+NAME = {"board": "基板", "pcb": "基板", "schematic": "回路図", "sch": "回路図", "design": "設計", "input": "入力", "out": "出力",
+        "output": "出力", "what": "すること", "views": "視点", "target": "部品", "field": "欄と値", "new": "新しい版", "old": "前の版",
+        "bom": "部品表", "spec": "手順", "number": "番号", "paths": "フォルダ", "json_file": "JSON"}
 HELP_OF = {
     "kautoroute.py": {"passes": "配線をやり直す回数の上限（既定 20）", "timeout": "打ち切るまでの秒数（既定 600）",
                       "threads": "使うスレッドの数（既定は Freerouting に任せる）", "rip_up": "今ある配線を消してから引く",
@@ -108,6 +112,8 @@ _add = argparse._ActionsContainer.add_argument
 
 def _add_with_help(self, *args, **kw):
     action = _add(self, *args, **kw)
+    if not action.option_strings and action.metavar is None and action.dest in NAME and (action.choices is None or action.dest == "what"):
+        action.metavar = NAME[action.dest]
     if action.help is None:
         own = HELP_OF.get(os.path.basename(sys.argv[0] or ""), {})
         action.help = own.get(action.dest) or HELP.get(action.dest)

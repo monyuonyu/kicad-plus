@@ -40,6 +40,10 @@ def explain(e):
 
 CLI = ((r"Failed to load (?:schematic|board)(?: file)?\.?$", "KiCad で読めない(中身が途中で切れているか、別の形式。権限も確かめる)"),
        (r"(?:Failed to load board: )?Unable to open (.+) for reading\.?", r"読む権限が無いか、ファイルが無い: \1"),
+       (r"(?:Failed to load board: )?Expecting '+(.+?)'+ in '.*', line (\d+), offset \d+\.?", r"KiCad で読めない: \2 行目に \1 が要る(中身が途中で切れているか、書き間違い)"),
+       (r"(?:Failed to load board: )?Unexpected '+(.+?)'+ in '.*', line (\d+), offset \d+\.?", r"KiCad で読めない: \2 行目に余計な \1 がある(中身が途中で切れているか、書き間違い)"),
+       (r"(?:Failed to load board: )?Unknown token '+(.+?)'+ in '.*', line (\d+), offset \d+\.?", r"KiCad で読めない: \2 行目の「\1」を知らない(別の形式か、書き間違い)"),
+       (r"end of input", "ファイルの終わり"),
        (r"Failed to load board: ", "KiCad で読めない: "),
        (r"Schematic file does not exist or is not accessible", "回路図が無いか、読めない"),
        (r"Board file does not exist or is not accessible", "基板が無いか、読めない"))

@@ -17,16 +17,11 @@ except ImportError:
     pass
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "ksim"))
-import ksim  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import kinds  # noqa: E402
-import kitrans  # noqa: E402
-import kwork  # noqa: E402
 import klint  # noqa: E402
+import kwork  # noqa: E402
+from schnet import bom_diff, check_list, erc, net_diff, netlist, run  # noqa: E402
 
-NOISE = ("lib_footprint_mismatch", "silk_edge_clearance", "silk_overlap", "silk_over_copper", "lib_symbol_issues",
-         "net_name_spelling")   # ネット名の書き方だけの違い（kdrc.mark_spelling）
 
 
 def find_design(p):
@@ -48,42 +43,6 @@ def find_design(p):
         print(f"設計（.kicad_sch・.kicad_pcb）がない: {p}", file=sys.stderr)
         sys.exit(2)
     return (sch if sch.exists() else None), (pcb if pcb.exists() else None)
-
-
-def run(cmd, **kw):
-    return subprocess.run(cmd, capture_output=True, text=True, **kw)
-
-
-def loc(v):
-    p = v.get("pos") or (v.get("items") or [{}])[0].get("pos")
-    return f"({p['x']:.2f}, {p['y']:.2f})" if p else ""
-
-
-def check_list(title, arr):
-    """違反の一覧 → (件数のまとめ, 詳細の行)"""
-    main = [v for v in arr if v["type"] not in NOISE]
-    err = sum(1 for v in main if v.get("severity") == "error")
-    summary = f"{len(main)} 件" + (f"(エラー {err})" if err else "") + (f"、参考 {len(arr) - len(main)} 件" if len(arr) != len(main) else "")
-    lines = []
-    for t, n in collections.Counter(v["type"] for v in arr).most_common():
-        lines.append(f"- {'**' + kinds.heading(t) + '**' if t not in NOISE else kinds.heading(t)}: {n}" + ("(参考)" if t in NOISE else ""))
-        if t not in NOISE:
-            for v in [x for x in arr if x["type"] == t][:10]:
-                items = " ⇔ ".join(kitrans.japanese(i.get("description", ""))[:70] for i in v.get("items", [])[:2])
-                lines.append(f"  - {loc(v)} {v.get('layer', '')} {items}")
-    return (summary if arr else "なし"), lines, len(main)
-
-
-def erc(sch, t):
-    out = t / "erc.json"
-    run(["kicad-cli-plus", "sch", "erc", "--format", "json", "-o", str(out), str(sch)])
-    if not out.exists():
-        return "実行できない", [], 1
-    d = json.loads(out.read_text())
-    arr = [v for s in d.get("sheets", []) for v in s.get("violations", [])]
-    import kerc  # 古いビルドの JSON は位置が 100 分の 1（kerc が回路図と比べて直す）
-    kerc.fix_scale(arr, kerc.schematic_index(sch)[0])
-    return check_list("ERC", arr)
 
 
 def drc(pcb, t):
@@ -109,105 +68,6 @@ def drc(pcb, t):
                          + "、".join(f"{k} {c} 件" for k, c in refs.most_common(8))]
         r["violations"] = (f"{s}、部品のライブラリ由来 {len(lib)} 件" if s != "なし" else f"部品のライブラリ由来 {len(lib)} 件だけ", lines, n)
     return r
-
-
-# ---------------------------------------------------------------- 部品表・接続の差分
-
-def netlist(sch):
-    return ksim.parse_netlist(ksim.export_netlist(sch))
-
-
-def refkey(r):
-    return (re.sub(r'\d', '', r), int(re.sub(r'\D', '', r) or 0))
-
-
-def refs_text(refs):
-    """['R1','R2','R3','R5'] → 'R1〜R3, R5'"""
-    refs = sorted(refs, key=refkey)
-    out, i = [], 0
-    while i < len(refs):
-        j = i
-        while (j + 1 < len(refs) and refkey(refs[j + 1])[0] == refkey(refs[i])[0]
-               and refkey(refs[j + 1])[1] == refkey(refs[j])[1] + 1):
-            j += 1
-        out.append(refs[i] if j - i < 2 else f"{refs[i]}〜{refs[j]}" if j > i else refs[i])
-        if j - i == 1:
-            out.append(refs[j])
-        i = j + 1
-    return ", ".join(out)
-
-
-def norm(v):
-    return v.replace("\u03bc", "\u00b5")   # ギリシャ文字の μ とマイクロ記号の µ は同じとみなす
-
-
-def bom_diff(a, b):
-    """部品表の差。同じ変更をした部品はまとめる → (行, 変わった部品の数)"""
-    ca, cb = a[0], b[0]
-    groups = collections.OrderedDict()
-    for r in sorted(set(ca) | set(cb), key=refkey):
-        if r not in cb:
-            key = f"削除 {ca[r]['value']}"
-        elif r not in ca:
-            key = f"追加 {cb[r]['value']}" + (f"({cb[r]['fields']['MPN']})" if cb[r]['fields'].get('MPN') else "")
-        else:
-            ch = []
-            if norm(ca[r]["value"]) != norm(cb[r]["value"]):
-                ch.append(f"値 {ca[r]['value']} → {cb[r]['value']}")
-            fa, fb = ca[r].get("footprint", ""), cb[r].get("footprint", "")
-            if fa != fb:
-                ch.append(f"形状 {fa.split(':')[-1]} → {fb.split(':')[-1]}")
-            for k, on, off in (("dnp", "実装しない(DNP) にする", "実装する"), ("exclude_from_bom", "部品表から除く", "部品表に入れる")):
-                if ca[r].get(k, False) != cb[r].get(k, False):
-                    ch.append(on if cb[r].get(k) else off)
-            for k in sorted(set(ca[r]["fields"]) | set(cb[r]["fields"])):
-                if k in ("Footprint", "Datasheet", "Description"):
-                    continue
-                x, y = ca[r]["fields"].get(k, ""), cb[r]["fields"].get(k, "")
-                if norm(x) != norm(y):
-                    ch.append(f"{k} 「{x}」→「{y}」")
-            if not ch:
-                continue
-            key = "変更 " + "、".join(ch)
-        groups.setdefault(key, []).append(r)
-    rows = [f"- **{refs_text(refs)}**: {key}" for key, refs in groups.items()]
-    return rows, sum(len(v) for v in groups.values())
-
-
-def net_diff(a, b):
-    """接続(どの端子どうしがつながっているか)の差。ネット名が変わっただけのものは差にしない"""
-    def groups(nl):
-        g = {}
-        for name, nodes in nl[1].items():
-            pins = frozenset(f"{r}.{p}" for r, p, _ in nodes)
-            if len(pins) > 1 or not name.startswith("unconnected"):
-                g[pins] = name
-        return g
-    ga, gb = groups(a), groups(b)
-    same = set(ga) & set(gb)
-    old = [o for o in ga if o not in same]
-    new = [n for n in gb if n not in same]
-    # 前後のネットを 1 対 1 に対応づける(共通の端子が多い組から)
-    pairs = sorted(((len(o & n), gb[n], ga[o], n, o) for n in new for o in old if o & n), reverse=True)
-    match, used = {}, set()
-    for _, _, _, n, o in pairs:
-        if n not in match and o not in used:
-            match[n] = o
-            used.add(o)
-    rows = []
-    for n in sorted(new, key=lambda n: gb[n]):
-        o = match.get(n)
-        if o is None:
-            rows.append(f"- 新しいネット **{gb[n]}**: {' '.join(sorted(n))}")
-            continue
-        add, rem = sorted(n - o), sorted(o - n)
-        txt = f"- **{gb[n]}**" + (f"(前は {ga[o]})" if ga[o] != gb[n] else "") + ": "
-        txt += "、".join(([f"つながった {' '.join(add)}"] if add else []) + ([f"外れた {' '.join(rem)}"] if rem else []))
-        rows.append(txt)
-    for o in old:
-        if o not in used:
-            rows.append(f"- 無くなったネット **{ga[o]}**: {' '.join(sorted(o))}")
-    return rows
 
 
 # ---------------------------------------------------------------- 本体

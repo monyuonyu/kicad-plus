@@ -87,8 +87,21 @@ kicad-plus review 新しい版 前の版 --out 確認/        # 一次完成 ERC
   如需手动准备：`python3 <KiCad の scripting>/kicad_ai/setup_ai.py`（`<KiCad の scripting>` 指 KiCad 的 scripting 目录）。
 - 如果 KiCad 的 API 服务器未启动，会询问是否启用（与 偏好设置（“設定”）→ 插件（“プラグイン”）中的设置相同）。
 
-工作原理：面板（`pcbnew/widgets/panel_ai_chat.cpp`）只负责显示对话和处理批准，与 AI 的通信由另一个进程中的中介
-（`scripting/kicad_ai/bridge.py`）完成。工具共 4 个：`get_board`（概要和选中内容）、`run_python`（kipy 代码，需批准）、`check`（DRC）、`render`（图像）。
+## 原理图编辑器中的 AI 聊天（10.0.6 版）
+
+原理图下方也有同样的一行。可以这样请求：“指出这张原理图中值得注意的地方”“U3 周围如果缺少电容就补上”。用法、API 密钥和隐藏方法与 PCB 编辑器相同。
+
+![在原理图下方向 AI 提出请求，将被修改的元件会高亮显示](docs/images/ai-schematic.png)
+
+- AI 根据选中的元件、元件列表、连接关系、ERC 和图面图像来回答，看到的是**当前打开的内容，包括尚未保存的修改**。
+- 修改先在副本上试做。**会展示“要做的事、连接的变化、ERC 的前后对比”，只有在你批准后**才写入打开的原理图。
+  与其他导线或元件重叠的摆放，会在展示之前退回给 AI。等待批准期间原理图若有变化，也不会写入。
+- 写入的修改只需撤销一次即可全部还原。不会替你保存。
+- 可以添加、删除、移动、替换元件，修改值和字段，用标签和电源符号连接，修改注释和标题栏（仅限当前打开的图纸），也可以修改下层图纸（每次修改一张图纸）。
+  被移动的元件与其他元件之间的导线会改用标签连接；不能按指定形状重新画线。
+
+工作原理（两个编辑器相同）：面板（`common/widgets/panel_ai_chat.cpp`）只负责显示对话和处理批准，与 AI 的通信由另一个进程中的中介
+（`scripting/kicad_ai/bridge.py`）完成。原理图的工具共 5 个：`get_schematic`、`find_symbol`、`change`（需批准）、`check`（ERC）、`render`，修改与 `kicad-plus sch` 使用同一套代码。电路板的工具共 4 个：`get_board`（概要和选中内容）、`run_python`（kipy 代码，需批准）、`check`（DRC）、`render`（图像）。
 
 ## 引入的修改
 

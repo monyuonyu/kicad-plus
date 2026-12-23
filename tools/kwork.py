@@ -54,6 +54,12 @@ def scratch():
     return Path(d)
 
 
+def cli():
+    """使う kicad-cli。KICAD_PLUS_CLI の指定 → 改良版の入口 → KiCad の kicad-cli の順（入口の無い Windows の版や、
+    改良版を入れていない機械でも動くように）"""
+    return os.environ.get("KICAD_PLUS_CLI") or shutil.which("kicad-cli-plus") or "kicad-cli"
+
+
 def same_file(a, b):
     """a と b が同じファイルを指すか（まだ無いファイルは道筋で比べる）"""
     try:

@@ -151,10 +151,9 @@ def schematic_pins(board):
     sch = board.with_suffix(".kicad_sch")
     if not sch.is_file():
         return None
-    sys.path.insert(0, str(Path(__file__).resolve().parent / "ksim"))
     try:
-        import ksim
-        _, nets = ksim.parse_netlist(ksim.export_netlist(str(sch)))
+        import schnet
+        _, nets = schnet.netlist(str(sch))
     except SystemExit:
         return None
     return {(r, p) for name, nodes in nets.items() if not name.startswith("unconnected-") and len(nodes) > 1

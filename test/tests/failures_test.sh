@@ -606,6 +606,40 @@ t_sch_tidy() {   # 部品を消したあとに残る、どこにもつながら�
   cp "$s" "$W/前.kicad_sch"; rc_is 0 kicad-plus sch tidy "$s"; said '消すものは無い'; cmp -s "$s" "$W/前.kicad_sch" || die "変わらないのに書いた"
 }
 
+t_sch_hierarchy() {   # 階層の中のシートを、設計全体を見て直す。空き番号・下の階層を消さない確かめ・重なりと接触の知らせ
+  mkdir -p "$W/階層"; cp pic/*.kicad_sch "$W/階層/"; local r="$W/階層/in.kicad_sch" c="$W/階層/pic_sockets.kicad_sch"
+  sx='import json,sys; d=json.load(open(sys.argv[1]))'
+  printf 'set U1 Value X\nset C6 Value 1uF\n' > "$W/手.txt"
+  cp "$c" "$W/前"; kicad-plus sch "$c" - "$W/手.txt" --root "$r" --json > "$W/o.json" 2> "$W/log"
+  python3 -c "$sx; assert len(d['bom_diff'])==2 and d['net_diff']==[], d" "$W/o.json" || die "下の階層の値の変更"
+  cmp -s "$c" "$W/前" || die "確かめるだけなのに書いた"
+  printf 'text "x" at 20,20\n' | kicad-plus sch "$r" - - --json > "$W/o.json" 2> "$W/log"
+  python3 -c "$sx; assert d['bom_diff']==[] and d['net_diff']==[], d" "$W/o.json" || die "一番上だけを写して、下の階層の部品が消えたと言った"
+  printf 'rename C6 R1\n' > "$W/手.txt"; rc_is 1 kicad-plus sch "$c" - "$W/手.txt" --root "$r"; said 'R1 はもうある'
+}
+
+t_sch_place() {   # 新しい部品がほかの線に触れてつながるときは知らせ、空いている所を言う。そこに置けば知らせは無い
+  mkdir -p "$W/場所"; cp pic/*.kicad_sch "$W/場所/"; local r="$W/場所/in.kicad_sch" at
+  place() { printf 'add C? 100nF Device:C at %s 1=VCC 2=GND footprint=a:b\nadd #PWR? GND power:GND at 20.32,20.32\n' "$1" | kicad-plus sch "$r" - - --json > "$W/o.json" 2> "$W/log"; }
+  place 200.66,60.96
+  at=$(python3 -c 'import json,re,sys; d=json.load(open(sys.argv[1])); assert d["clashes"]==["C8"], d; print(re.search(r"空いている所は ([\d.]+,[\d.]+)", d["notes"][0])[1])' "$W/o.json") || die "触れたのに知らせない"
+  place "$at"; python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["clashes"]==[] and len(d["net_diff"])==2, d' "$W/o.json" || die "教えた所でも重なる: $at"
+}
+
+t_sch_move() {   # 動かしても接続は変わらない。付いていた電源記号も一緒に動く。重なる所は知らせ、空いている所を言う
+  mkdir -p "$W/動かす"; cp pic/*.kicad_sch "$W/動かす/"; local r="$W/動かす/in.kicad_sch" at
+  move() { echo "move $1" | kicad-plus sch "$r" - - --json > "$W/o.json" 2> "$W/log"; }
+  ok() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["clashes"]==[] and d["net_diff"]==[] and len(d["steps"])==1 and sys.argv[2] in d["steps"][0], d' "$W/o.json" "$2" || die "$1"; }
+  move "R1 to 76.2,40.64"; ok "動かすと接続が変わる" '付いてくる'
+  move "R14,D9 by 10.16,0"; ok "まとめて動かすと接続が変わる" '付いてくる'
+  move "R14 by 5.08,0"; said '自動の名前'; at=$(sed -nE 's/.*線を切らずに置ける所は (by [-0-9.,]+[0-9]).*/\1/p' "$W/log" | tail -1)
+  move "R14 ${at:-by 0,0}"; ok "教えた所に置けない: $at" '付いてくる'
+  move "Q1 by 5.08,5.08 1=Q1_B 2=Q1_C 3=GND"; ok "線を切ってラベルにすると接続が変わる" 'ラベル'
+  printf 'title rev=9\ntitle rev=9\n' | kicad-plus sch "$r" - - > "$W/log" 2>&1; said 'もう「9」'
+  printf 'title version=9\n' | kicad-plus sch "$r" - - > "$W/log" 2>&1; said '表題欄に version は無い'
+  move "U2 to 100.33,100.33"; said '分かれている部品'
+}
+
 t_review_library() {   # 部品のライブラリ由来の違反は、drc・fab と同じく要確認にしない
   usbled; rc_is 0 kicad-plus review "$b" --out "$W/確認"; said 'DRC: 部品のライブラリ由来'
 }

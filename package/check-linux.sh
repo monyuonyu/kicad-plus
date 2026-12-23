@@ -59,9 +59,12 @@ echo "        pcbnew.Version() = $(kicad-python -c 'import pcbnew; print(pcbnew.
 chk "kicad-route --help" "kicad-route --help 2>&1 | grep -qi usage || kicad-route --help"
 if [ $has_ai = 1 ]; then
   # 仲介役が同梱の Python で起動し、キーが無ければ need_key を返すこと（AI には接続しない）
-  chk "AI チャットの仲介役（need_key を返す）" \
+  modes="" ; [ -f "$b/scripting/kicad_ai/sch_tools.py" ] && modes="--mode=schematic"   # 回路図の AI がある版
+  for mode in "" $modes; do
+  chk "AI チャットの仲介役 $mode（need_key を返す）" \
     "echo | env -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u JA_CLAUDE_OAUTH_TOKEN PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring \
-       '$b/ai-runtime/bin/python3' '$b/scripting/kicad_ai/bridge.py' --datadir '$t/ai' | grep -q '\"need_key\"'"
+       '$b/ai-runtime/bin/python3' '$b/scripting/kicad_ai/bridge.py' $mode --datadir '$t/ai' | grep -q '\"need_key\"'"
+  done
   chk "SDK に同梱の claude" "'$b'/ai-runtime/lib/python3.*/site-packages/claude_agent_sdk/_bundled/claude --version"
 fi
 

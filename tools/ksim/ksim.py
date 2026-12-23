@@ -31,6 +31,7 @@ try:
     import oserr  # noqa: E402
 except ImportError:
     pass
+from schnet import export_netlist, parse_netlist  # noqa: E402
 
 
 def _trapz(y, x):
@@ -38,77 +39,6 @@ def _trapz(y, x):
     import numpy as np
 
     return (getattr(np, "trapezoid", None) or np.trapz)(y, x)
-
-# ---------------------------------------------------------------- ネットリスト
-
-def export_netlist(sch):
-    # 改良版の kicad-cli を先に(本家の KiCad を入れていない機械には kicad-cli が無い)
-    import shutil
-    cli = "kicad-cli-plus" if shutil.which("kicad-cli-plus") else "kicad-cli"
-    with tempfile.TemporaryDirectory() as t:
-        out = Path(t) / "n.net"
-        r = subprocess.run([cli, "sch", "export", "netlist", "--format", "kicadsexpr", "-o", str(out), str(sch)],
-                           capture_output=True, text=True)
-        if not out.exists():
-            print(f"ネットリストを書き出せない: {sch}\n{oserr.cli(r.stdout + r.stderr)}", file=sys.stderr)
-            sys.exit(2)
-        return out.read_text(encoding="utf-8")
-
-
-def pin_name(fn, pin):
-    """端子の名前。KiCad 10 のネットリストは積み重ねた端子のために名前の後ろに「_番号」を付ける（VIN_1・
-    A_1）。比べるのは元の名前（VIN・A）なので外す。名前の無い端子は番号だけになるので None"""
-    if not fn:
-        return fn
-    if pin and fn == pin:
-        return None
-    if pin and fn.endswith("_" + pin):
-        return fn[:-len(pin) - 1] or None
-    return fn
-
-
-def plain_kind(part):
-    """描き方だけが違う記号（R_Small・R_US・C_Small・C_Polarized_Small・L_Iron など）→ もとの種類（R・C・C_Polarized・L）。
-    前はこれらを「変換規則が無い」とシミュレーションから外し、lint は引き下げ抵抗などを見落とした"""
-    return re.sub(r"^(R|C_Polarized|C|L)(?:_(?:Small|US|Iron|Ferrite))+$", r"\1", part)
-
-
-def parse_netlist(text):
-    """kicad-cli の kicadsexpr ネットリストを読む。S 式として読むので、KiCad 8 の 1 行の書き方にも、
-    KiCad 10 の要素ごとに改行する書き方にも対応する"""
-    tools = str(Path(__file__).resolve().parent.parent)
-    if tools not in sys.path:
-        sys.path.insert(0, tools)
-    import sx
-
-    def val(e, name):
-        x = sx.one(e, name)
-        return str(x[1]) if x is not None and len(x) > 1 else ""
-
-    root = sx.parse(text)
-    comps = {}
-    for c in sx.find(sx.one(root, "components") or [], "comp"):
-        ref = val(c, "ref")
-        lib = sx.one(c, "libsource")
-        fields = {}
-        for f in sx.find(sx.one(c, "fields") or [], "field"):
-            name = val(f, "name")
-            vals = [x for x in f[1:] if not isinstance(x, list)]
-            fields[name] = str(vals[0]) if vals else ""
-        comps[ref] = {"ref": ref, "value": val(c, "value"), "footprint": val(c, "footprint"),
-                      "lib": f"{val(lib, 'lib')}:{plain_kind(val(lib, 'part'))}" if lib is not None else "",
-                      "fields": fields, "pins": {},
-                      **{k: True for k in ("dnp", "exclude_from_bom") if any(val(p, "name") == k for p in sx.find(c, "property"))}}
-    nets = {}
-    for n in sx.find(sx.one(root, "nets") or [], "net"):
-        name = val(n, "name")
-        raw = [(val(d, "ref"), val(d, "pin"), pin_name(val(d, "pinfunction"), val(d, "pin")),
-                (val(d, "pintype") or "").split("+")[0]) for d in sx.find(n, "node")]
-        nets[name] = [(r, p, f) for r, p, f, _ in raw]
-        for ref, pin, fn, pt in raw:
-            if ref in comps:
-                comps[ref]["pins"][pin] = {"net": name, "fn": fn, "type": pt}
-    return comps, nets
 
 # ---------------------------------------------------------------- 値の読み取り
 

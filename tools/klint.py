@@ -23,8 +23,8 @@ from pathlib import Path
 
 import oserr
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "ksim"))
-import ksim  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import schnet  # noqa: E402
 
 GND_NAMES = {"GND", "/GND", "GNDD", "GNDA", "/GNDD", "/GNDA", "0", "VSS", "/VSS"}
 TVS_WORDS = ("TVS", "P4KE", "P6KE", "SA", "SMAJ", "SMBJ", "SMCJ", "1N52", "1N47", "BZX", "Zener", "ESD", "PESD", "DF2S", "TPD")
@@ -146,7 +146,7 @@ def is_tvs(c):
 
 
 def lint(sch):
-    comps, nets = ksim.parse_netlist(ksim.export_netlist(sch))
+    comps, nets = schnet.netlist(sch)
     GUESSED[:] = normalize(comps)
     COMPS.clear()
     COMPS.update(comps)

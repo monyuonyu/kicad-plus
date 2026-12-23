@@ -41,6 +41,15 @@ def _parse(s,name):
         else: here.append(Q(unesc(t[1:-1]) if '\\' in t else t[1:-1]))
     if stack or not top or not isinstance(top[0],list): raise Broken(name)
     return top[0]
+def split_symbols(text):
+    """記号ライブラリの中身 → {名前: その記号の文字列}。全部を読み解くと大きなライブラリで何秒もかかるので、名前で切り分けるだけ"""
+    parts=re.split(r'^(?:\t|  )\((?=symbol ")',text,flags=re.M)[1:]
+    if parts: parts[-1]=parts[-1].rstrip()[:-1]   # ライブラリ全体の閉じかっこ
+    out={}
+    for p in parts:
+        m=re.match(r'symbol ("(?:[^"\\]|\\.)*")',p)
+        out[unesc(m[1][1:-1])]="("+p
+    return out
 def dump(x,ind=0):
     if isinstance(x,list):
         simple=all(not isinstance(e,list) for e in x)

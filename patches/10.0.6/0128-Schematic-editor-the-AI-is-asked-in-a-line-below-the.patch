@@ -1,0 +1,2500 @@
+From 4b42150dcc8e71300ca6f5285c6a283257436f8b Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 23 Dec 2026 18:28:12 +0900
+Subject: [PATCH] Schematic editor: the AI is asked in a line below the
+ schematic, and changes it once approved
+
+The AI works on a copy of what is open, unsaved changes included. The steps, the change in
+connections and ERC before and after are shown first, with the items to be changed selected in the
+drawing. Once approved, only what differs goes into the open schematic, as one undo step. If the
+schematic changed in the meantime nothing is put in.
+
+The chat panel moves to common/ and is shared with the board editor.
+Status bar: the name of a background job is given the width it needs.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ common/CMakeLists.txt                        |   1 +
+ common/widgets/kistatusbar.cpp               |  12 +-
+ {pcbnew => common}/widgets/panel_ai_chat.cpp | 109 ++++-
+ eeschema/CMakeLists.txt                      |   1 +
+ eeschema/eeschema_config.cpp                 |   4 +
+ eeschema/eeschema_settings.cpp               |   6 +
+ eeschema/eeschema_settings.h                 |   2 +
+ eeschema/menubar.cpp                         |   1 +
+ eeschema/sch_ai_chat.cpp                     | 474 +++++++++++++++++++
+ eeschema/sch_ai_chat.h                       |  35 ++
+ eeschema/sch_edit_frame.cpp                  |  16 +
+ eeschema/sch_edit_frame.h                    |   5 +
+ eeschema/toolbars_sch_editor.cpp             |   3 +
+ eeschema/tools/sch_actions.cpp               |  15 +
+ eeschema/tools/sch_actions.h                 |   2 +
+ eeschema/tools/sch_editor_control.cpp        |  18 +
+ eeschema/tools/sch_editor_control.h          |   2 +
+ {pcbnew => include}/widgets/panel_ai_chat.h  |  43 +-
+ pcbnew/CMakeLists.txt                        |   1 -
+ pcbnew/pcb_edit_frame.cpp                    |  42 +-
+ pcbnew/pcb_edit_frame.h                      |   9 +-
+ pcbnew/toolbars_pcb_editor.cpp               |  49 --
+ pcbnew/tools/board_editor_control.cpp        |   6 +-
+ scripting/kicad_ai/ai_tools.py               |  30 ++
+ scripting/kicad_ai/board_tools.py            | 193 ++++++++
+ scripting/kicad_ai/bridge.py                 | 251 ++--------
+ scripting/kicad_ai/sch_tools.py              | 434 +++++++++++++++++
+ translation/pofiles/ja.po                    |   3 +
+ 28 files changed, 1457 insertions(+), 310 deletions(-)
+ rename {pcbnew => common}/widgets/panel_ai_chat.cpp (88%)
+ create mode 100644 eeschema/sch_ai_chat.cpp
+ create mode 100644 eeschema/sch_ai_chat.h
+ rename {pcbnew => include}/widgets/panel_ai_chat.h (62%)
+ create mode 100644 scripting/kicad_ai/ai_tools.py
+ create mode 100644 scripting/kicad_ai/board_tools.py
+ create mode 100644 scripting/kicad_ai/sch_tools.py
+
+diff --git a/common/CMakeLists.txt b/common/CMakeLists.txt
+index b8ecc677f..9f03514c8 100644
+--- a/common/CMakeLists.txt
++++ b/common/CMakeLists.txt
+@@ -600,6 +600,7 @@ endif()
+ set( COMMON_WIDGET_SRCS
+     widgets/app_progress_dialog.cpp
+     widgets/ai_chat_view.cpp
++    widgets/panel_ai_chat.cpp
+     widgets/wx_bitmap_combobox.cpp
+     widgets/bitmap_toggle.cpp
+     widgets/button_row_panel.cpp
+diff --git a/common/widgets/kistatusbar.cpp b/common/widgets/kistatusbar.cpp
+index 0269f0065..eb2e887f2 100644
+--- a/common/widgets/kistatusbar.cpp
++++ b/common/widgets/kistatusbar.cpp
+@@ -337,7 +337,7 @@ void KISTATUSBAR::SetBackgroundProgressMax( int aAmount )
+ void KISTATUSBAR::SetBackgroundStatusText( const wxString& aTxt )
+ {
+     m_backgroundRawText = aTxt;
+-    updateBackgroundText();
++    updateAuxFieldWidths();
+ 
+     // When there are multiple normal fields, the last normal field (typically used for
+     // file watcher status on Windows) can visually overlap with the background job label
+@@ -376,7 +376,15 @@ void KISTATUSBAR::updateAuxFieldWidths()
+     bool jobActive = m_backgroundProgressBar && m_backgroundProgressBar->IsShown();
+ 
+     if( std::optional<int> idx = fieldIndex( FIELD::BGJOB_LABEL ) )
+-        m_fieldWidths[m_normalFieldsCount + *idx] = jobActive ? -1 : 0;
++    {
++        int& width = m_fieldWidths[m_normalFieldsCount + *idx];
++
++        // As wide as what it says, so that it can be read, but never more than a third of the bar.
++        // It only grows while the job runs: the other fields don't jump at each new message.
++        int wanted = KIUI::GetTextSize( m_backgroundRawText + wxT( "XXX" ), this ).x;
++
++        width = jobActive ? std::max( width, std::min( wanted, GetClientSize().x / 3 ) ) : 0;
++    }
+ 
+     if( std::optional<int> idx = fieldIndex( FIELD::BGJOB_GAUGE ) )
+         m_fieldWidths[m_normalFieldsCount + *idx] = jobActive ? 75 : 0;
+diff --git a/pcbnew/widgets/panel_ai_chat.cpp b/common/widgets/panel_ai_chat.cpp
+similarity index 88%
+rename from pcbnew/widgets/panel_ai_chat.cpp
+rename to common/widgets/panel_ai_chat.cpp
+index a457fd3ea..a7aec078f 100644
+--- a/pcbnew/widgets/panel_ai_chat.cpp
++++ b/common/widgets/panel_ai_chat.cpp
+@@ -17,14 +17,16 @@
+  * with this program.  If not, see <http://www.gnu.org/licenses/>.
+  */
+ 
+-#include "panel_ai_chat.h"
++#include <widgets/panel_ai_chat.h>
+ 
+-#include <pcb_edit_frame.h>
++#include <class_draw_panel_gal.h>
++#include <eda_draw_frame.h>
+ #include <pgm_base.h>
+ #include <paths.h>
+ #include <settings/common_settings.h>
+ #include <settings/settings_manager.h>
+ #include <widgets/ai_chat_view.h>
++#include <widgets/wx_aui_utils.h>
+ 
+ #ifdef KICAD_IPC_API
+ #include <api/api_server.h>
+@@ -43,6 +45,7 @@
+ #include <wx/textctrl.h>
+ #include <wx/textdlg.h>
+ #include <wx/utils.h>
++#include <wx/wupdlock.h>
+ 
+ 
+ using KIND = AI_CHAT_VIEW::KIND;
+@@ -103,9 +106,14 @@ static wxString bundledPython()
+ }
+ 
+ 
+-PANEL_AI_CHAT::PANEL_AI_CHAT( wxWindow* aParent, PCB_EDIT_FRAME* aFrame ) :
+-        wxPanel( aParent ),
++static const wxString PANE_NAME = wxS( "AIBar" );
++
++
++PANEL_AI_CHAT::PANEL_AI_CHAT( EDA_DRAW_FRAME* aFrame, wxAuiManager& aManager, AI_CHAT_SUBJECT aSubject ) :
++        wxPanel( aFrame ),
+         m_frame( aFrame ),
++        m_manager( aManager ),
++        m_subject( std::move( aSubject ) ),
+         m_open( false ),
+         m_openHeight( FromDIP( 300 ) ),
+         m_autoApprove( false ),
+@@ -132,8 +140,7 @@ PANEL_AI_CHAT::PANEL_AI_CHAT( wxWindow* aParent, PCB_EDIT_FRAME* aFrame ) :
+     m_header->SetSizer( top );
+ 
+     m_view = new AI_CHAT_VIEW( this );
+-    m_view->SetIdeas( { J( "この基板の気になる点を教えて" ), J( "DRC の違反を、直しやすい順に説明して" ),
+-                        J( "シルクの文字の重なりを直して" ), J( "選んでいる物は何？" ) },
++    m_view->SetIdeas( m_subject.ideas,
+                       [this]( const wxString& aIdea )
+                       {
+                           m_composer->SetText( aIdea );
+@@ -173,6 +180,60 @@ PANEL_AI_CHAT::PANEL_AI_CHAT( wxWindow* aParent, PCB_EDIT_FRAME* aFrame ) :
+ }
+ 
+ 
++void PANEL_AI_CHAT::AddPane()
++{
++    m_manager.AddPane( this, EDA_PANE().Name( PANE_NAME )
++                                     .Bottom().Layer( 1 )
++                                     .CaptionVisible( false ).PaneBorder( false )
++                                     .Floatable( false ).Movable( false )
++                                     .DestroyOnClose( false )
++                                     .CloseButton( false ) );
++}
++
++
++bool PANEL_AI_CHAT::IsPaneShown() const
++{
++    return m_manager.GetPane( PANE_NAME ).IsShown();
++}
++
++
++void PANEL_AI_CHAT::ShowPane( bool aShow )
++{
++    m_manager.GetPane( PANE_NAME ).Show( aShow );
++    m_manager.Update();
++}
++
++
++void PANEL_AI_CHAT::setPaneHeight( int aHeight, bool aResizable )
++{
++    wxAuiPaneInfo& pane = m_manager.GetPane( PANE_NAME );
++
++    if( !pane.IsOk() )
++        return;
++
++    wxWindowUpdateLocker noFlicker( m_frame );
++
++    // ドックは前の高さを覚えていて、作り直したときにだけ低くなる
++    if( pane.IsShown() && aHeight < GetSize().y )
++    {
++        pane.Hide();
++        m_manager.Update();
++        pane.Show();
++    }
++
++    // 枠は、固定している間だけ新しい大きさを受け取り（SetAuiPaneSize を参照）、BestSize より低くならない
++    pane.BestSize( -1, aHeight ).MinSize( -1, aHeight ).Fixed();
++    m_manager.Update();
++
++    if( aResizable )
++    {
++        pane.Resizable();
++        m_manager.Update();
++        pane.MinSize( -1, FromDIP( 160 ) );
++    }
++}
++
++
+ void PANEL_AI_CHAT::setOpen( bool aOpen )
+ {
+     if( aOpen == m_open )
+@@ -200,7 +261,7 @@ void PANEL_AI_CHAT::applyHeight()
+ 
+     const int foot = m_composer->GetSizer()->CalcMin().y + 2 * FromDIP( 6 );
+ 
+-    m_frame->SetAIChatHeight( m_open ? std::max( m_openHeight, foot + FromDIP( 120 ) ) : foot, m_open );
++    setPaneHeight( m_open ? std::max( m_openHeight, foot + FromDIP( 120 ) ) : foot, m_open );
+ }
+ 
+ 
+@@ -221,6 +282,9 @@ int PANEL_AI_CHAT::OpenHeight() const
+ 
+ void PANEL_AI_CHAT::Toggle()
+ {
++    if( !IsPaneShown() )
++        ShowPane( true );
++
+     if( m_open )
+     {
+         setOpen( false );
+@@ -237,7 +301,7 @@ void PANEL_AI_CHAT::showMenu()
+     enum { AUTO = wxID_HIGHEST + 1, KEY, HIDE };
+     wxMenu menu;
+ 
+-    menu.AppendCheckItem( AUTO, J( "AI のコードをたずねずに実行する（KiCad を閉じるまで）" ) )->Check( m_autoApprove );
++    menu.AppendCheckItem( AUTO, m_subject.autoApproveLabel )->Check( m_autoApprove );
+     menu.Append( KEY, J( "API キーを入れ直す…" ) );
+     menu.AppendSeparator();
+     menu.Append( HIDE, J( "この欄を隠す（表示 → パネル でまた出せます）" ) );
+@@ -246,7 +310,7 @@ void PANEL_AI_CHAT::showMenu()
+     {
+     case AUTO: setAutoApprove( !m_autoApprove ); break;
+     case KEY:  stopBridge(); askApiKey();        break;
+-    case HIDE: m_frame->ToggleAIChat();          break;
++    case HIDE: ShowPane( false );                break;
+     default:                                     break;
+     }
+ }
+@@ -255,10 +319,7 @@ void PANEL_AI_CHAT::showMenu()
+ bool PANEL_AI_CHAT::confirmAutoApprove()
+ {
+     // たずねずに実行する設定は保存しない: KiCad を開き直すと、毎回たずねる形に戻る
+-    wxMessageDialog dlg( m_frame, J( "AI のコードを、あなたに見せずに実行します。基板の変更は「元に戻す」で戻せますが、"
+-                                     "コードは KiCad の外のこと（ファイルを消すなど）もできます。"
+-                                     "実行したコードは、このチャットに残します。\n\n"
+-                                     "KiCad を閉じるまで続きます。有効にしますか？" ),
++    wxMessageDialog dlg( m_frame, m_subject.autoApproveNote + J( "\n\nKiCad を閉じるまで続きます。有効にしますか？" ),
+                          J( "たずねずに実行" ), wxYES_NO | wxNO_DEFAULT | wxICON_WARNING );
+     // ボタンの文字は、動かす環境の言葉に左右されないように自分で決める
+     dlg.SetYesNoLabels( J( "有効にする" ), J( "やめる" ) );
+@@ -272,8 +333,8 @@ void PANEL_AI_CHAT::setAutoApprove( bool aOn )
+         return;
+ 
+     m_autoApprove = aOn;
+-    m_view->Add( KIND::INFO, aOn ? J( "AI のコードを、たずねずに実行します。右上の「…」からいつでも戻せます。" )
+-                                 : J( "AI のコードは、また実行の前に見せてたずねます。" ) );
++    m_view->Add( KIND::INFO, aOn ? J( "AI の変更を、たずねずに実行します。右上の「…」からいつでも戻せます。" )
++                                 : J( "AI の変更は、また実行の前に見せてたずねます。" ) );
+ }
+ 
+ 
+@@ -300,7 +361,7 @@ void PANEL_AI_CHAT::setStatus( const wxString& aText )
+     m_status->SetLabel( aText.IsEmpty() ? J( "AI" ) : aText );
+ 
+     // たたんでいる間は、入力欄の薄い文字で知らせる
+-    m_composer->SetHint( aText.IsEmpty() ? J( "AI に頼む（例: この基板の気になる点を教えて）" ) : aText );
++    m_composer->SetHint( aText.IsEmpty() ? m_subject.hint : aText );
+ }
+ 
+ 
+@@ -310,7 +371,7 @@ bool PANEL_AI_CHAT::checkPrerequisites()
+     m_view->Add( KIND::FAIL, J( "この KiCad は IPC API なしでビルドされているので、AI チャットは使えません。" ) );
+     return false;
+ #else
+-    if( !Pgm().GetApiServer().Running() )
++    if( m_subject.needsApi && !Pgm().GetApiServer().Running() )
+     {
+         m_view->Ask( J( "KiCad の API サーバーを有効にしますか？" ),
+                      J( "AI が基板を読んだり直したりするのに使います（設定 → プラグイン の「KiCad API を有効にする」と同じ物）。" ),
+@@ -509,8 +570,8 @@ void PANEL_AI_CHAT::startBridge()
+     env.env[wxS( "PYTHONIOENCODING" )] = wxS( "utf-8" );
+     env.env[wxS( "PYTHONUNBUFFERED" )] = wxS( "1" );
+ 
+-    wxString cmd = wxString::Format( wxS( "\"%s\" \"%s\" --model %s" ), pythonPath(), bridgePath(),
+-                                     envOr( wxS( "KICAD_AI_MODEL" ), wxS( "opus" ) ) );
++    wxString cmd = wxString::Format( wxS( "\"%s\" \"%s\" --mode %s --model %s" ), pythonPath(), bridgePath(),
++                                     m_subject.mode, envOr( wxS( "KICAD_AI_MODEL" ), wxS( "opus" ) ) );
+ 
+     // この PC の claude のログインを使う（本人が自分の PC で使うときだけ。配る版の既定は API キー）
+     if( envOr( wxS( "KICAD_AI_LOCAL_LOGIN" ) ) == wxS( "1" ) )
+@@ -723,6 +784,14 @@ void PANEL_AI_CHAT::handleLine( const std::string& aLine )
+     {
+         askApproval( msg.value( "id", 0 ), str( "description" ), str( "code" ) );
+     }
++    else if( type == "request" )
++    {
++        nlohmann::json reply = m_subject.onRequest ? m_subject.onRequest( msg )
++                                                   : nlohmann::json( { { "error", "unknown request" } } );
++        reply["type"] = "reply";
++        reply["id"] = msg.value( "id", 0 );
++        sendJson( reply.dump() );
++    }
+     else if( type == "done" )
+     {
+         m_view->WithdrawQuestion();
+@@ -783,7 +852,7 @@ void PANEL_AI_CHAT::askApproval( int aId, const wxString& aDescription, const wx
+     setOpen( true );
+     setStatus( J( "返事を待っています" ) );
+     m_view->Ask( wxString::Format( J( "これを実行してよいですか？　%s" ), aDescription ),
+-                 J( "基板の変更は「元に戻す」1 回で戻せます。コードは KiCad の外のこともできるので、読んでから決めてください。" ),
++                 m_subject.approvalNote,
+                  aCode,
+                  { { J( "実行する" ), true, run },
+                    { J( "実行しない" ), false, refuse },
+diff --git a/eeschema/CMakeLists.txt b/eeschema/CMakeLists.txt
+index 7b853e621..3c4b25f14 100644
+--- a/eeschema/CMakeLists.txt
++++ b/eeschema/CMakeLists.txt
+@@ -397,6 +397,7 @@ set( EESCHEMA_SRCS
+     sch_bitmap.cpp
+     sch_bus_entry.cpp
+     sch_collectors.cpp
++    sch_ai_chat.cpp
+     sch_commit.cpp
+     sch_connection.cpp
+     sch_draw_panel.cpp
+diff --git a/eeschema/eeschema_config.cpp b/eeschema/eeschema_config.cpp
+index b1a66d9cb..cabeb9e9c 100644
+--- a/eeschema/eeschema_config.cpp
++++ b/eeschema/eeschema_config.cpp
+@@ -35,6 +35,7 @@
+ #include <sch_painter.h>
+ #include <schematic.h>
+ #include <widgets/hierarchy_pane.h>
++#include <widgets/panel_ai_chat.h>
+ #include <widgets/sch_design_block_pane.h>
+ #include <widgets/sch_search_pane.h>
+ #include <widgets/panel_remote_symbol.h>
+@@ -344,6 +345,9 @@ void SCH_EDIT_FRAME::SaveSettings( APP_SETTINGS_BASE* aCfg )
+             cfg->m_AuiPanels.net_nav_panel_float_size = netNavigatorPane.floating_size;
+         }
+ 
++        cfg->m_AuiPanels.show_ai_chat = m_aiChatPanel->IsPaneShown();
++        cfg->m_AuiPanels.ai_chat_height = m_aiChatPanel->OpenHeight();
++
+         wxAuiPaneInfo& designBlocksPane = m_auimgr.GetPane( DesignBlocksPaneName() );
+         cfg->m_AuiPanels.design_blocks_show = designBlocksPane.IsShown();
+ 
+diff --git a/eeschema/eeschema_settings.cpp b/eeschema/eeschema_settings.cpp
+index e93d60542..08eb21b2d 100644
+--- a/eeschema/eeschema_settings.cpp
++++ b/eeschema/eeschema_settings.cpp
+@@ -258,6 +258,12 @@ EESCHEMA_SETTINGS::EESCHEMA_SETTINGS() :
+     m_params.emplace_back( new PARAM<int>( "aui.hierarchy_panel_float_height",
+             &m_AuiPanels.hierarchy_panel_float_height, -1 ) );
+ 
++    m_params.emplace_back( new PARAM<bool>( "aui.show_ai_chat",
++            &m_AuiPanels.show_ai_chat, true ) );
++
++    m_params.emplace_back( new PARAM<int>( "aui.ai_chat_height",
++            &m_AuiPanels.ai_chat_height, 0 ) );
++
+     m_params.emplace_back( new PARAM<bool>( "aui.design_blocks_show",
+             &m_AuiPanels.design_blocks_show, false ) );
+ 
+diff --git a/eeschema/eeschema_settings.h b/eeschema/eeschema_settings.h
+index 42ce35c45..d9bfcef7c 100644
+--- a/eeschema/eeschema_settings.h
++++ b/eeschema/eeschema_settings.h
+@@ -112,6 +112,8 @@ public:
+         int  remote_symbol_panel_docked_width;
+         int  remote_symbol_panel_float_width;
+         int  remote_symbol_panel_float_height;
++        bool show_ai_chat;
++        int  ai_chat_height;
+     };
+ 
+     struct AUTOPLACE_FIELDS
+diff --git a/eeschema/menubar.cpp b/eeschema/menubar.cpp
+index a6f206e9e..6f8ee037f 100644
+--- a/eeschema/menubar.cpp
++++ b/eeschema/menubar.cpp
+@@ -184,6 +184,7 @@ void SCH_EDIT_FRAME::doReCreateMenuBar()
+     if( ADVANCED_CFG::GetCfg().m_IncrementalConnectivity )
+         showHidePanels->Add( SCH_ACTIONS::showNetNavigator, ACTION_MENU::CHECK );
+ 
++    showHidePanels->Add( SCH_ACTIONS::showAIChat, ACTION_MENU::CHECK );
+     showHidePanels->Add( SCH_ACTIONS::showDesignBlockPanel, ACTION_MENU::CHECK, _( "Design Blocks" ) );
+     wxMenuItem* remoteSymbolItem = showHidePanels->Add( SCH_ACTIONS::showRemoteSymbolPanel, ACTION_MENU::CHECK, _( "Remote Symbols" ) );
+ 
+diff --git a/eeschema/sch_ai_chat.cpp b/eeschema/sch_ai_chat.cpp
+new file mode 100644
+index 000000000..c3d4c940c
+--- /dev/null
++++ b/eeschema/sch_ai_chat.cpp
+@@ -0,0 +1,474 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "sch_ai_chat.h"
++
++#include <map>
++#include <memory>
++
++#include <nlohmann/json.hpp>
++
++#include <wx/bmpbndl.h>
++#include <wx/dcmemory.h>
++#include <wx/filename.h>
++#include <wx/stdpaths.h>
++
++#include <base_units.h>
++#include <core/kicad_algo.h>
++#include <drawing_sheet/ds_proxy_undo_item.h>
++#include <libraries/library_manager.h>
++#include <pgm_base.h>
++#include <project.h>
++#include <richio.h>
++#include <sch_commit.h>
++#include <sch_edit_frame.h>
++#include <sch_io/kicad_sexpr/sch_io_kicad_sexpr.h>
++#include <sch_io/kicad_sexpr/sch_io_kicad_sexpr_parser.h>
++#include <sch_screen.h>
++#include <sch_sheet.h>
++#include <sch_sheet_path.h>
++#include <sch_symbol.h>
++#include <schematic.h>
++#include <tool/tool_manager.h>
++#include <tools/sch_point_editor.h>
++#include <tools/sch_selection_tool.h>
++
++using nlohmann::json;
++
++
++/// 仲介役に「できない」と答えるときの理由（利用者にも見える日本語）
++struct REFUSAL
++{
++    std::string why;
++};
++
++
++static std::string utf8( const wxString& aText )
++{
++    return aText.ToStdString( wxConvUTF8 );
++}
++
++
++/// 線を引いている・部品を動かしている・設定の窓を開いている途中には、読みも直しもしない
++static void requireIdle( SCH_EDIT_FRAME* aFrame )
++{
++    TOOL_MANAGER* mgr = aFrame->GetToolManager();
++    TOOL_BASE*    tool = mgr->GetCurrentTool();
++
++    if( !aFrame->IsEnabled() )
++        throw REFUSAL{ "KiCad で別の窓が開いている。閉じてもらってから、もう一度" };
++
++    if( !aFrame->ToolStackIsEmpty()
++        || ( tool != mgr->GetTool<SCH_SELECTION_TOOL>() && tool != mgr->GetTool<SCH_POINT_EDITOR>() ) )
++    {
++        throw REFUSAL{ "利用者が回路図を描いている途中。終わってから（Esc で抜けてもらって）、もう一度" };
++    }
++}
++
++
++/// シートのファイルの、プロジェクトのフォルダから見た場所（「/」区切り）。仲介役とはこの名前でやり取りする
++static wxString relativeFile( SCH_EDIT_FRAME* aFrame, const SCH_SCREEN* aScreen )
++{
++    wxFileName fn( aFrame->Prj().AbsolutePath( aScreen->GetFileName() ) );
++
++    if( !fn.MakeRelativeTo( aFrame->Prj().GetProjectPath() ) || fn.IsAbsolute() )
++        throw REFUSAL{ "プロジェクトと別のドライブにあるシートは扱えない: " + utf8( fn.GetFullPath() ) };
++
++    return fn.GetFullPath( wxPATH_UNIX );
++}
++
++
++static wxString cliPath()
++{
++    wxFileName fn( wxStandardPaths::Get().GetExecutablePath() );
++#ifdef __WINDOWS__
++    fn.SetFullName( wxS( "kicad-cli.exe" ) );
++#else
++    fn.SetFullName( wxS( "kicad-cli" ) );
++#endif
++
++    if( !fn.FileExists() )  // ビルドした場所では、エディタごとにフォルダが違う
++    {
++        fn.RemoveLastDir();
++        fn.AppendDir( wxS( "kicad" ) );
++    }
++
++    return fn.GetFullPath();
++}
++
++
++/// 今の回路図の写しをフォルダに作り、階層・選択・記号のライブラリの場所と一緒に返す
++static json copySchematic( SCH_EDIT_FRAME* aFrame, const json& aRequest )
++{
++    SCHEMATIC&                   schematic = aFrame->Schematic();
++    SCH_SCREENS                  screens( schematic.Root() );
++    std::map<wxString, unsigned> files;
++    int                          ups = 0;
++
++    for( unsigned i = 0; i < screens.GetCount(); ++i )
++    {
++        if( screens.GetScreen( i )->GetFileName().IsEmpty() )
++            continue;
++
++        wxString   rel = relativeFile( aFrame, screens.GetScreen( i ) );
++        wxFileName fn( rel, wxPATH_UNIX );
++        int        up = 0;
++
++        for( const wxString& dir : fn.GetDirs() )
++            up += dir == wxS( ".." ) ? 1 : 0;
++
++        ups = std::max( ups, up );
++        files[rel] = i;
++    }
++
++    if( files.empty() || schematic.GetFileName().IsEmpty() )
++        throw REFUSAL{ "回路図にまだファイル名が無い。一度保存してもらう" };
++
++    // プロジェクトの外（../）のシートも写しの中に収まるように、その分だけ深い所に置く
++    wxFileName project = wxFileName::DirName( wxString::FromUTF8( aRequest.value( "dir", "" ) ) );
++
++    for( int i = 0; i < ups; ++i )
++        project.AppendDir( wxS( "p" ) );
++
++    for( const auto& [rel, index] : files )
++    {
++        wxFileName fn( rel, wxPATH_UNIX );
++        fn.MakeAbsolute( project.GetPath() );
++
++        if( !wxFileName::Mkdir( fn.GetPath(), wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL ) )
++            throw REFUSAL{ "写しのフォルダを作れない: " + utf8( fn.GetPath() ) };
++
++        // 保存（SaveSchematicFile）と違って、開いている回路図の「変更あり」の印には触らない
++        SCH_IO_KICAD_SEXPR              io;
++        PRETTIFIED_FILE_OUTPUTFORMATTER out( fn.GetFullPath() );
++        io.FormatSchematicToFormatter( &out, screens.GetSheet( index ), &schematic );
++        out.Finish();
++    }
++
++    json reply;
++    reply["project"] = utf8( project.GetPath() );
++    reply["original"] = utf8( aFrame->Prj().GetProjectPath() );
++    reply["name"] = utf8( aFrame->Prj().GetProjectName() );
++    reply["root"] = utf8( wxFileName( schematic.GetFileName() ).GetFullName() );
++    reply["cli"] = utf8( cliPath() );
++    reply["sheets"] = json::array();
++
++    for( SCH_SHEET_PATH& path : schematic.Hierarchy() )
++    {
++        if( !path.LastScreen() || path.LastScreen()->GetFileName().IsEmpty() )
++            continue;
++
++        reply["sheets"].push_back( { { "name", utf8( path.PathHumanReadable() ) },
++                                     { "file", utf8( relativeFile( aFrame, path.LastScreen() ) ) },
++                                     { "path", utf8( path.PathAsString() ) },
++                                     { "open", path == aFrame->GetCurrentSheet() } } );
++    }
++
++    reply["selection"] = json::array();
++
++    for( EDA_ITEM* item : aFrame->GetToolManager()->GetTool<SCH_SELECTION_TOOL>()->GetSelection() )
++    {
++        if( item->Type() == SCH_SYMBOL_T )
++            reply["selection"].push_back( utf8( static_cast<SCH_SYMBOL*>( item )->GetRef( &aFrame->GetCurrentSheet() ) ) );
++        else
++            reply["selection"].push_back( utf8( item->GetItemDescription( aFrame, false ) ) );
++    }
++
++    reply["libraries"] = json::object();
++
++    for( const LIBRARY_TABLE_ROW* row : Pgm().GetLibraryManager().Rows( LIBRARY_TABLE_TYPE::SYMBOL ) )
++        reply["libraries"][utf8( row->Nickname() )] = utf8( LIBRARY_MANAGER::GetFullURI( row, true ) );
++
++    return reply;
++}
++
++
++static SCH_SCREEN* findScreen( SCH_EDIT_FRAME* aFrame, const wxString& aFile )
++{
++    SCH_SCREENS screens( aFrame->Schematic().Root() );
++
++    for( unsigned i = 0; i < screens.GetCount(); ++i )
++    {
++        SCH_SCREEN* screen = screens.GetScreen( i );
++
++        if( !screen->GetFileName().IsEmpty() && relativeFile( aFrame, screen ) == aFile )
++            return screen;
++    }
++
++    throw REFUSAL{ "開いている回路図に、そのシートが無い: " + utf8( aFile ) };
++}
++
++
++/// aBox を画面に入れる。もう見えていれば動かさず、収まるなら中央に寄せるだけ、大きければ縮めて全部を入れる
++static void bringIntoView( SCH_EDIT_FRAME* aFrame, const BOX2I& aBox )
++{
++    KIGFX::VIEW* view = aFrame->GetCanvas()->GetView();
++    BOX2D        box( aBox.GetOrigin(), aBox.GetSize() );
++    const BOX2D  now = view->GetViewport();
++
++    if( now.Contains( box ) )
++        return;
++
++    box.Inflate( box.GetWidth() * 0.1, box.GetHeight() * 0.1 );
++
++    if( box.GetWidth() > now.GetWidth() || box.GetHeight() > now.GetHeight() )
++        view->SetViewport( box );
++    else
++        view->SetCenter( box.Centre() );
++
++    aFrame->GetCanvas()->Refresh();
++}
++
++
++/// 承認をたずねる前に、直す物を選び、直したあとの場所と一緒に画面に入れる（回路図は変えない）
++static json showItems( SCH_EDIT_FRAME* aFrame, const json& aRequest )
++{
++    SCH_SCREEN* screen = findScreen( aFrame, wxString::FromUTF8( aRequest.value( "file", "" ) ) );
++
++    if( screen != aFrame->GetScreen() )
++        return json::object();   // 別のシートを直すとき。利用者の見ているシートは変えない
++
++    const std::vector<std::string> ids = aRequest.value( "items", std::vector<std::string>() );
++    EDA_ITEMS                      items;
++
++    for( SCH_ITEM* item : screen->Items() )
++    {
++        if( alg::contains( ids, item->m_Uuid.AsStdString() ) )
++            items.push_back( item );
++    }
++
++    aFrame->GetToolManager()->RunAction( ACTIONS::selectionClear );
++
++    if( !items.empty() )
++        aFrame->GetToolManager()->RunAction<EDA_ITEMS*>( ACTIONS::selectItems, &items );
++
++    const std::vector<double> mm = aRequest.value( "area", std::vector<double>() );
++
++    if( mm.size() == 4 )
++    {
++        BOX2I area( { schIUScale.mmToIU( mm[0] ), schIUScale.mmToIU( mm[1] ) } );
++        area.Merge( VECTOR2I( schIUScale.mmToIU( mm[2] ), schIUScale.mmToIU( mm[3] ) ) );
++        bringIntoView( aFrame, area );
++    }
++
++    return json::object();
++}
++
++
++/**
++ * 写しの上で直したシートから、変わった物だけを開いている回路図に入れる（全部で「元に戻す」の 1 段）。
++ * 何が変わったか（足した・直した・消した物の UUID）は、仲介役が直す前と後のファイルを比べて渡す
++ */
++static json applyChanges( SCH_EDIT_FRAME* aFrame, const json& aRequest )
++{
++    SCH_SCREEN*   screen = findScreen( aFrame, wxString::FromUTF8( aRequest.value( "file", "" ) ) );
++    const bool    current = screen == aFrame->GetScreen();
++    const bool    title = aRequest.value( "title", false );
++    TOOL_MANAGER* mgr = aFrame->GetToolManager();
++
++    if( title && !current )
++        throw REFUSAL{ "表題欄は、開いているシートの物だけ直せる。そのシートを開いてもらう" };
++
++    // 直したシートを、どこにもつながっていない仮のシートに読む
++    SCH_SHEET   editedSheet;
++    SCH_SCREEN* edited = new SCH_SCREEN( &aFrame->Schematic() );
++    editedSheet.SetScreen( edited );  // 仮のシートが持ち主
++
++    FILE_LINE_READER          reader( wxString::FromUTF8( aRequest.value( "edited", "" ) ) );
++    SCH_IO_KICAD_SEXPR_PARSER parser( &reader );
++    parser.ParseSchematic( &editedSheet );
++    edited->UpdateLocalLibSymbolLinks();
++
++    auto byId = []( SCH_SCREEN* aScreen )
++    {
++        std::map<std::string, SCH_ITEM*> items;
++
++        for( SCH_ITEM* item : aScreen->Items() )
++            items[item->m_Uuid.AsStdString()] = item;
++
++        return items;
++    };
++
++    const std::map<std::string, SCH_ITEM*> before = byId( screen );
++    const std::map<std::string, SCH_ITEM*> after = byId( edited );
++
++    auto find = [&]( const std::map<std::string, SCH_ITEM*>& aItems, const char* aKind )
++    {
++        std::vector<SCH_ITEM*> found;
++
++        for( const std::string& id : aRequest.value( aKind, std::vector<std::string>() ) )
++        {
++            auto it = aItems.find( id );
++
++            if( it == aItems.end() )
++                throw REFUSAL{ "直す物が回路図に見つからない（" + id + "）。何も変えていない" };
++
++            found.push_back( it->second );
++        }
++
++        return found;
++    };
++
++    // 何かを変える前に、全部そろっているかを見る
++    const std::vector<SCH_ITEM*> removed = find( before, "removed" );
++    const std::vector<SCH_ITEM*> added = find( after, "added" );
++    const std::vector<SCH_ITEM*> changed = find( before, "changed" );
++    const std::vector<SCH_ITEM*> newer = find( after, "changed" );
++
++    mgr->RunAction( ACTIONS::selectionClear );
++
++    const wxString description = wxString::FromUTF8( aRequest.value( "description", "" ) );
++    SCH_COMMIT     commit( aFrame );
++    EDA_ITEMS      touched;
++
++    for( SCH_ITEM* item : removed )
++        commit.Remove( item, screen );
++
++    for( size_t i = 0; i < changed.size(); ++i )
++    {
++        commit.Modify( changed[i], screen );
++
++        // 「元に戻す」と同じ入れ替え方。記号の写し（lib_symbols）も Remove と Append が合わせる
++        screen->Remove( changed[i] );
++        changed[i]->SwapItemData( newer[i] );
++        changed[i]->SetConnectivityDirty();
++        screen->Append( changed[i] );
++        touched.push_back( changed[i] );
++    }
++
++    for( SCH_ITEM* item : added )
++    {
++        edited->Remove( item );
++        item->SetConnectivityDirty();
++        commit.Add( item, screen );
++        touched.push_back( item );
++    }
++
++    const bool items = !commit.Empty();
++    commit.Push( description );
++
++    if( title )
++    {
++        PICKED_ITEMS_LIST undo;
++        undo.PushItem( ITEM_PICKER( screen, new DS_PROXY_UNDO_ITEM( aFrame ), UNDO_REDO::PAGESETTINGS ) );
++        undo.SetDescription( description );
++        aFrame->SaveCopyInUndoList( undo, UNDO_REDO::PAGESETTINGS, items );
++        aFrame->SetTitleBlock( edited->GetTitleBlock() );
++        aFrame->OnModify();
++        aFrame->HardRedraw();
++    }
++
++    aFrame->GetCurrentSheet().UpdateAllScreenReferences();
++
++    // 何が変わったかが目で分かるように、直した物を選んだ状態にする
++    if( current && !touched.empty() )
++    {
++        BOX2I area = touched.front()->GetBoundingBox();
++
++        for( EDA_ITEM* item : touched )
++            area.Merge( item->GetBoundingBox() );
++
++        bringIntoView( aFrame, area );
++        mgr->RunAction<EDA_ITEMS*>( ACTIONS::selectItems, &touched );
++    }
++
++    aFrame->GetCanvas()->Refresh();
++    return json::object();
++}
++
++
++/// SVG を PNG にする（仲介役の Python には画像を作る部品が無い）
++static json drawImage( const json& aRequest )
++{
++    wxBitmapBundle svg = wxBitmapBundle::FromSVGFile( wxString::FromUTF8( aRequest.value( "svg", "" ) ), { 100, 100 } );
++
++    if( !svg.IsOk() )
++        throw REFUSAL{ "図を読めない" };
++
++    const wxSize size( aRequest.value( "width", 1600 ), aRequest.value( "height", 1100 ) );
++    wxBitmap     drawn = svg.GetBitmap( size );
++    wxBitmap     page( size, 24 );
++
++    {
++        wxMemoryDC dc( page );
++        dc.SetBackground( *wxWHITE_BRUSH );
++        dc.Clear();
++        dc.DrawBitmap( drawn, 0, 0, true );
++    }
++
++    if( !page.SaveFile( wxString::FromUTF8( aRequest.value( "png", "" ) ), wxBITMAP_TYPE_PNG ) )
++        throw REFUSAL{ "画像を書けない" };
++
++    return json::object();
++}
++
++
++static json handleRequest( SCH_EDIT_FRAME* aFrame, const json& aRequest )
++{
++    const std::string op = aRequest.value( "op", "" );
++
++    try
++    {
++        if( op == "image" )
++            return drawImage( aRequest );
++
++        requireIdle( aFrame );
++
++        if( op == "copy" )
++            return copySchematic( aFrame, aRequest );
++
++        if( op == "show" )
++            return showItems( aFrame, aRequest );
++
++        if( op == "apply" )
++            return applyChanges( aFrame, aRequest );
++
++        return { { "error", "知らない頼みごと: " + op } };
++    }
++    catch( const REFUSAL& refusal )
++    {
++        return { { "error", refusal.why } };
++    }
++    catch( const IO_ERROR& ioe )
++    {
++        return { { "error", utf8( ioe.What() ) } };
++    }
++    catch( const std::exception& e )
++    {
++        return { { "error", e.what() } };
++    }
++}
++
++
++AI_CHAT_SUBJECT SchematicAISubject( SCH_EDIT_FRAME* aFrame )
++{
++    auto J = []( const char* aText ) { return wxString::FromUTF8( aText ); };
++
++    AI_CHAT_SUBJECT subject;
++    subject.mode = wxS( "schematic" );
++    subject.hint = J( "AI に頼む（例: この回路図の気になる点を教えて）" );
++    subject.ideas = { J( "この回路図の気になる点を教えて" ), J( "ERC の違反を、直しやすい順に説明して" ),
++                      J( "電源に足りないコンデンサを足して" ), J( "選んでいる部品の役割は？" ) };
++    subject.approvalNote = J( "回路図の変更は「元に戻す」1 回で戻せます。保存はしません。" );
++    subject.autoApproveLabel = J( "AI の変更をたずねずに入れる（KiCad を閉じるまで）" );
++    subject.autoApproveNote = J( "AI の変更を、あなたにたずねずに回路図へ入れます。変更は「元に戻す」で戻せ、"
++                                 "何を変えたかはこのチャットに残します。保存はしません。" );
++    subject.onRequest = [aFrame]( const json& aRequest ) { return handleRequest( aFrame, aRequest ); };
++    return subject;
++}
+diff --git a/eeschema/sch_ai_chat.h b/eeschema/sch_ai_chat.h
+new file mode 100644
+index 000000000..40c37ca38
+--- /dev/null
++++ b/eeschema/sch_ai_chat.h
+@@ -0,0 +1,35 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef SCH_AI_CHAT_H
++#define SCH_AI_CHAT_H
++
++#include <widgets/panel_ai_chat.h>
++
++class SCH_EDIT_FRAME;
++
++/**
++ * 回路図エディタの AI チャットが相手にする物。
++ *
++ * AI は開いている回路図を直接は触らない。仲介役が「写し」を頼み（まだ保存していない変更も入る）、写しを読み、
++ * 写しの上で直して接続の変化と ERC を確かめ、利用者が承認したら、変わった物だけを「差」として入れるよう頼む。
++ */
++AI_CHAT_SUBJECT SchematicAISubject( SCH_EDIT_FRAME* aFrame );
++
++#endif // SCH_AI_CHAT_H
+diff --git a/eeschema/sch_edit_frame.cpp b/eeschema/sch_edit_frame.cpp
+index 2309506a1..f3baf6840 100644
+--- a/eeschema/sch_edit_frame.cpp
++++ b/eeschema/sch_edit_frame.cpp
+@@ -34,6 +34,7 @@
+ #include <dialogs/dialog_symbol_fields_table.h>
+ #include <widgets/sch_design_block_pane.h>
+ #include <widgets/panel_remote_symbol.h>
++#include <sch_ai_chat.h>
+ #include <wx/srchctrl.h>
+ #include <mail_type.h>
+ #include <wx/clntdata.h>
+@@ -172,6 +173,7 @@ SCH_EDIT_FRAME::SCH_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
+         m_highlightedConnChanged( false ),
+         m_designBlocksPane( nullptr ),
+         m_remoteSymbolPane( nullptr ),
++        m_aiChatPanel( nullptr ),
+         m_currentVariantCtrl( nullptr )
+ {
+     m_maximizeByDefault = true;
+@@ -234,6 +236,7 @@ SCH_EDIT_FRAME::SCH_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
+     m_searchPane = new SCH_SEARCH_PANE( this );
+     m_propertiesPanel = new SCH_PROPERTIES_PANEL( this, this );
+     m_remoteSymbolPane = new PANEL_REMOTE_SYMBOL( this );
++    m_aiChatPanel = new PANEL_AI_CHAT( this, m_auimgr, SchematicAISubject( this ) );
+ 
+     m_propertiesPanel->SetSplitterProportion( eeconfig()->m_AuiPanels.properties_splitter );
+ 
+@@ -287,6 +290,9 @@ SCH_EDIT_FRAME::SCH_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
+     m_auimgr.AddPane( GetCanvas(), EDA_PANE().Canvas().Name( wxS( "DrawFrame" ) )
+                       .Center() );
+ 
++    // Below the canvas, as wide as it is: one line, and higher while there is a conversation
++    m_aiChatPanel->AddPane();
++
+     m_auimgr.AddPane( m_searchPane, EDA_PANE()
+                       .Name( SearchPaneName() )
+                       .Bottom()
+@@ -319,6 +325,9 @@ SCH_EDIT_FRAME::SCH_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
+     else
+         remoteSymbolPane.Show( aui_cfg.remote_symbol_show );
+ 
++    m_aiChatPanel->ShowPane( aui_cfg.show_ai_chat );
++    m_aiChatPanel->RestoreHeight( aui_cfg.ai_chat_height );
++
+     updateSelectionFilterVisbility();
+ 
+     // The selection filter doesn't need to grow in the vertical direction when docked
+@@ -767,6 +776,12 @@ void SCH_EDIT_FRAME::setupUIConditions()
+                 return m_auimgr.GetPane( RemoteSymbolPaneName() ).IsShown();
+             };
+ 
++    auto aiChatCond =
++            [ this ] (const SELECTION& aSel )
++            {
++                return m_aiChatPanel->IsPaneShown();
++            };
++
+     auto undoCond =
+             [ this ] (const SELECTION& aSel )
+             {
+@@ -802,6 +817,7 @@ void SCH_EDIT_FRAME::setupUIConditions()
+     mgr->SetConditions( SCH_ACTIONS::showNetNavigator,     CHECK( netNavigatorCond ) );
+     mgr->SetConditions( ACTIONS::showProperties,           CHECK( propertiesCond ) );
+     mgr->SetConditions( SCH_ACTIONS::showDesignBlockPanel, CHECK( designBlockCond ) );
++    mgr->SetConditions( SCH_ACTIONS::showAIChat, CHECK( aiChatCond ) );
+     mgr->SetConditions( SCH_ACTIONS::showRemoteSymbolPanel, CHECK( remoteSymbolCond ) );
+     mgr->SetConditions( ACTIONS::toggleGrid,               CHECK( cond.GridVisible() ) );
+     mgr->SetConditions( ACTIONS::toggleGridOverrides,      CHECK( cond.GridOverrides() ) );
+diff --git a/eeschema/sch_edit_frame.h b/eeschema/sch_edit_frame.h
+index c02a4ed88..65943b518 100644
+--- a/eeschema/sch_edit_frame.h
++++ b/eeschema/sch_edit_frame.h
+@@ -59,6 +59,7 @@ class SCH_JUNCTION;
+ class SCHEMATIC;
+ class SCH_COMMIT;
+ class SCH_DESIGN_BLOCK_PANE;
++class PANEL_AI_CHAT;
+ class PANEL_REMOTE_SYMBOL;
+ class DIALOG_BOOK_REPORTER;
+ class DIALOG_ERC;
+@@ -846,6 +847,9 @@ public:
+ 
+     void ToggleProperties() override;
+ 
++    /// The line at the foot where the AI is asked
++    PANEL_AI_CHAT* AIChat() const { return m_aiChatPanel; }
++
+     void ToggleLibraryTree() override;
+ 
+     void ToggleRemoteSymbolPanel();
+@@ -1097,6 +1101,7 @@ private:
+     std::vector<LIB_ID>         m_designBlockHistoryList;
+     SCH_DESIGN_BLOCK_PANE*      m_designBlocksPane;
+     PANEL_REMOTE_SYMBOL*        m_remoteSymbolPane;
++    PANEL_AI_CHAT*              m_aiChatPanel;
+ 
+     wxChoice*                   m_currentVariantCtrl;
+ 
+diff --git a/eeschema/toolbars_sch_editor.cpp b/eeschema/toolbars_sch_editor.cpp
+index 8cb5a99a5..6b545b5fc 100644
+--- a/eeschema/toolbars_sch_editor.cpp
++++ b/eeschema/toolbars_sch_editor.cpp
+@@ -217,6 +217,9 @@ std::optional<TOOLBAR_CONFIGURATION> SCH_EDIT_TOOLBAR_SETTINGS::DefaultToolbarCo
+         // TODO (ISM): Move this to individual actions for each script
+         config.AppendControl( ACTION_TOOLBAR_CONTROLS::ipcScripting );
+ 
++        config.AppendSeparator()
++              .AppendAction( SCH_ACTIONS::askAI );
++
+         break;
+     }
+ 
+diff --git a/eeschema/tools/sch_actions.cpp b/eeschema/tools/sch_actions.cpp
+index de0f1a186..02ed63c07 100644
+--- a/eeschema/tools/sch_actions.cpp
++++ b/eeschema/tools/sch_actions.cpp
+@@ -131,6 +131,21 @@ TOOL_ACTION SCH_ACTIONS::showRemoteSymbolPanel( TOOL_ACTION_ARGS()
+         .Tooltip( _( "Show/hide the remote symbol panel" ) )
+         .Icon( BITMAPS::library_browser ) );
+ 
++TOOL_ACTION SCH_ACTIONS::showAIChat( TOOL_ACTION_ARGS()
++        .Name( "eeschema.EditorControl.showAIChat" )
++        .Scope( AS_GLOBAL )
++        .FriendlyName( _( "AI Chat" ) )
++        .Tooltip( _( "Show/hide the line at the foot where the AI is asked" ) )
++        .ToolbarState( TOOLBAR_STATE::TOGGLE )
++        .Icon( BITMAPS::ai_chat ) );
++
++TOOL_ACTION SCH_ACTIONS::askAI( TOOL_ACTION_ARGS()
++        .Name( "eeschema.EditorControl.askAI" )
++        .Scope( AS_GLOBAL )
++        .FriendlyName( _( "Ask the AI" ) )
++        .Tooltip( _( "Ask the AI about this schematic, or to change it" ) )
++        .Icon( BITMAPS::ai_chat ) );
++
+ TOOL_ACTION SCH_ACTIONS::saveSheetAsDesignBlock( TOOL_ACTION_ARGS()
+         .Name( "eeschema.SchDesignBlockControl.saveSheetAsDesignBlock" )
+         .Scope( AS_GLOBAL )
+diff --git a/eeschema/tools/sch_actions.h b/eeschema/tools/sch_actions.h
+index b1c1f97a9..28b1ae7c5 100644
+--- a/eeschema/tools/sch_actions.h
++++ b/eeschema/tools/sch_actions.h
+@@ -207,6 +207,8 @@ public:
+     // Design Block management
+     static TOOL_ACTION showDesignBlockPanel;
+     static TOOL_ACTION showRemoteSymbolPanel;
++    static TOOL_ACTION showAIChat;
++    static TOOL_ACTION askAI;
+     static TOOL_ACTION saveSheetAsDesignBlock;
+     static TOOL_ACTION saveSelectionAsDesignBlock;
+     static TOOL_ACTION updateDesignBlockFromSheet;
+diff --git a/eeschema/tools/sch_editor_control.cpp b/eeschema/tools/sch_editor_control.cpp
+index 3946b9ef9..6fabce7c9 100644
+--- a/eeschema/tools/sch_editor_control.cpp
++++ b/eeschema/tools/sch_editor_control.cpp
+@@ -82,6 +82,7 @@
+ #include <drawing_sheet/ds_proxy_undo_item.h>
+ #include <drawing_sheet/ds_proxy_view_item.h>
+ #include <view/view_controls.h>
++#include <widgets/panel_ai_chat.h>
+ #include <widgets/wx_infobar.h>
+ #include <wildcards_and_files_ext.h>
+ #include <wx_filename.h>
+@@ -3134,6 +3135,21 @@ int SCH_EDITOR_CONTROL::ShowNetNavigator( const TOOL_EVENT& aEvent )
+ }
+ 
+ 
++int SCH_EDITOR_CONTROL::ToggleAIChat( const TOOL_EVENT& aEvent )
++{
++    PANEL_AI_CHAT* chat = getEditFrame<SCH_EDIT_FRAME>()->AIChat();
++    chat->ShowPane( !chat->IsPaneShown() );
++    return 0;
++}
++
++
++int SCH_EDITOR_CONTROL::AskAI( const TOOL_EVENT& aEvent )
++{
++    getEditFrame<SCH_EDIT_FRAME>()->AIChat()->Toggle();
++    return 0;
++}
++
++
+ int SCH_EDITOR_CONTROL::ToggleProperties( const TOOL_EVENT& aEvent )
+ {
+     getEditFrame<SCH_EDIT_FRAME>()->ToggleProperties();
+@@ -3579,6 +3595,8 @@ void SCH_EDITOR_CONTROL::setTransitions()
+     Go( &SCH_EDITOR_CONTROL::ShowHierarchy,           SCH_ACTIONS::showHierarchy.MakeEvent() );
+     Go( &SCH_EDITOR_CONTROL::ShowNetNavigator,        SCH_ACTIONS::showNetNavigator.MakeEvent() );
+     Go( &SCH_EDITOR_CONTROL::ToggleProperties,        ACTIONS::showProperties.MakeEvent() );
++    Go( &SCH_EDITOR_CONTROL::ToggleAIChat,            SCH_ACTIONS::showAIChat.MakeEvent() );
++    Go( &SCH_EDITOR_CONTROL::AskAI,                   SCH_ACTIONS::askAI.MakeEvent() );
+     Go( &SCH_EDITOR_CONTROL::ToggleLibraryTree,       SCH_ACTIONS::showDesignBlockPanel.MakeEvent() );
+     Go( &SCH_EDITOR_CONTROL::ToggleLibraryTree,       SCH_ACTIONS::showDesignBlockPanel.MakeEvent() );
+     Go( &SCH_EDITOR_CONTROL::ToggleRemoteSymbolPanel, SCH_ACTIONS::showRemoteSymbolPanel.MakeEvent() );
+diff --git a/eeschema/tools/sch_editor_control.h b/eeschema/tools/sch_editor_control.h
+index 9e072f104..58b469100 100644
+--- a/eeschema/tools/sch_editor_control.h
++++ b/eeschema/tools/sch_editor_control.h
+@@ -152,6 +152,8 @@ public:
+     int ShowHierarchy( const TOOL_EVENT& aEvent );
+     int ShowNetNavigator( const TOOL_EVENT& aEvent );
+     int ToggleProperties( const TOOL_EVENT& aEvent );
++    int ToggleAIChat( const TOOL_EVENT& aEvent );
++    int AskAI( const TOOL_EVENT& aEvent );
+     int ToggleLibraryTree( const TOOL_EVENT& aEvent );
+     int ToggleRemoteSymbolPanel( const TOOL_EVENT& aEvent );
+ 
+diff --git a/pcbnew/widgets/panel_ai_chat.h b/include/widgets/panel_ai_chat.h
+similarity index 62%
+rename from pcbnew/widgets/panel_ai_chat.h
+rename to include/widgets/panel_ai_chat.h
+index 216d4e081..af6eaee60 100644
+--- a/pcbnew/widgets/panel_ai_chat.h
++++ b/include/widgets/panel_ai_chat.h
+@@ -22,9 +22,14 @@
+ 
+ #include <wx/panel.h>
+ #include <wx/timer.h>
++#include <functional>
+ #include <string>
++#include <vector>
+ 
+-class PCB_EDIT_FRAME;
++#include <nlohmann/json_fwd.hpp>
++
++class EDA_DRAW_FRAME;
++class wxAuiManager;
+ class wxProcess;
+ class wxProcessEvent;
+ class wxStaticText;
+@@ -32,18 +37,41 @@ class AI_CHAT_COMPOSER;
+ class AI_CHAT_VIEW;
+ 
+ /**
+- * 基板エディタの AI チャットの枠。基板の下の細い 1 行で、会話をしている間だけ上に広がる。
++ * AI チャットの枠が、どのエディタで何を相手にするか。文言と、仲介役からの頼みごとの受け口だけがエディタごとに違う
++ */
++struct AI_CHAT_SUBJECT
++{
++    wxString              mode;             ///< 仲介役に渡す名前（board・schematic）
++    wxString              hint;             ///< 入力欄の薄い文字
++    std::vector<wxString> ideas;            ///< 会話が空のときに見せる例
++    wxString              approvalNote;     ///< 変更の承認の画面に添える説明
++    wxString              autoApproveLabel; ///< 「たずねずに実行する」のメニューの文字
++    wxString              autoApproveNote;  ///< それを有効にする前の説明
++    bool                  needsApi = false; ///< KiCad の IPC API を使う
++
++    /// 仲介役からの頼みごと（開いている図面の写しを作る、差を入れる）に答える。できなければ {"error": 理由}
++    std::function<nlohmann::json( const nlohmann::json& )> onRequest;
++};
++
++
++/**
++ * エディタの下にある AI チャットの枠。図面の下の細い 1 行で、会話をしている間だけ上に広がる。
+  *
+  * AI とのやり取りは別プロセスの仲介役（scripting/kicad_ai/bridge.py、Claude Agent SDK）が行い、
+- * ここは会話の表示と、AI が基板を変えるコードの承認（毎回）だけを受け持つ。
+- * 仲介役は KiCad の IPC API で開いている基板を読み、直す（1 回の実行が「元に戻す」の 1 段）。
++ * ここは会話の表示と、AI が図面を変える前の承認（毎回）だけを受け持つ。1 回の変更が「元に戻す」の 1 段。
++ * 基板は KiCad の IPC API で、回路図は AI_CHAT_SUBJECT::onRequest を通して読み、直す。
+  */
+ class PANEL_AI_CHAT : public wxPanel
+ {
+ public:
+-    PANEL_AI_CHAT( wxWindow* aParent, PCB_EDIT_FRAME* aFrame );
++    PANEL_AI_CHAT( EDA_DRAW_FRAME* aFrame, wxAuiManager& aManager, AI_CHAT_SUBJECT aSubject );
+     ~PANEL_AI_CHAT() override;
+ 
++    /// 図面の下に、図面と同じ幅で置く
++    void AddPane();
++    bool IsPaneShown() const;
++    void ShowPane( bool aShow );
++
+     /// 会話を広げて入力欄へ。広がっていればたたむ
+     void Toggle();
+ 
+@@ -54,6 +82,7 @@ public:
+ private:
+     void setOpen( bool aOpen );
+     void applyHeight();
++    void setPaneHeight( int aHeight, bool aResizable );
+     void setBusy( bool aBusy );
+     void setStatus( const wxString& aText );
+     void showMenu();
+@@ -83,7 +112,9 @@ private:
+     void onTimer( wxTimerEvent& aEvent );
+     void onProcessEnd( wxProcessEvent& aEvent );
+ 
+-    PCB_EDIT_FRAME*   m_frame;
++    EDA_DRAW_FRAME*   m_frame;
++    wxAuiManager&     m_manager;
++    AI_CHAT_SUBJECT   m_subject;
+     wxPanel*          m_header;
+     wxStaticText*     m_status;
+     AI_CHAT_VIEW*     m_view;
+diff --git a/pcbnew/CMakeLists.txt b/pcbnew/CMakeLists.txt
+index 74c84bc7f..b0591d9fd 100644
+--- a/pcbnew/CMakeLists.txt
++++ b/pcbnew/CMakeLists.txt
+@@ -498,7 +498,6 @@ set( PCBNEW_CLASS_SRCS
+     widgets/search_handlers.cpp
+     widgets/net_inspector_panel.cpp
+     widgets/pcb_net_inspector_panel.cpp
+-    widgets/panel_ai_chat.cpp
+     widgets/vertex_editor_pane.cpp
+ 
+     component_classes/component_class.cpp
+diff --git a/pcbnew/pcb_edit_frame.cpp b/pcbnew/pcb_edit_frame.cpp
+index 14e69ed17..4a7bc3777 100644
+--- a/pcbnew/pcb_edit_frame.cpp
++++ b/pcbnew/pcb_edit_frame.cpp
+@@ -201,6 +201,27 @@ BEGIN_EVENT_TABLE( PCB_EDIT_FRAME, PCB_BASE_FRAME )
+ END_EVENT_TABLE()
+ 
+ 
++/// What the AI is asked about here, and what it may do. The words are Japanese only, as in the panel itself
++static AI_CHAT_SUBJECT boardAISubject()
++{
++    auto J = []( const char* aText ) { return wxString::FromUTF8( aText ); };
++
++    AI_CHAT_SUBJECT subject;
++    subject.mode = wxS( "board" );
++    subject.hint = J( "AI に頼む（例: この基板の気になる点を教えて）" );
++    subject.ideas = { J( "この基板の気になる点を教えて" ), J( "DRC の違反を、直しやすい順に説明して" ),
++                      J( "シルクの文字の重なりを直して" ), J( "選んでいる物は何？" ) };
++    subject.approvalNote = J( "基板の変更は「元に戻す」1 回で戻せます。"
++                              "コードは KiCad の外のこともできるので、読んでから決めてください。" );
++    subject.autoApproveLabel = J( "AI のコードをたずねずに実行する（KiCad を閉じるまで）" );
++    subject.autoApproveNote = J( "AI のコードを、あなたに見せずに実行します。基板の変更は「元に戻す」で戻せますが、"
++                                 "コードは KiCad の外のこと（ファイルを消すなど）もできます。"
++                                 "実行したコードは、このチャットに残します。" );
++    subject.needsApi = true;
++    return subject;
++}
++
++
+ PCB_EDIT_FRAME::PCB_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
+         PCB_BASE_EDIT_FRAME( aKiway, aParent, FRAME_PCB_EDITOR, _( "PCB Editor" ),
+                              wxDefaultPosition, wxDefaultSize, KICAD_DEFAULT_DRAWFRAME_STYLE,
+@@ -305,7 +326,7 @@ PCB_EDIT_FRAME::PCB_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
+     m_appearancePanel = new APPEARANCE_CONTROLS( this, GetCanvas() );
+     m_searchPane = new PCB_SEARCH_PANE( this );
+     m_netInspectorPanel = new PCB_NET_INSPECTOR_PANEL( this, this );
+-    m_aiChatPanel = new PANEL_AI_CHAT( this, this );
++    m_aiChatPanel = new PANEL_AI_CHAT( this, m_auimgr, boardAISubject() );
+     m_designBlocksPane = new PCB_DESIGN_BLOCK_PANE( this, nullptr, m_designBlockHistoryList );
+ 
+     m_auimgr.SetManagedWindow( this );
+@@ -406,12 +427,7 @@ PCB_EDIT_FRAME::PCB_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
+                       .CloseButton( true ) );
+ 
+     // Below the canvas, as wide as it is: one line, and higher while there is a conversation
+-    m_auimgr.AddPane( m_aiChatPanel, EDA_PANE().Name( AIChatPaneName() )
+-                      .Bottom().Layer( 1 )
+-                      .CaptionVisible( false ).PaneBorder( false )
+-                      .Floatable( false ).Movable( false )
+-                      .DestroyOnClose( false )
+-                      .CloseButton( false ) );
++    m_aiChatPanel->AddPane();
+ 
+     m_auimgr.AddPane( m_searchPane, EDA_PANE().Name( SearchPaneName() )
+                       .Bottom()
+@@ -429,7 +445,7 @@ PCB_EDIT_FRAME::PCB_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
+     m_auimgr.GetPane( PropertiesPaneName() ).Show( GetPcbNewSettings()->m_AuiPanels.show_properties );
+     m_auimgr.GetPane( NetInspectorPanelName() ).Show( m_ShowNetInspector );
+     m_auimgr.GetPane( SearchPaneName() ).Show( m_ShowSearch );
+-    m_auimgr.GetPane( AIChatPaneName() ).Show( GetPcbNewSettings()->m_AuiPanels.show_ai_chat );
++    m_aiChatPanel->ShowPane( GetPcbNewSettings()->m_AuiPanels.show_ai_chat );
+     m_auimgr.GetPane( DesignBlocksPaneName() ).Show( GetPcbNewSettings()->m_AuiPanels.design_blocks_show );
+ 
+     // The selection filter doesn't need to grow in the vertical direction when docked
+@@ -1141,7 +1157,7 @@ void PCB_EDIT_FRAME::setupUIConditions()
+     auto aiChatCond =
+             [this] ( const SELECTION& )
+             {
+-                return AIChatShown();
++                return m_aiChatPanel->IsPaneShown();
+             };
+ 
+     auto searchPaneCond =
+@@ -1782,7 +1798,7 @@ void PCB_EDIT_FRAME::SaveSettings( APP_SETTINGS_BASE* aCfg )
+             cfg->m_AuiPanels.properties_splitter    = m_propertiesPanel->SplitterProportion();
+         }
+ 
+-        cfg->m_AuiPanels.show_ai_chat = AIChatShown();
++        cfg->m_AuiPanels.show_ai_chat = m_aiChatPanel->IsPaneShown();
+         cfg->m_AuiPanels.ai_chat_height = m_aiChatPanel->OpenHeight();
+ 
+         // ensure m_ShowSearch is up to date (the pane can be closed)
+@@ -3257,12 +3273,6 @@ bool PCB_EDIT_FRAME::PropertiesShown()
+ }
+ 
+ 
+-bool PCB_EDIT_FRAME::AIChatShown()
+-{
+-    return m_auimgr.GetPane( AIChatPaneName() ).IsShown();
+-}
+-
+-
+ bool PCB_EDIT_FRAME::NetInspectorShown()
+ {
+     return m_auimgr.GetPane( NetInspectorPanelName() ).IsShown();
+diff --git a/pcbnew/pcb_edit_frame.h b/pcbnew/pcb_edit_frame.h
+index ef2e66265..a0a1b29a7 100644
+--- a/pcbnew/pcb_edit_frame.h
++++ b/pcbnew/pcb_edit_frame.h
+@@ -161,9 +161,6 @@ public:
+     bool LayerManagerShown();
+     bool PropertiesShown();
+     bool NetInspectorShown();
+-    bool AIChatShown();
+-
+-    static const wxString AIChatPaneName() { return wxT( "AIBar" ); }
+ 
+     void OnUpdateSelectViaSize( wxUpdateUIEvent& aEvent );
+     void OnUpdateSelectTrackWidth( wxUpdateUIEvent& aEvent );
+@@ -332,11 +329,9 @@ public:
+     void ToggleLayersManager();
+ 
+     void ToggleNetInspector();
+-    void ToggleAIChat();
+ 
+-    /// Open the conversation with the AI, or fold it
+-    void AskAI();
+-    void SetAIChatHeight( int aHeight, bool aResizable );
++    /// The line at the foot where the AI is asked
++    PANEL_AI_CHAT* AIChat() const { return m_aiChatPanel; }
+ 
+     void ToggleSearch();
+ 
+diff --git a/pcbnew/toolbars_pcb_editor.cpp b/pcbnew/toolbars_pcb_editor.cpp
+index e80fd82c0..111a0538c 100644
+--- a/pcbnew/toolbars_pcb_editor.cpp
++++ b/pcbnew/toolbars_pcb_editor.cpp
+@@ -65,7 +65,6 @@
+ #include <widgets/pcb_properties_panel.h>
+ #include <widgets/net_inspector_panel.h>
+ #include <widgets/pcb_search_pane.h>
+-#include <widgets/panel_ai_chat.h>
+ #include <widgets/wx_aui_utils.h>
+ #include <wx/wupdlock.h>
+ #include <wx/combobox.h>
+@@ -781,54 +780,6 @@ void PCB_EDIT_FRAME::ToggleLayersManager()
+ }
+ 
+ 
+-void PCB_EDIT_FRAME::ToggleAIChat()
+-{
+-    wxAuiPaneInfo& pane = m_auimgr.GetPane( AIChatPaneName() );
+-
+-    pane.Show( !pane.IsShown() );
+-    m_auimgr.Update();
+-}
+-
+-
+-void PCB_EDIT_FRAME::AskAI()
+-{
+-    if( !AIChatShown() )
+-        ToggleAIChat();
+-
+-    m_aiChatPanel->Toggle();
+-}
+-
+-
+-void PCB_EDIT_FRAME::SetAIChatHeight( int aHeight, bool aResizable )
+-{
+-    wxAuiPaneInfo& pane = m_auimgr.GetPane( AIChatPaneName() );
+-
+-    if( !pane.IsOk() )
+-        return;
+-
+-    wxWindowUpdateLocker noFlicker( this );
+-
+-    // The dock keeps the height it had: it is lower again only when it is made anew
+-    if( pane.IsShown() && pane.window && aHeight < pane.window->GetSize().y )
+-    {
+-        pane.Hide();
+-        m_auimgr.Update();
+-        pane.Show();
+-    }
+-
+-    // A pane takes a new size only while it is fixed (see SetAuiPaneSize), and is never lower than its best size
+-    pane.BestSize( -1, aHeight ).MinSize( -1, aHeight ).Fixed();
+-    m_auimgr.Update();
+-
+-    if( aResizable )
+-    {
+-        pane.Resizable();
+-        m_auimgr.Update();
+-        pane.MinSize( -1, FromDIP( 160 ) );
+-    }
+-}
+-
+-
+ void PCB_EDIT_FRAME::ToggleNetInspector()
+ {
+     PCBNEW_SETTINGS* settings          = GetPcbNewSettings();
+diff --git a/pcbnew/tools/board_editor_control.cpp b/pcbnew/tools/board_editor_control.cpp
+index b470a7c9f..4dc86f30d 100644
+--- a/pcbnew/tools/board_editor_control.cpp
++++ b/pcbnew/tools/board_editor_control.cpp
+@@ -88,6 +88,7 @@
+ #include <wx/log.h>
+ 
+ #include <widgets/legacyfiledlg_netlist_options.h>
++#include <widgets/panel_ai_chat.h>
+ 
+ using namespace std::placeholders;
+ 
+@@ -978,14 +979,15 @@ int BOARD_EDITOR_CONTROL::ToggleProperties( const TOOL_EVENT& aEvent )
+ 
+ int BOARD_EDITOR_CONTROL::ToggleAIChat( const TOOL_EVENT& aEvent )
+ {
+-    getEditFrame<PCB_EDIT_FRAME>()->ToggleAIChat();
++    PANEL_AI_CHAT* chat = getEditFrame<PCB_EDIT_FRAME>()->AIChat();
++    chat->ShowPane( !chat->IsPaneShown() );
+     return 0;
+ }
+ 
+ 
+ int BOARD_EDITOR_CONTROL::AskAI( const TOOL_EVENT& aEvent )
+ {
+-    getEditFrame<PCB_EDIT_FRAME>()->AskAI();
++    getEditFrame<PCB_EDIT_FRAME>()->AIChat()->Toggle();
+     return 0;
+ }
+ 
+diff --git a/scripting/kicad_ai/ai_tools.py b/scripting/kicad_ai/ai_tools.py
+new file mode 100644
+index 000000000..305b06b4c
+--- /dev/null
++++ b/scripting/kicad_ai/ai_tools.py
+@@ -0,0 +1,30 @@
++"""基板の道具（board_tools.py）と回路図の道具（sch_tools.py）が共に使う物"""
++
++import base64
++import os
++
++
++class Failure(Exception):
++    """道具ができなかった理由。そのまま AI に返す"""
++
++
++def cli_env(cli):
++    """kicad-cli を呼ぶときの環境。KiCad をビルドした場所から動かしているときの印は外す
++    （引き継ぐと、入れてある kicad-cli が自分の部品をビルドの場所で探して失敗する）"""
++    env = dict(os.environ)
++    # ただし、使う kicad-cli がビルドした場所の物なら、印が要る（無いと自分の部品を自分の隣で探して失敗する）
++    in_build_dir = os.path.exists(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(cli))),
++                                                             "CMakeCache.txt"))
++    if not in_build_dir:
++        env.pop("KICAD_RUN_FROM_BUILD_DIR", None)
++    return env
++
++
++def text(s, error=False):
++    return {"content": [{"type": "text", "text": s}], "is_error": error}
++
++
++def picture(path):
++    with open(path, "rb") as f:
++        data = base64.b64encode(f.read()).decode()
++    return {"content": [{"type": "image", "data": data, "mimeType": "image/png"}], "is_error": False}
+diff --git a/scripting/kicad_ai/board_tools.py b/scripting/kicad_ai/board_tools.py
+new file mode 100644
+index 000000000..b4903560a
+--- /dev/null
++++ b/scripting/kicad_ai/board_tools.py
+@@ -0,0 +1,193 @@
++"""AI の道具: 開いている基板を、KiCad の IPC API（kipy）で見て、直す"""
++
++import asyncio
++import collections
++import json
++import os
++import subprocess
++import sys
++import tempfile
++
++from ai_tools import cli_env, picture, text
++
++HERE = os.path.dirname(os.path.abspath(__file__))
++
++SYSTEM = """あなたは KiCad の基板エディタに組み込まれた設計の助手です。利用者と同じ基板を見ながら、
++調べ、直します。答えは日本語で、短く具体的に。
++答えは基板の下の低い枠に出る。Markdown（見出し・箇条書き・**太字**・`文字`・小さな表）が使える。長い前置きは書かない。
++
++道具（mcp__kicad__*）:
++- get_board: 開いている基板の概要（部品・ネット・配線・ベタ・層）と、今の選択
++- run_python: 開いている基板に Python（kicad-python の kipy）を実行する。実行の前に利用者が承認する。
++  使える名前: kicad（KiCad）、board（開いている基板）、from_mm / to_mm、Vector2、kipy。
++  変更は board.update_items / create_items / remove_items で行う。1 回の実行が「元に戻す」の 1 段になり、
++  エラーが起きたらその回の変更は取り消される。print の出力と、最後の式の値が返る。
++  変更は実行が終わった後にまとめて基板へ反映される。実行の中で board から読み直しても、変更の前の値が返る
++  （確かめるのは次の get_board か run_python で）
++- check: 基板の写しを保存して DRC をかけ、違反と未配線の一覧を返す（開いている基板は変えない）
++- render: 基板の写しを画像にして見る（上・下・斜め）
++
++進め方:
++- 変える前に get_board で今の状態を見る。部品はリファレンス（R1 など）で指す
++- 長さは mm で考え、kipy には from_mm で渡す（内部の単位は nm）
++- 変えたら check と render で確かめてから「できた」と言う。確かめていないことは、確かめていないと言う
++- 利用者のファイルを保存・上書き・削除するのは、頼まれたときだけ
++- 何をしたかは、利用者が「元に戻す」で戻せることも含めて一言で伝える"""
++
++TOOLS = [
++    ("get_board", "開いている基板の概要（部品・ネット・配線・ベタ・層）と、今の選択を返す", {}, []),
++    ("run_python", "開いている基板に Python（kipy）を実行する。利用者の承認の後に実行され、1 回が元に戻すの 1 段になる"
++                   "（エラーなら取り消す）。print の出力と、最後の式の値を返す",
++     {"code": {"type": "string", "description": "実行する Python"},
++      "description": {"type": "string", "description": "何をするか（承認の画面と元に戻すの一覧に出る。日本語で短く）"}},
++     ["code", "description"]),
++    ("check", "基板の写しに DRC をかけ、違反と未配線の一覧を返す",
++     {"refill_zones": {"type": "boolean", "description": "ベタを塗り直してから調べる（既定は true）"}}, []),
++    ("render", "基板の写しを画像にして返す",
++     {"side": {"type": "string", "enum": ["top", "bottom", "iso"], "description": "向き（既定は top）"}}, []),
++]
++
++
++class Board:
++    """kipy で開いている基板を読む（読むだけの道具はここで、承認なしに）"""
++
++    def __init__(self):
++        from kipy import KiCad
++        self.kicad = KiCad(client_name="kicad-ai", timeout_ms=20000)
++
++    def board(self):
++        return self.kicad.get_board()
++
++    def summary(self):
++        from kipy.util import to_mm
++        b = self.board()
++        fps = b.get_footprints()
++        out = {"file": b.name, "copper_layers": b.get_copper_layer_count(),
++               "footprints": len(fps), "nets": len(b.get_nets()), "tracks": len(b.get_tracks()),
++               "vias": len(b.get_vias()), "zones": [], "parts": [], "selection": []}
++        for z in b.get_zones():
++            out["zones"].append({"name": getattr(z, "name", ""), "net": getattr(getattr(z, "net", None), "name", ""),
++                                 "layers": [b.get_layer_name(l) for l in getattr(z, "layers", [])]})
++        for fp in fps[:300]:
++            ref = fp.reference_field.text.value
++            val = fp.value_field.text.value
++            out["parts"].append({"ref": ref, "value": val, "footprint": str(fp.definition.id),
++                                 "x_mm": round(to_mm(fp.position.x), 3), "y_mm": round(to_mm(fp.position.y), 3),
++                                 "angle": round(fp.orientation.degrees, 3), "layer": b.get_layer_name(fp.layer)})
++        if len(fps) > 300:
++            out["parts_truncated"] = len(fps) - 300
++        kinds = collections.Counter()
++        for it in b.get_selection():
++            name = type(it).__name__
++            ref = getattr(getattr(getattr(it, "reference_field", None), "text", None), "value", None)
++            if ref and len(out["selection"]) < 50:
++                out["selection"].append({"type": name, "ref": ref})
++            else:
++                kinds[name] += 1
++        if kinds:
++            out["selection_counts"] = dict(kinds)
++        return out
++
++    def save_copy(self, workdir):
++        """開いている基板の写しを作業場所に保存する（元の基板とファイルは変えない）"""
++        b = self.board()
++        os.makedirs(workdir, exist_ok=True)
++        d = tempfile.mkdtemp(prefix="copy_", dir=workdir)
++        name = os.path.basename(b.name) or "board.kicad_pcb"
++        path = os.path.join(d, name)
++        b.save_as(path, overwrite=True, include_project=True)
++        return path
++
++    def cli(self):
++        if os.environ.get("KICAD_AI_CLI"):  # ビルドした場所から動かすときなど
++            return os.environ["KICAD_AI_CLI"]
++        try:
++            return self.kicad.get_kicad_binary_path("kicad-cli")
++        except Exception:
++            return "kicad-cli"
++
++
++class BoardTools:
++    SYSTEM = SYSTEM
++    TOOLS = TOOLS
++    WRITES = "run_python"  # 書くのに時間がかかる道具（書いている間、画面に知らせる）
++
++    def __init__(self, bridge):
++        import kipy  # noqa: F401  無ければ、準備ができていないと知らせる
++        self.bridge = bridge
++        self._board = None
++
++    def board(self):
++        if self._board is None:
++            self._board = Board()
++        return self._board
++
++    async def t_get_board(self, args):
++        self.bridge.say("基板を見ています")
++        s = await asyncio.to_thread(self.board().summary)
++        return text(json.dumps(s, ensure_ascii=False))
++
++    async def t_run_python(self, args):
++        code, desc = args.get("code", ""), args.get("description", "") or "AI の変更"
++        await self.bridge.approve(desc, code)
++        self.bridge.say(f"実行しています: {desc}")
++        env = dict(os.environ, KICAD_AI_DESCRIPTION=desc)
++        try:
++            p = await asyncio.to_thread(
++                subprocess.run, [sys.executable, os.path.join(HERE, "run_code.py")], input=code,
++                capture_output=True, text=True, encoding="utf-8", timeout=self.bridge.args.code_timeout, env=env)
++        except subprocess.TimeoutExpired:
++            return text(f"{self.bridge.args.code_timeout} 秒で終わらなかったので止めた（変更は取り消した）", True)
++        out = (p.stdout or "") + (("\n[stderr]\n" + p.stderr) if p.stderr.strip() else "")
++        return text(out.strip()[-20000:] or "(出力なし)", p.returncode != 0)
++
++    async def t_check(self, args):
++        self.bridge.say("DRC をかけています")
++        b = self.board()
++        try:
++            path = await asyncio.to_thread(b.save_copy, self.bridge.args.workdir)
++        except Exception as e:
++            return text(f"基板の写しを保存できない: {e}", True)
++        rpt = path + ".drc.json"
++        cmd = [b.cli(), "pcb", "drc", "--format", "json", "--severity-error", "--severity-warning", "-o", rpt]
++        if args.get("refill_zones", True):
++            cmd.append("--refill-zones")
++        cmd.append(path)
++        p = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True, env=cli_env(b.cli()))
++        if not os.path.exists(rpt):
++            return text(f"DRC を実行できない: {p.stderr or p.stdout}", True)
++        with open(rpt, encoding="utf-8") as f:
++            d = json.load(f)
++        vs = d.get("violations", [])
++        un = d.get("unconnected_items", [])
++        # 写しには回路図が無いので、回路図との照合はしていない（しているように見せない）
++        lines = [f"違反 {len(vs)} 件、未配線 {len(un)} 件（回路図との照合はしていない）"]
++        for v in (vs + un)[:60]:
++            items = " / ".join(i.get("description", "") for i in v.get("items", [])[:2])
++            pos = v.get("pos") or (v.get("items") or [{}])[0].get("pos")
++            where = f" @({pos['x']:.2f}, {pos['y']:.2f})" if pos else ""
++            line = f"- [{v.get('severity', '')}] {v.get('type', '')}: {v.get('description', '')}{where} — {items}"
++            lines.append(" ".join(line.split()))
++        if len(vs) + len(un) > 60:
++            lines.append(f"…ほか {len(vs) + len(un) - 60} 件")
++        return text("\n".join(lines))
++
++    async def t_render(self, args):
++        side = args.get("side") or "top"
++        self.bridge.say("基板を画像にしています")
++        b = self.board()
++        try:
++            path = await asyncio.to_thread(b.save_copy, self.bridge.args.workdir)
++        except Exception as e:
++            return text(f"基板の写しを保存できない: {e}", True)
++        png = path + f".{side}.png"
++        cmd = [b.cli(), "pcb", "render", "-o", png, "-w", "1200", "-h", "900", "--quality", "basic"]
++        if side == "iso":
++            # 斜めは端が切れやすいので、少し引いて撮る
++            cmd += ["--side", "top", "--rotate", "-45,0,45", "--perspective", "--zoom", "0.8"]
++        else:
++            cmd += ["--side", side]
++        p = await asyncio.to_thread(subprocess.run, cmd + [path], capture_output=True, text=True, env=cli_env(b.cli()))
++        if not os.path.exists(png):
++            return text(f"画像にできない: {p.stderr or p.stdout}", True)
++        return picture(png)
+diff --git a/scripting/kicad_ai/bridge.py b/scripting/kicad_ai/bridge.py
+index ad6455c66..234a60704 100644
+--- a/scripting/kicad_ai/bridge.py
++++ b/scripting/kicad_ai/bridge.py
+@@ -1,4 +1,4 @@
+-"""KiCad の AI チャットの仲介役（KiCad の外の Python で動く。claude-agent-sdk と kicad-python が要る）
++"""KiCad の AI チャットの仲介役（KiCad の外の Python で動く。claude-agent-sdk が要る）
+ 
+ KiCad（PANEL_AI_CHAT）とは標準入出力の JSON 行でやり取りする。
+   KiCad → ここ: {"type": "user", "text"} / {"type": "approval", "id", "ok"} /
+@@ -6,22 +6,23 @@ KiCad（PANEL_AI_CHAT）とは標準入出力の JSON 行でやり取りする
+   ここ → KiCad: {"type": "ready"} / {"type": "text", "text"} / {"type": "tool", "text"} /
+                 {"type": "approve", "id", "code", "description"} / {"type": "done", "error"} /
+                 {"type": "need_key"} / {"type": "fatal", "text"}
+-AI の道具は、ここから KiCad の IPC API（kipy）で開いている基板を見て、直す。
+-基板を変えるコードだけは、実行する前に KiCad の画面で利用者の承認を取る（毎回）。
++  ここ → KiCad: {"type": "request", "id", "op", …}  KiCad → ここ: {"type": "reply", "id", …}（エディタへの頼みごと）
++AI の道具は、相手にするエディタごとに分けてある: 基板は board_tools.py、回路図は sch_tools.py。
++どちらも、図面を変える前に KiCad の画面で利用者の承認を取る（毎回）。
+ """
+ 
+ import argparse
+ import asyncio
+-import base64
+-import collections
+ import itertools
+ import json
+ import os
+-import subprocess
+ import sys
+ import tempfile
+ 
+ HERE = os.path.dirname(os.path.abspath(__file__))
++sys.path.insert(0, HERE)  # Windows の埋め込み用の Python は、このフォルダを探さない
++
++from ai_tools import Failure, text  # noqa: E402
+ 
+ # API キーの置き場所: OS の鍵保管庫（Windows の資格情報マネージャー・macOS のキーチェーン・Linux の Secret Service）。
+ # 使えない環境（鍵保管庫の無い Linux など）では、本人だけが読めるファイル
+@@ -78,232 +79,63 @@ def delete_key(datadir):
+         pass
+ 
+ 
+-SYSTEM = """あなたは KiCad の基板エディタに組み込まれた設計の助手です。利用者と同じ基板を見ながら、
+-調べ、直します。答えは日本語で、短く具体的に。
+-答えは基板の下の低い枠に出る。Markdown（見出し・箇条書き・**太字**・`文字`・小さな表）が使える。長い前置きは書かない。
+-
+-道具（mcp__kicad__*）:
+-- get_board: 開いている基板の概要（部品・ネット・配線・ベタ・層）と、今の選択
+-- run_python: 開いている基板に Python（kicad-python の kipy）を実行する。実行の前に利用者が承認する。
+-  使える名前: kicad（KiCad）、board（開いている基板）、from_mm / to_mm、Vector2、kipy。
+-  変更は board.update_items / create_items / remove_items で行う。1 回の実行が「元に戻す」の 1 段になり、
+-  エラーが起きたらその回の変更は取り消される。print の出力と、最後の式の値が返る。
+-  変更は実行が終わった後にまとめて基板へ反映される。実行の中で board から読み直しても、変更の前の値が返る
+-  （確かめるのは次の get_board か run_python で）
+-- check: 基板の写しを保存して DRC をかけ、違反と未配線の一覧を返す（開いている基板は変えない）
+-- render: 基板の写しを画像にして見る（上・下・斜め）
+-
+-進め方:
+-- 変える前に get_board で今の状態を見る。部品はリファレンス（R1 など）で指す
+-- 長さは mm で考え、kipy には from_mm で渡す（内部の単位は nm）
+-- 変えたら check と render で確かめてから「できた」と言う。確かめていないことは、確かめていないと言う
+-- 利用者のファイルを保存・上書き・削除するのは、頼まれたときだけ
+-- 何をしたかは、利用者が「元に戻す」で戻せることも含めて一言で伝える"""
+-
+-TOOLS = [
+-    ("get_board", "開いている基板の概要（部品・ネット・配線・ベタ・層）と、今の選択を返す", {}, []),
+-    ("run_python", "開いている基板に Python（kipy）を実行する。利用者の承認の後に実行され、1 回が元に戻すの 1 段になる"
+-                   "（エラーなら取り消す）。print の出力と、最後の式の値を返す",
+-     {"code": {"type": "string", "description": "実行する Python"},
+-      "description": {"type": "string", "description": "何をするか（承認の画面と元に戻すの一覧に出る。日本語で短く）"}},
+-     ["code", "description"]),
+-    ("check", "基板の写しに DRC をかけ、違反と未配線の一覧を返す",
+-     {"refill_zones": {"type": "boolean", "description": "ベタを塗り直してから調べる（既定は true）"}}, []),
+-    ("render", "基板の写しを画像にして返す",
+-     {"side": {"type": "string", "enum": ["top", "bottom", "iso"], "description": "向き（既定は top）"}}, []),
+-]
+-
+-
+-def cli_env():
+-    """kicad-cli を呼ぶときの環境。KiCad をビルドした場所から動かしているときの印は外す
+-    （引き継ぐと、入れてある kicad-cli が自分の部品をビルドの場所で探して失敗する）"""
+-    env = dict(os.environ)
+-    # ただし、使う kicad-cli がビルドした場所の物なら、印が要る（無いと自分の部品を自分の隣で探して失敗する）
+-    cli = os.environ.get("KICAD_AI_CLI", "")
+-    in_build_dir = bool(cli) and os.path.exists(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(cli))),
+-                                                             "CMakeCache.txt"))
+-    if not in_build_dir:
+-        env.pop("KICAD_RUN_FROM_BUILD_DIR", None)
+-    return env
+-
+-
+-def text(s, error=False):
+-    return {"content": [{"type": "text", "text": s}], "is_error": error}
+-
+-
+-class Board:
+-    """kipy で開いている基板を読む（読むだけの道具はここで、承認なしに）"""
+-
+-    def __init__(self):
+-        from kipy import KiCad
+-        self.kicad = KiCad(client_name="kicad-ai", timeout_ms=20000)
+-
+-    def board(self):
+-        return self.kicad.get_board()
+-
+-    def summary(self):
+-        from kipy.util import to_mm
+-        b = self.board()
+-        fps = b.get_footprints()
+-        out = {"file": b.name, "copper_layers": b.get_copper_layer_count(),
+-               "footprints": len(fps), "nets": len(b.get_nets()), "tracks": len(b.get_tracks()),
+-               "vias": len(b.get_vias()), "zones": [], "parts": [], "selection": []}
+-        for z in b.get_zones():
+-            out["zones"].append({"name": getattr(z, "name", ""), "net": getattr(getattr(z, "net", None), "name", ""),
+-                                 "layers": [b.get_layer_name(l) for l in getattr(z, "layers", [])]})
+-        for fp in fps[:300]:
+-            ref = fp.reference_field.text.value
+-            val = fp.value_field.text.value
+-            out["parts"].append({"ref": ref, "value": val, "footprint": str(fp.definition.id),
+-                                 "x_mm": round(to_mm(fp.position.x), 3), "y_mm": round(to_mm(fp.position.y), 3),
+-                                 "angle": round(fp.orientation.degrees, 3), "layer": b.get_layer_name(fp.layer)})
+-        if len(fps) > 300:
+-            out["parts_truncated"] = len(fps) - 300
+-        kinds = collections.Counter()
+-        for it in b.get_selection():
+-            name = type(it).__name__
+-            ref = getattr(getattr(getattr(it, "reference_field", None), "text", None), "value", None)
+-            if ref and len(out["selection"]) < 50:
+-                out["selection"].append({"type": name, "ref": ref})
+-            else:
+-                kinds[name] += 1
+-        if kinds:
+-            out["selection_counts"] = dict(kinds)
+-        return out
+-
+-    def save_copy(self, workdir):
+-        """開いている基板の写しを作業場所に保存する（元の基板とファイルは変えない）"""
+-        b = self.board()
+-        os.makedirs(workdir, exist_ok=True)
+-        d = tempfile.mkdtemp(prefix="copy_", dir=workdir)
+-        name = os.path.basename(b.name) or "board.kicad_pcb"
+-        path = os.path.join(d, name)
+-        b.save_as(path, overwrite=True, include_project=True)
+-        return path
+-
+-    def cli(self):
+-        if os.environ.get("KICAD_AI_CLI"):  # ビルドした場所から動かすときなど
+-            return os.environ["KICAD_AI_CLI"]
+-        try:
+-            return self.kicad.get_kicad_binary_path("kicad-cli")
+-        except Exception:
+-            return "kicad-cli"
+-
+-
+ # 1 回の依頼で、AI が道具を呼んで考えを進められる回数の上限
+ MAX_TURNS = 80
+ 
++
+ class Bridge:
+-    def __init__(self, args):
++    def __init__(self, args, tools):
+         self.args = args
++        self.tools = tools(self)
+         self.ids = itertools.count(1)
+         self.pending = {}
+         self.inbox = asyncio.Queue()
+         self.client = None
+         self.busy = False
+-        self._board = None
+ 
+     def send(self, **msg):
+         sys.stdout.write(json.dumps(msg, ensure_ascii=False) + "\n")
+         sys.stdout.flush()
+ 
+-    def board(self):
+-        if self._board is None:
+-            self._board = Board()
+-        return self._board
++    # --- 道具が使う物 ---
+ 
+-    # --- 道具 ---
++    def say(self, what):
++        """今していることを画面に出す"""
++        self.send(type="tool", text=what)
+ 
+-    async def t_get_board(self, args):
+-        self.send(type="tool", text="基板を見ています")
+-        s = await asyncio.to_thread(self.board().summary)
+-        return text(json.dumps(s, ensure_ascii=False))
+-
+-    async def t_run_python(self, args):
+-        code, desc = args.get("code", ""), args.get("description", "") or "AI の変更"
++    async def _ask(self, **msg):
+         n = next(self.ids)
+-        fut = asyncio.get_running_loop().create_future()
+-        self.pending[n] = fut
+-        self.send(type="approve", id=n, code=code, description=desc)
+-        res = await fut
++        self.pending[n] = asyncio.get_running_loop().create_future()
++        self.send(id=n, **msg)
++        return await self.pending[n]
++
++    async def approve(self, description, detail):
++        """図面を変えてよいかを利用者にたずねる。だめなら Failure"""
++        res = await self._ask(type="approve", code=detail, description=description)
+         if not res.get("ok"):
+-            return text("利用者が実行を承認しなかった" + (f"（{res['why']}）" if res.get("why") else ""), True)
+-        self.send(type="tool", text=f"実行しています: {desc}")
+-        env = dict(os.environ, KICAD_AI_DESCRIPTION=desc)
+-        try:
+-            p = await asyncio.to_thread(
+-                subprocess.run, [sys.executable, os.path.join(HERE, "run_code.py")], input=code,
+-                capture_output=True, text=True, encoding="utf-8", timeout=self.args.code_timeout, env=env)
+-        except subprocess.TimeoutExpired:
+-            return text(f"{self.args.code_timeout} 秒で終わらなかったので止めた（変更は取り消した）", True)
+-        out = (p.stdout or "") + (("\n[stderr]\n" + p.stderr) if p.stderr.strip() else "")
+-        return text(out.strip()[-20000:] or "(出力なし)", p.returncode != 0)
+-
+-    async def t_check(self, args):
+-        self.send(type="tool", text="DRC をかけています")
+-        b = self.board()
+-        try:
+-            path = await asyncio.to_thread(b.save_copy, self.args.workdir)
+-        except Exception as e:
+-            return text(f"基板の写しを保存できない: {e}", True)
+-        rpt = path + ".drc.json"
+-        cmd = [b.cli(), "pcb", "drc", "--format", "json", "--severity-error", "--severity-warning", "-o", rpt]
+-        if args.get("refill_zones", True):
+-            cmd.append("--refill-zones")
+-        cmd.append(path)
+-        p = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True, env=cli_env())
+-        if not os.path.exists(rpt):
+-            return text(f"DRC を実行できない: {p.stderr or p.stdout}", True)
+-        with open(rpt, encoding="utf-8") as f:
+-            d = json.load(f)
+-        vs = d.get("violations", [])
+-        un = d.get("unconnected_items", [])
+-        # 写しには回路図が無いので、回路図との照合はしていない（しているように見せない）
+-        lines = [f"違反 {len(vs)} 件、未配線 {len(un)} 件（回路図との照合はしていない）"]
+-        for v in (vs + un)[:60]:
+-            items = " / ".join(i.get("description", "") for i in v.get("items", [])[:2])
+-            pos = v.get("pos") or (v.get("items") or [{}])[0].get("pos")
+-            where = f" @({pos['x']:.2f}, {pos['y']:.2f})" if pos else ""
+-            line = f"- [{v.get('severity', '')}] {v.get('type', '')}: {v.get('description', '')}{where} — {items}"
+-            lines.append(" ".join(line.split()))
+-        if len(vs) + len(un) > 60:
+-            lines.append(f"…ほか {len(vs) + len(un) - 60} 件")
+-        return text("\n".join(lines))
+-
+-    async def t_render(self, args):
+-        side = args.get("side") or "top"
+-        self.send(type="tool", text="基板を画像にしています")
+-        b = self.board()
+-        try:
+-            path = await asyncio.to_thread(b.save_copy, self.args.workdir)
+-        except Exception as e:
+-            return text(f"基板の写しを保存できない: {e}", True)
+-        png = path + f".{side}.png"
+-        cmd = [b.cli(), "pcb", "render", "-o", png, "-w", "1200", "-h", "900", "--quality", "basic"]
+-        if side == "iso":
+-            # 斜めは端が切れやすいので、少し引いて撮る
+-            cmd += ["--side", "top", "--rotate", "-45,0,45", "--perspective", "--zoom", "0.8"]
+-        else:
+-            cmd += ["--side", side]
+-        p = await asyncio.to_thread(subprocess.run, cmd + [path], capture_output=True, text=True, env=cli_env())
+-        if not os.path.exists(png):
+-            return text(f"画像にできない: {p.stderr or p.stdout}", True)
+-        with open(png, "rb") as f:
+-            data = base64.b64encode(f.read()).decode()
+-        return {"content": [{"type": "image", "data": data, "mimeType": "image/png"}], "is_error": False}
++            raise Failure("利用者が実行を承認しなかった" + (f"（{res['why']}）" if res.get("why") else ""))
++
++    async def request(self, op, **what):
++        """エディタに頼んで、答えを待つ"""
++        res = await self._ask(type="request", op=op, **what)
++        if res.get("error") or res.get("ok") is False:
++            raise Failure(res.get("error") or res.get("why") or "KiCad が答えない")
++        return res
+ 
+     def make_server(self):
+         def handler(name):
+-            fn = getattr(self, "t_" + name)
++            fn = getattr(self.tools, "t_" + name)
+ 
+             async def run(args):
+                 try:
+                     return await fn(args)
++                except Failure as e:
++                    return text(str(e), True)
+                 except Exception as e:  # KiCad が応えない・基板が開いていない など
+                     return text(f"{type(e).__name__}: {e}", True)
+             return run
+         tools = [tool(n, d, {"type": "object", "properties": p, "required": r, "additionalProperties": False})(handler(n))
+-                 for n, d, p, r in TOOLS]
++                 for n, d, p, r in self.tools.TOOLS]
+         return create_sdk_mcp_server("kicad", tools=tools)
+ 
+     def options(self):
+@@ -314,7 +146,7 @@ class Bridge:
+             env["ANTHROPIC_API_KEY"] = self.api_key
+         os.makedirs(self.args.workdir, exist_ok=True)
+         return ClaudeAgentOptions(
+-            model=self.args.model, system_prompt=SYSTEM,
++            model=self.args.model, system_prompt=self.tools.SYSTEM,
+             cli_path=self.args.claude or None,
+             tools=[], allowed_tools=["mcp__kicad__*"], mcp_servers={"kicad": self.make_server()},
+             strict_mcp_config=True, include_partial_messages=True, setting_sources=[], cwd=self.args.workdir, max_turns=MAX_TURNS, env=env)
+@@ -345,7 +177,7 @@ class Bridge:
+                 pass
+ 
+     async def dispatch(self, msg):
+-        if msg.get("type") == "approval":
++        if msg.get("type") in ("approval", "reply"):
+             fut = self.pending.pop(msg.get("id"), None)
+             if fut and not fut.done():
+                 fut.set_result(msg)
+@@ -364,7 +196,7 @@ class Bridge:
+             self.send(type="delta", text=event["delta"]["text"])
+         elif kind == "content_block_start":
+             block = event.get("content_block", {})
+-            if block.get("type") == "tool_use" and block.get("name", "").endswith("run_python"):
++            if block.get("type") == "tool_use" and block.get("name", "").endswith(self.tools.WRITES):
+                 self.send(type="status", text="手順を書いています…")
+ 
+     async def turn(self, s):
+@@ -466,6 +298,7 @@ def main():
+     ap.add_argument("--local-login", action="store_true", help="API キーではなく、この PC の claude のログインを使う")
+     ap.add_argument("--store-key", action="store_true", help="標準入力の API キーを保管して終わる")
+     ap.add_argument("--delete-key", action="store_true", help="保管した API キーを消して終わる")
++    ap.add_argument("--mode", choices=["board", "schematic"], default="board", help="相手にするエディタ")
+     ap.add_argument("--model", default="opus")
+     ap.add_argument("--claude", default="", help="claude の実行ファイル（空なら SDK に同梱のもの）")
+     ap.add_argument("--workdir", default=os.path.join(tempfile.gettempdir(), "kicad-ai"))
+@@ -487,12 +320,16 @@ def main():
+     try:
+         from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, ResultMessage,
+                                       StreamEvent, TextBlock, create_sdk_mcp_server, tool)
+-        import kipy  # noqa: F401
++        if args.mode == "schematic":
++            from sch_tools import SchematicTools as Tools
++        else:
++            from board_tools import BoardTools as Tools
++        bridge = Bridge(args, Tools)
+     except ImportError as e:  # 準備ができていない
+         print(json.dumps({"type": "fatal", "text": "AI の準備ができていない（%s）。setup_ai.py を実行する" % e},
+                          ensure_ascii=False), flush=True)
+         sys.exit(2)
+-    asyncio.run(Bridge(args).main())
++    asyncio.run(bridge.main())
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/scripting/kicad_ai/sch_tools.py b/scripting/kicad_ai/sch_tools.py
+new file mode 100644
+index 000000000..29e14ff6e
+--- /dev/null
++++ b/scripting/kicad_ai/sch_tools.py
+@@ -0,0 +1,434 @@
++"""AI の道具: 開いている回路図を見て、直す
++
++開いている回路図には直接触らない。エディタ（eeschema/sch_ai_chat.cpp）に写しを作ってもらい、写しを読み、写しの上で
++kicad-plus sch（道具の置き場の ksch.py）の命令を流す。接続の変化と ERC を利用者に見せて承認されたら、変わった物だけを
++差として入れてもらう（「元に戻す」の 1 段）。承認を待つ間に回路図が変わっていたら入れない。
++"""
++
++import asyncio
++import json
++import os
++import re
++import shutil
++import subprocess
++import sys
++import tempfile
++
++from ai_tools import Failure, cli_env, picture, text
++
++HERE = os.path.dirname(os.path.abspath(__file__))
++
++COMMANDS = """\
++set R1,R2 Value 4.7kΩ            欄を変える（部品は , 区切り・R*・R1-R5。無い欄は足す）
++set H1-H4 --exclude-from-bom     属性（--dnp --no-dnp --exclude-from-board --include-in-bom など）
++rename R12 R40                   部品番号を変える
++symbol C2,C4 Device:C_Polarized  記号を差し替える（端子の番号と位置が同じ物だけ）
++add R? 10kΩ Device:R at 76.2,50.8 1=+3V3 2=SDA rot=90 footprint=Resistor_SMD:R_0603_1608Metric
++                                 部品を置き、端子ごとに短い線とラベルを付ける（「?」は空いている番号になる）
++add #PWR? GND power:GND at 76.2,63.5 1=GND   電源の記号も add で置く
++insert R? 1kΩ Device:R at U1.20  U1.20 から出ている線を切って、部品を直列に入れる（2 端子の部品だけ）
++insert R? 470Ω Device:R on 50.8,60.96  線の途中の点に直列に入れる
++move C8 to 63.5,177.8            部品を動かす。接続は変わらない: 部品だけに付いた線・ラベル・電源記号は一緒に動き、
++move R14,D9 by 10.16,0           ほかの部品への線は直角のまま伸びる（右と下が正）。つながる部品どうしは、まとめて動かすときれいに収まる。
++                                 線を伸ばせない端子は、切ってラベルでつなぐ（自動の名前のネットは 2=GND のように名前を足す）
++delete J2 1=+24V 2=GND           部品を消し、つながっていた線の端にラベルを置いてネットを保つ（名前は省けることが多い）
++label SDA at U1.27               端子に短い線とラベルを付ける（同じ名前のラベルどうしがつながる）
++noconnect U1.5,U1.6              使わない端子に未接続の印
++tidy                             どの端子にもつながらなくなった線とラベルを消す
++text "注記" at 45.72,198.12      注記
++title rev="B" date=2026-01-31    表題欄（title・date・rev・company）"""
++
++SYSTEM = f"""あなたは KiCad の回路図エディタに組み込まれた設計の助手です。利用者と同じ回路図を見ながら、
++調べ、直します。答えは日本語で、短く具体的に。
++答えは回路図の下の低い枠に出る。Markdown（見出し・箇条書き・**太字**・`文字`・小さな表）が使える。長い前置きは書かない。
++
++道具（mcp__kicad__*）:
++- get_schematic: 開いている回路図（保存前の変更も入る）の概要。シート・部品・端子がつながるネットと、今の選択
++- find_symbol: 部品の記号をライブラリから探す。「Device:R」のように名前を全部書けば、その端子を返す
++- change: 下の命令を並べて回路図を直す。接続の変化と ERC の結果を利用者に見せ、承認されたら入れる。
++  1 回が「元に戻す」の 1 段。1 つでも間違いがあれば何も変えない
++- check: ERC をかけ、違反の一覧を返す（回路図は変えない）
++- render: 回路図を画像にして見る（範囲を絞ると大きく見える）
++
++change の命令（1 行に 1 つ。値に空白があれば "…" で囲む。位置は mm で、1.27 の倍数）:
++{COMMANDS}
++
++進め方:
++- 変える前に get_schematic で今の状態を見る。部品はリファレンス（R1 など）、端子は U1.20 のように番号か名前で指す
++- 部品を足すときは、先に get_schematic の位置や render で空いている所を探す。ほかの部品・線・文字に重ねない
++- ただのラベルは、そのシートの中だけでつながる。GND や +3V3 など、ほかのシートともつなぐ電源は、そのシートに
++  電源の記号（power:…）があるかを見て、無ければ記号も置く
++- 線を引き直す命令は無い。要るときは、画面での操作を利用者に短く案内する
++- change の後は、返ってきた接続の変化が狙いどおりかを読み、見た目が変わる直しなら render でも確かめてから
++  「できた」と言う。確かめていないことは、確かめていないと言う
++- 部品の定数や型番は、推測なら推測と言う。データシートで確かめるべき所は、そう伝える
++- 回路図は保存しない（保存は利用者がする）。何をしたかは「元に戻す」で戻せることも含めて一言で伝える"""
++
++SHEET = {"type": "string", "description": "シートのファイル名（get_schematic の sheets の file。省くと、開いているシート）"}
++
++TOOLS = [
++    ("get_schematic", "開いている回路図の概要（シート・部品・端子とネット・選択）を返す。部品が多いと端子は省くので、refs で指す",
++     {"refs": {"type": "string", "description": "詳しく見る部品（U1,R3 など。省くと全部）"}}, []),
++    ("find_symbol", "部品の記号をライブラリから探す（名前・説明・キーワード）。「ライブラリ:名前」なら、その端子を返す",
++     {"query": {"type": "string", "description": "英語の言葉（buck converter、LM358 など）か、ライブラリ:名前"}}, ["query"]),
++    ("change", "回路図を直す。接続の変化と ERC を利用者に見せ、承認の後に入れる（1 回が元に戻すの 1 段）",
++     {"steps": {"type": "string", "description": "命令。1 行に 1 つ"},
++      "description": {"type": "string", "description": "何をするか（承認の画面と元に戻すの一覧に出る。日本語で短く）"},
++      "sheet": SHEET}, ["steps", "description"]),
++    ("check", "回路図に ERC をかけ、違反の一覧を返す", {}, []),
++    ("render", "回路図を画像にして返す",
++     {"sheet": SHEET,
++      "area": {"type": "string", "description": "見る範囲 x0,y0,x1,y1（mm）。省くとシート全体"}}, []),
++]
++
++# これより部品が多いと、概要では端子を省く（部品を指して聞いてもらう）
++MANY_PARTS = 120
++
++
++def tools_dir():
++    """kicad-plus の道具（ksch.py など）の置き場: 指定 → 仲介役の隣（Windows のインストーラー）→ 配布フォルダの tools →
++    ソースから作ったとき（入口のコマンドが KICAD_LOCAL_HOME を渡す）"""
++    home = os.environ.get("KICAD_LOCAL_HOME", "")
++    for d in (os.environ.get("KICAD_AI_TOOLS", ""), os.path.join(HERE, "tools"),
++              os.path.normpath(os.path.join(HERE, "..", "..", "..", "tools")), home and os.path.join(home, "tools")):
++        if d and os.path.isfile(os.path.join(d, "ksch.py")):
++            return d
++    raise ImportError("回路図の道具（ksch.py）が見つからない")
++
++
++class Copy:
++    """開いている回路図の写し（エディタが作ったフォルダ）。使い終わったら folder ごと消える"""
++
++    def __init__(self, info, folder):
++        self.info = info
++        self.folder = folder
++        self.project = info["project"]
++        self.root = os.path.join(self.project, info["root"])
++        self._bring_project_files()
++        self.libraries = os.path.join(self.project, "ai-symbol-libraries.json")
++        with open(self.libraries, "w", encoding="utf-8") as f:
++            json.dump(info["libraries"], f, ensure_ascii=False)
++
++    def _bring_project_files(self):
++        """設計の設定（ネットクラス・ERC の重さ）とライブラリの一覧も写す。写しの場所を指さないように道筋は元のまま"""
++        original = self.info["original"]
++        for name in (self.info["name"] + ".kicad_pro", "sym-lib-table", "fp-lib-table"):
++            src = os.path.join(original, name)
++            if os.path.isfile(src):
++                with open(src, encoding="utf-8") as f:
++                    s = f.read()
++                if name.endswith("-table"):
++                    s = s.replace("${KIPRJMOD}", original.rstrip("/\\").replace("\\", "/"))
++                with open(os.path.join(self.project, name), "w", encoding="utf-8") as f:
++                    f.write(s)
++
++    def files(self):
++        return list(dict.fromkeys(s["file"] for s in self.info["sheets"]))
++
++    def sheet(self, name):
++        """シートの名前 → 写しの中の名前。省いたときは開いているシート"""
++        if not name:
++            return next((s["file"] for s in self.info["sheets"] if s["open"]), self.info["root"])
++        for s in self.info["sheets"]:
++            if name in (s["file"], s["name"], s["name"].strip("/")):
++                return s["file"]
++        raise Failure(f"シート {name} が無い（ある物: {'、'.join(self.files())}）")
++
++    def path(self, file):
++        return os.path.normpath(os.path.join(self.project, *file.split("/")))
++
++    def contents(self):
++        out = {}
++        for file in self.files():
++            with open(self.path(file), encoding="utf-8") as f:
++                out[file] = f.read()
++        return out
++
++    def twin(self):
++        """同じ中身の、もう 1 つの写し（直す前と後を並べて調べる）"""
++        folder = tempfile.TemporaryDirectory(prefix="sch_", dir=os.path.dirname(self.folder.name))
++        shutil.copytree(self.folder.name, folder.name, dirs_exist_ok=True)
++        return Copy(dict(self.info, project=os.path.join(folder.name, os.path.relpath(self.project, self.folder.name))),
++                    folder)
++
++
++def field(body, name):
++    """記号の文字列から、欄の値を 1 つ"""
++    head = f'(property "{name}" "'
++    i = body.find(head)
++    return re.match(r'(?:[^"\\]|\\.)*', body[i + len(head):i + len(head) + 2000])[0] if i >= 0 else ""
++
++
++class SymbolIndex:
++    """記号の名前と説明の控え。ライブラリは全部で 200MB あるので、一度読んだら覚えておく（変わった物だけ読み直す）"""
++
++    def __init__(self, store):
++        self.store = store
++        try:
++            with open(store, encoding="utf-8") as f:
++                self.known = json.load(f)
++        except (OSError, ValueError):
++            self.known = {}
++
++    def search(self, libraries, query):
++        """全部の言葉を含む記号を、名前が近い順に 30 個まで"""
++        words = query.lower().split()
++        stamps = {k: v["stamp"] for k, v in self.known.items()}
++        hits = []
++        for lib, where in libraries.items():
++            for name, about in self.symbols(where).items():
++                if all(w in f"{lib}:{name} {about}".lower() for w in words):
++                    near = min((0 if name.lower() == w else 1 if name.lower().startswith(w) else 2) for w in words)
++                    hits.append((near, len(name), f"{lib}:{name}", about))
++        if stamps != {k: v["stamp"] for k, v in self.known.items()}:
++            self.save()
++        return [{"symbol": s, "about": about} for _, _, s, about in sorted(hits)[:30]]
++
++    def save(self):
++        try:
++            os.makedirs(os.path.dirname(self.store), exist_ok=True)
++            with open(self.store, "w", encoding="utf-8") as f:
++                json.dump(self.known, f, ensure_ascii=False)
++        except OSError:
++            pass  # 控えられなければ、次も読むだけ
++
++    def symbols(self, where):
++        """{名前: 説明}。1 つのファイルでも、記号ごとに分けたフォルダでもよい"""
++        import sx
++        try:
++            files = [os.path.join(where, n) for n in sorted(os.listdir(where))] if os.path.isdir(where) else [where]
++            files = [f for f in files if f.endswith(".kicad_sym")]
++            stamp = [[os.path.basename(f), os.path.getmtime(f)] for f in files]
++        except OSError:
++            return {}
++        if self.known.get(where, {}).get("stamp") != stamp:
++            names = {}
++            for file in files:
++                with open(file, encoding="utf-8") as f:
++                    for name, body in sx.split_symbols(f.read()).items():
++                        names[name] = " ".join(filter(None, (field(body, "Description"), field(body, "ki_keywords"))))
++            self.known[where] = {"stamp": stamp, "names": names}
++        return self.known[where]["names"]
++
++
++class SchematicTools:
++    SYSTEM = SYSTEM
++    TOOLS = TOOLS
++    WRITES = "change"
++
++    def __init__(self, bridge):
++        self.bridge = bridge
++        self.dir = tools_dir()
++        self.index = SymbolIndex(os.path.join(bridge.args.datadir, "symbol-index.json"))
++        sys.path.insert(0, self.dir)
++
++    # ---------------------------------------------------------------- 写しと、道具の呼び出し
++
++    async def copy(self):
++        os.makedirs(self.bridge.args.workdir, exist_ok=True)
++        folder = tempfile.TemporaryDirectory(prefix="sch_", dir=self.bridge.args.workdir)
++        return Copy(await self.bridge.request("copy", dir=folder.name), folder)
++
++    def env(self, copy):
++        return dict(cli_env(self.cli(copy)), KICAD_PLUS_CLI=self.cli(copy), KICAD_PLUS_SYMBOL_LIBS=copy.libraries,
++                    PYTHONIOENCODING="utf-8")
++
++    @staticmethod
++    def cli(copy):
++        return os.environ.get("KICAD_AI_CLI") or copy.info["cli"]
++
++    async def run(self, cmd, copy, stdin=None):
++        try:
++            return await asyncio.to_thread(subprocess.run, cmd, input=stdin, capture_output=True, text=True,
++                                           encoding="utf-8", env=self.env(copy),
++                                           timeout=self.bridge.args.code_timeout)
++        except subprocess.TimeoutExpired:
++            raise Failure(f"{self.bridge.args.code_timeout} 秒で終わらなかったので止めた") from None
++
++    async def ksch(self, copy, *args, stdin=None):
++        p = await self.run([sys.executable, os.path.join(self.dir, "ksch.py"), *args], copy, stdin)
++        try:
++            return json.loads(p.stdout)
++        except ValueError:
++            raise Failure((p.stderr or p.stdout).strip()[-4000:] or "道具が答えない") from None
++
++    async def netlist(self, copy):
++        import schnet
++        out = os.path.join(copy.project, "ai.net")
++        p = await self.run([self.cli(copy), "sch", "export", "netlist", "--format", "kicadsexpr", "-o", out, copy.root], copy)
++        if not os.path.exists(out):
++            raise Failure(f"ネットリストを書き出せない: {p.stderr or p.stdout}")
++        with open(out, encoding="utf-8") as f:
++            return schnet.parse_netlist(f.read())
++
++    async def erc(self, copy):
++        """(件数のまとめ, 詳しい行)"""
++        import schnet
++        out = os.path.join(copy.project, "ai-erc.json")
++        p = await self.run([self.cli(copy), "sch", "erc", "--format", "json", "-o", out, copy.root], copy)
++        if not os.path.exists(out):
++            raise Failure(f"ERC を実行できない: {p.stderr or p.stdout}")
++        with open(out, encoding="utf-8") as f:
++            found = [v for s in json.load(f).get("sheets", []) for v in s.get("violations", [])]
++        return schnet.check_list("ERC", found)[:2]
++
++    # ---------------------------------------------------------------- 読む
++
++    async def t_get_schematic(self, args):
++        import sx
++        self.bridge.say("回路図を見ています")
++        copy = await self.copy()
++        comps, nets = await self.netlist(copy)
++        pins = {}
++        for net, nodes in nets.items():
++            for ref, pin, name in nodes:
++                pins.setdefault(ref, {})[pin + (f"({name})" if name else "")] = net
++
++        parts, power, papers = [], [], {}
++        for file in copy.files():
++            tree = sx.read(copy.path(file))
++            papers[file] = " ".join(str(x) for x in (sx.one(tree, "paper") or ["", ""])[1:])
++            for s in sx.find(tree, "symbol"):
++                paths = {str(p[1]): str(sx.one(p, "reference")[1])
++                         for project in sx.find(sx.one(s, "instances") or [], "project") for p in sx.find(project, "path")}
++                at = [float(v) for v in sx.one(s, "at")[1:]]
++                lib = str(sx.one(s, "lib_id")[1])
++                for place in [p for p in copy.info["sheets"] if p["file"] == file]:
++                    ref = paths.get(place["path"], str(sx.prop(s, "Reference")[2]))
++                    where = {"x": at[0], "y": at[1], "sheet": place["name"]}
++                    if ref.startswith("#"):
++                        power.append({"value": str(sx.prop(s, "Value")[2]), **where})
++                        continue
++                    c = comps.get(ref, {})
++                    parts.append({"ref": ref, "value": str(sx.prop(s, "Value")[2]), "symbol": lib, **where,
++                                  "rot": at[2] if len(at) > 2 else 0,
++                                  "footprint": c.get("footprint", ""), "pins": pins.get(ref, {})})
++
++        wanted = [r.strip() for r in (args.get("refs") or "").split(",") if r.strip()]
++        if wanted:
++            missing = [r for r in wanted if r not in {p["ref"] for p in parts}]
++            if missing:
++                raise Failure(f"部品が無い: {', '.join(missing)}")
++            shown = [dict(p, fields=comps.get(p["ref"], {}).get("fields", {})) for p in parts if p["ref"] in wanted]
++            return text(json.dumps({"parts": shown}, ensure_ascii=False))
++
++        out = {"sheets": [{"name": s["name"], "file": s["file"], "paper": papers[s["file"]], "open": s["open"]}
++                          for s in copy.info["sheets"]],
++               "selection": copy.info["selection"], "nets": len(nets), "parts": parts, "power_symbols": power}
++        if len(parts) > MANY_PARTS:
++            out["note"] = f"部品が {len(parts)} 個あるので端子を省いた。refs で指して見る"
++            out["parts"] = [{k: p[k] for k in ("ref", "value", "symbol", "sheet")} for p in parts]
++            out["power_symbols"] = len(power)
++        return text(json.dumps(out, ensure_ascii=False))
++
++    async def t_find_symbol(self, args):
++        query = args.get("query", "").strip()
++        self.bridge.say(f"記号を探しています: {query}")
++        copy = await self.copy()
++        if re.fullmatch(r"[^\s:]+:\S+", query):
++            return text(json.dumps(await self.ksch(copy, "info", copy.root, query, "--json"), ensure_ascii=False))
++        found = await asyncio.to_thread(self.index.search, copy.info["libraries"], query)
++        return text(json.dumps(found, ensure_ascii=False) if found else f"「{query}」に当たる記号は無い")
++
++    async def t_check(self, args):
++        self.bridge.say("ERC をかけています")
++        summary, lines = await self.erc(await self.copy())
++        return text("\n".join([f"ERC: {summary}"] + lines))
++
++    async def t_render(self, args):
++        self.bridge.say("回路図を画像にしています")
++        copy = await self.copy()
++        file = copy.sheet(args.get("sheet"))
++        place = next(s for s in copy.info["sheets"] if s["file"] == file)
++        folder = os.path.join(copy.project, "ai-svg")
++        p = await self.run([self.cli(copy), "sch", "export", "svg", "-o", folder, copy.root], copy)
++        stem = os.path.splitext(copy.info["root"])[0]
++        svg = os.path.join(folder, "-".join([stem] + [n for n in place["name"].split("/") if n]) + ".svg")
++        if not os.path.exists(svg):
++            raise Failure(f"画像にできない: {p.stderr or p.stdout or os.listdir(folder)}")
++        with open(svg, encoding="utf-8") as f:
++            s = f.read()
++        width, height = (float(v) for v in re.search(r'viewBox="[\d.]+ [\d.]+ ([\d.]+) ([\d.]+)"', s).groups())
++        box = [0.0, 0.0, width, height]
++        if args.get("area"):
++            try:
++                box = [float(v) for v in args["area"].split(",")]
++                if len(box) != 4 or box[2] <= box[0] or box[3] <= box[1]:
++                    raise ValueError
++            except ValueError:
++                raise Failure("area は左上と右下を x0,y0,x1,y1（mm）で書く") from None
++        w, h = box[2] - box[0], box[3] - box[1]
++        s = re.sub(r'width="[^"]*" height="[^"]*" viewBox="[^"]*"',
++                   f'width="{w}mm" height="{h}mm" viewBox="{box[0]} {box[1]} {w} {h}"', s, count=1)
++        with open(svg, "w", encoding="utf-8") as f:
++            f.write(s)
++        scale = min(1600 / w, 1200 / h)
++        png = svg[:-4] + ".png"
++        await self.bridge.request("image", svg=svg, png=png, width=round(w * scale), height=round(h * scale))
++        return picture(png)
++
++    # ---------------------------------------------------------------- 直す
++
++    async def t_change(self, args):
++        import sx
++        description = args.get("description", "").strip() or "AI の変更"
++        self.bridge.say("写しの上で試しています")
++        before = await self.copy()
++        file = before.sheet(args.get("sheet"))
++        after = before.twin()
++        (erc_before, _), result = await asyncio.gather(
++            self.erc(before),
++            self.ksch(after, after.path(file), after.path(file), "-", "--root", after.root, "--json", stdin=args.get("steps", "")))
++
++        old, new = sx.read(before.path(file)), sx.read(after.path(file))
++        change = difference(old, new)
++        if not any(change.values()):
++            return text("\n".join(["変わる所は無かった（回路図はそのまま）"] + (result.get("notes") or [])))
++
++        if change["title"] and not any(s["open"] for s in after.info["sheets"] if s["file"] == file):
++            raise Failure("表題欄は、開いているシートの物だけ直せる。このシートを開くよう利用者に頼むか、title の行を外して、もう一度 change する")
++
++        if result["clashes"]:   # 利用者に見せる前に、置く場所を選び直してもらう
++            raise Failure("置く場所が悪いので、入れていない。場所を変えて、もう一度 change する:\n"
++                          + "\n".join(f"- {n}" for n in result["notes"]))
++
++        nets = result["net_diff"]
++        report = result["steps"] + (["接続の変化:"] + nets if nets else ["接続の変化: なし"]) + [f"ERC: {erc_before} → {result['erc']}"]
++        try:   # 何を直すのかを、図の上でも見えるようにしてからたずねる
++            await self.bridge.request("show", file=file, items=change["changed"] + change["removed"], area=area(old, new, change))
++        except Failure:
++            pass   # 描いている途中など。たずねるのは続ける
++        await self.bridge.approve(description, "\n".join(report).replace("**", ""))
++
++        now = await self.copy()
++        if now.contents() != before.contents():
++            raise Failure("承認を待つ間に回路図が変わったので、入れなかった。get_schematic で見直して、もう一度 change する")
++        self.bridge.say(f"回路図に入れています: {description}")
++        await self.bridge.request("apply", file=file, edited=after.path(file), description=description, **change)
++        notes = ["", "注意:"] + [f"- {n}" for n in result.get("notes", [])] if result.get("notes") else []
++        return text("\n".join(["入れた。"] + report + notes + ["", "ERC の中身:"] + (result["erc_lines"] or ["なし"])))
++
++
++def area(old, new, change):
++    """直す物の、前と後の場所を全部含む四角 [x0, y0, x1, y1]（mm）。場所の無い直し（表題欄だけなど）なら空"""
++    import sx
++    ids = {k for v in ("added", "removed", "changed") for k in change[v]}
++    spots = []
++    for e in [e for tree in (old, new) for e in tree if isinstance(e, list) and sx.one(e, "uuid") and str(sx.one(e, "uuid")[1]) in ids]:
++        spots += [sx.one(e, "at")] if sx.one(e, "at") else sx.find(sx.one(e, "pts") or [], "xy")
++    if not spots:
++        return []
++    x, y = [float(p[1]) for p in spots], [float(p[2]) for p in spots]
++    return [min(x) - 8, min(y) - 8, max(x) + 8, max(y) + 8]
++
++
++def difference(old, new):
++    """直す前と後のシートで違う物: 足した・消した・直した物の UUID と、表題欄が変わったか"""
++    import sx
++
++    def things(tree):
++        return {str(sx.one(e, "uuid")[1]): e for e in tree if isinstance(e, list) and sx.one(e, "uuid")}
++    a, b = things(old), things(new)
++    return {"added": [k for k in b if k not in a], "removed": [k for k in a if k not in b],
++            "changed": [k for k in b if k in a and a[k] != b[k]],
++            "title": sx.one(old, "title_block") != sx.one(new, "title_block")}
+diff --git a/translation/pofiles/ja.po b/translation/pofiles/ja.po
+index 69f996bd2..4783b94f9 100644
+--- a/translation/pofiles/ja.po
++++ b/translation/pofiles/ja.po
+@@ -61006,6 +61006,9 @@ msgstr "AI に頼む"
+ msgid "Ask the AI about this board, or to change it"
+ msgstr "この基板について AI にたずねる・直してもらう"
+ 
++msgid "Ask the AI about this schematic, or to change it"
++msgstr "この回路図について AI にたずねる・直してもらう"
++
+ msgid "Show/hide the line at the foot where the AI is asked"
+ msgstr "下の「AI に頼む」欄を出す・隠す"
+ 
+-- 
+2.43.0
+

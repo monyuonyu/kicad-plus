@@ -501,6 +501,9 @@ if [ "${kmajor:-0}" -ge 10 ] 2>/dev/null; then
   fchk zone_connect "kicad-plus finish zone --connect・--pads: 橋の足りないパッドを直結に"
   fchk silk_body "kicad-plus silkfix: 部品番号を部品の胴体の下に置かない"
   fchk sch_tidy "kicad-plus sch tidy: どの端子にもつながらないラベル・線だけを消す"
+  fchk sch_hierarchy "kicad-plus sch --root: 階層の中のシートを、設計全体の部品番号とネットを見て直す"
+  fchk sch_place "kicad-plus sch add: ほかの線に触れてつながる所は知らせ、空いている所を言う。R? は空き番号"
+  fchk sch_move "kicad-plus sch move: 部品を動かしても接続は変わらない。重なる所は知らせ、空いている所を言う"
   fchk review_library "kicad-plus review: 部品のライブラリ由来の違反は drc・fab と同じく要確認にしない"
   fchk json_error "--json: 失敗しても標準出力が JSON（ok・exit_code・error）"
 else

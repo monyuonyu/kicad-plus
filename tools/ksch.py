@@ -15,12 +15,16 @@ kicad-plus sch: 画面なしで回路図を直す(元の回路図の形式の版
   delete J2 1=+24V 2=GND 3=GND 4=+12V
                                            部品を消し、つながっていた配線の端にラベルを置く(ネットを保つ)
                                            ラベル名を省くと元のネット名(/+12V → +12V)。自動名のネットは名前の指定が要る
+  move C8 to 63.5,177.8                    部品を動かす(接続は変えない)。その部品だけに付いた線・ラベル・電源記号は一緒に
+  move R14,D9 by 10.16,0 [2=GND ...]       動き、ほかの部品への線は直角のまま伸び縮みする。ほかの物に触れて伸ばせない線は、
+                                           切って両側をラベルでつなぐ(自動名のネットは、端子=名前 の指定が要る)
   insert R28 1kΩ Device:R at A1.20 footprint=... MPN=... Tolerance=±1%
                                            A1.20 から出ている配線を切って、途中に部品を直列に入れる
                                            (gap=2.54 で端子から離す距離。配線が短いと失敗する)
   insert R32 470Ω Device:R on 50.80,60.96 ...   配線の途中の点を中心に直列に入れる
   add U2 "L7805" Regulator_Linear:L7805 at 76.20,50.80 1=+12V 2=GND 3=+5V footprint=... MPN=...
                                            新しい部品を置き、端子ごとに短い線とラベルを付ける(rot=90 で回転)
+  add R? 10kΩ Device:R at 76.2,50.8 ...     「?」で終わる番号は、空いている番号になる（insert でも。#PWR? も）
   add "#FLG03" PWR_FLAG power:PWR_FLAG at 20.32,30.48 1=+24V
                                            電源記号(部品番号が # で始まる)は部品表に入れない
   label +3V3 at A1.17                      端子に短い線とラベルを付ける
@@ -45,26 +49,116 @@ kicad-plus sch: 画面なしで回路図を直す(元の回路図の形式の版
   してから kicad-plus pcb update-from-schematic --in-place <基板> で直る（--exclude-from-board は使わない。
   基板から除くと取付穴が「回路図に無い部品」になる）
 
+階層のシートの中を直すときは --root <一番上の回路図>（部品番号・ネット名・接続の差を、設計全体で見る）。
+
 保存後に必ず: 元の回路図との「接続の差」「部品表の差」と ERC の結果を表示する(意図どおりか確かめる)。
 基板への反映(部品の追加・形状の変更)は kicad-plus pcbsync（KiCad の画面の「回路図から基板を更新」と同じ）で行う。
 """
-import argparse, copy, difflib, fnmatch, math, re, shlex, subprocess, sys, uuid
+import argparse, contextlib, copy, difflib, fnmatch, json, math, os, re, shlex, shutil, subprocess, sys, uuid
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))   # Windows の埋め込み用の Python は、このフォルダを探さない
 try:
     import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
 except ImportError:
     pass
-from pathlib import Path
-
 import oserr
 
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
 import kwork  # noqa: E402
+import schnet  # noqa: E402
 import sx  # noqa: E402
 from sx import Q  # noqa: E402
 
 SYMLIB = Path("/usr/share/kicad/symbols")
 GRID = 1.27
+_LIBS = {}
+
+
+class Library(dict):
+    """{名前: S 式}。使う記号だけを読み解く"""
+
+    def __getitem__(self, name):
+        s = super().__getitem__(name)
+        if isinstance(s, str):
+            self[name] = s = sx.parse(s)
+        return s
+
+
+def library(lib):
+    """記号ライブラリの中身 {名前: S 式}。場所は、KiCad のライブラリの一覧（KICAD_PLUS_SYMBOL_LIBS が指す JSON
+    {名前: 道筋}。画面の AI が渡す）か、標準の置き場。1 つのファイルでも、記号ごとに分けたフォルダでもよい"""
+    if lib not in _LIBS:
+        table = os.environ.get("KICAD_PLUS_SYMBOL_LIBS")
+        where = json.loads(Path(table).read_text(encoding="utf-8")).get(lib) if table else None
+        f = Path(where) if where else SYMLIB / f"{lib}.kicad_sym"
+        if not f.exists():
+            raise SystemExit(f"記号ライブラリが無い: {f}")
+        files = sorted(f.glob("*.kicad_sym")) if f.is_dir() else [f]
+        _LIBS[lib] = Library({n: s for p in files for n, s in sx.split_symbols(p.read_text(encoding="utf-8")).items()})
+    return _LIBS[lib]
+
+
+def sheet_trees(root):
+    """設計の全部のシート [(道筋, S 式)]"""
+    out, todo = {}, [Path(root).resolve()]
+    while todo:
+        path = todo.pop()
+        if path in out or not path.is_file():
+            continue
+        out[path] = sx.read(path)
+        for s in sx.find(out[path], "sheet"):
+            f = sx.prop(s, "Sheetfile") or sx.prop(s, "Sheet file")
+            if f:
+                todo.append((path.parent / str(f[2])).resolve())
+    return list(out.items())
+
+
+def references(root):
+    """設計の全部のシートにある部品番号（電源記号の #PWR01 なども）"""
+    out = set()
+    for _, tree in sheet_trees(root):
+        for s in sx.find(tree, "symbol"):
+            out.add(str(sx.prop(s, "Reference")[2]))
+            for project in sx.find(sx.one(s, "instances") or [], "project"):
+                out |= {str(sx.one(p, "reference")[1]) for p in sx.find(project, "path")}
+    return out
+
+
+def trial_copy(root):
+    """設計の写しを一時フォルダに作り、シートの道筋 → 写しの道筋 を返す（下の階層のシートも無いと、そこの部品が消えて見える）"""
+    root = Path(root).resolve()
+    base = kwork.scratch() / "a" / "b" / "c" / "d"   # プロジェクトの外（../）のシートも一時フォルダの中に収まる深さ
+    where = {}
+    for path, _ in sheet_trees(root):
+        where[path] = Path(os.path.normpath(base / os.path.relpath(path, root.parent)))
+        where[path].parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, where[path])
+    project = root.with_suffix(".kicad_pro")   # ERC の重さの設定
+    if project.is_file():
+        shutil.copyfile(project, base / project.name)
+    return where
+
+
+def placements(root, sheet):
+    """階層の中で、そのシートが置かれている場所: [(KiCad の道筋 "/uuid/uuid…", ネット名の頭 "/親/子/")]。
+    root から届かなければ、そのシート自身が一番上"""
+    sheet = Path(sheet).resolve()
+    out = []
+
+    def walk(path, ids, name, above):
+        tree = sx.read(path)
+        if path == sheet:
+            out.append((ids, name))
+        for s in sx.find(tree, "sheet"):
+            f, n = sx.prop(s, "Sheetfile") or sx.prop(s, "Sheet file"), sx.prop(s, "Sheetname") or sx.prop(s, "Sheet name")
+            child = (path.parent / str(f[2])).resolve() if f else None
+            if child and child.is_file() and child not in above:   # 自分を含むシートは KiCad も開けない
+                walk(child, f"{ids}/{sx.one(s, 'uuid')[1]}", f"{name}{n[2] if n else ''}/", above | {child})
+
+    root = Path(root).resolve()
+    walk(root, "/" + str(sx.one(sx.read(root), "uuid")[1]), "/", {root})
+    return out or [("/" + str(sx.one(sx.read(sheet), "uuid")[1]), "/")]
 
 
 def fail(msg, rc=2):
@@ -79,8 +173,10 @@ def number_words(e):
 
 
 def strip_comment(line):
-    """手順の 1 行から注釈（空白のあとの # から行末）を取る。引用符の中の # は値（"abs #3"）"""
-    q, i = None, 0
+    """手順の 1 行から注釈（空白のあとの # から行末）を取る。引用符の中の # は値（"abs #3"）、
+    命令のすぐあとの # は電源記号の番号（add #PWR? …）"""
+    m = re.match(r"\s*(?:add|set|rename|delete|move|info)\s+#", line)
+    q, i = None, m.end() if m else 0
     while i < len(line):
         c = line[i]
         if c == "\\" and q != "'":
@@ -118,7 +214,8 @@ def eff(hide=False, justify=None):
 
 
 class Sch:
-    def __init__(self, path):
+    def __init__(self, path, root=None):
+        """root はこのシートを含む一番上の回路図。省くと、このシートが一番上"""
         self.path = Path(path)
         # 変えた所だけ書き換える(全体を書き直すと値 1 つで数千行の差分になり、CRLF も LF になった)
         try:
@@ -129,7 +226,11 @@ class Sch:
         except (OSError, ValueError, IndexError, TypeError) as e:
             why = oserr.why(e) if isinstance(e, OSError) else str(e) if isinstance(e, ValueError) else "中身が途中で切れているか、書き間違いがある"
             fail(f"回路図を読めない: {path}（{why}）")
-        self.project = self.path.stem
+        self.project = Path(root or path).stem
+        self.places = placements(root, path) if root else [("/" + self.uuid, "/")]
+        self.others = set()   # ほかのシートにある部品番号
+        self.notes = []       # 直したあとに気をつけること
+        self.clashes = []     # ほかの物に重なるか触れる所に置いた部品
         self.log = []      # 指示書(画面で同じことをする手順)
         self.new_syms = [] # 新しく置いた記号(最後に文字の置き場所を決める)
         self.result = {}   # 直接の形（sch noconnect・sch set）の結果
@@ -139,6 +240,11 @@ class Sch:
         return [s for s in sx.find(self.root, "symbol")]
 
     def ref(self, s):
+        """部品番号。シートの中では、置いた場所ごとの番号（instances）が本物で、欄はその写し"""
+        for project in sx.find(sx.one(s, "instances") or [], "project"):
+            for p in sx.find(project, "path"):
+                if p[1] == self.places[0][0]:
+                    return sx.one(p, "reference")[1]
         return sx.prop(s, "Reference")[2]
 
     def sym(self, ref):
@@ -182,11 +288,10 @@ class Sch:
         """回路図の中の記号の写しに無ければ、KiCad のライブラリから持ってくる"""
         if self.libsym(lib_id):
             return self.libsym(lib_id)
+        if ":" not in lib_id:
+            raise SystemExit(f"記号は ライブラリ:名前 で書く: {lib_id}")
         lib, name = lib_id.split(":", 1)
-        f = SYMLIB / f"{lib}.kicad_sym"
-        if not f.exists():
-            raise SystemExit(f"記号ライブラリが無い: {f}")
-        S = {s[1]: s for s in sx.find(sx.parse(f.read_text(encoding="utf-8")), "symbol")}
+        S = library(lib)
         if name not in S:
             raise SystemExit(f"{lib} に記号 {name} が無い")
         s = copy.deepcopy(S[name])
@@ -341,9 +446,25 @@ class Sch:
         e = sx.one(self.libsym(lib_id) or [], name)
         return e[1] if e and len(e) > 1 else "yes"
 
+    def warn(self, what):
+        self.notes.append(what)
+        print(f"  注意: {what}")
+
+    def number(self, ref):
+        """R? → 設計の中で空いている番号（R12）。電源記号は #PWR01 のように 2 桁から"""
+        if not ref.endswith("?"):
+            return ref
+        used = self.others | {self.ref(s) for s in self.symbols()}
+        stem, n = ref[:-1], 1
+        while (new := f"{stem}{n:02d}" if stem.startswith("#") else f"{stem}{n}") in used:
+            n += 1
+        return new
+
     def newsym(self, lib_id, ref, val, x, y, rot, fields):
-        if ref in [self.ref(s) for s in self.symbols()]:
+        if ref in [self.ref(s) for s in self.symbols()] or ref in self.others:
             raise SystemExit(f"{ref} はもうある")
+        if len(self.places) > 1:
+            raise SystemExit(f"このシートは {len(self.places)} か所で使われているので、部品を足せない（場所ごとに別の番号が要る）。KiCad の画面で足す")
         self.ensure_lib(lib_id)
         pins = self.lib_pins(lib_id)
         lib = {p[1]: str(p[2]) for p in sx.find(self.libsym(lib_id), "property")}   # 記号が持っている既定(KiCad の画面で置くのと同じ)
@@ -360,7 +481,7 @@ class Sch:
             s.append(["property", Q(k), Q(v), ["at", num(x), num(y), "0"], eff(hide=True)])
         for n in dict.fromkeys(p[0] for p in pins):
             s.append(["pin", Q(n), ["uuid", U()]])
-        s.append(["instances", ["project", Q(self.project), ["path", Q("/" + self.uuid), ["reference", Q(ref)], ["unit", "1"]]]])
+        s.append(["instances", ["project", Q(self.project), ["path", Q(self.places[0][0]), ["reference", Q(ref)], ["unit", "1"]]]])
         self.root.append(s)
         self.new_syms.append(s)
         if ref.startswith("#"):   # 電源記号(PWR_FLAG など): 部品表に入れず、部品番号は隠す
@@ -470,7 +591,7 @@ class Sch:
                 break
         if best is None:
             best = cands[0]
-            print(f"  注意: {texts[0]} の文字を重ならない所に置けなかった(右に置いた)")
+            self.warn(f"{texts[0]} の文字を重ならない所に置けなかった(右に置いた)")
         gx, gy = best
         for (px, py), key in zip([(gx, gy - 1.27), (gx, gy + 1.27)], ("Reference", "Value")):
             p = sx.prop(s, key)
@@ -570,13 +691,12 @@ class Sch:
             real = next((k for k in KNOWN_FIELDS if near and k.lower() == near[0]), None)
             if real:
                 raise SystemExit(f"欄 {key} は {real} の打ち間違い？（別の欄を足すなら、もっと違う名前に）")
-        import review
         olds = {}
         for ref in refs:
             old = [self.setprop(s, key, val, hide=key != "Value") for s in self.units(ref)][0]
             olds.setdefault(old or "", []).append(ref)
         for old, rs in olds.items():
-            self.log.append(f"{review.refs_text(rs)} の「{key}」を {'「' + old + '」から' if old else '(新しい欄)'}「{val}」に変える"
+            self.log.append(f"{schnet.refs_text(rs)} の「{key}」を {'「' + old + '」から' if old else '(新しい欄)'}「{val}」に変える"
                             + ("(「シンボル フィールド テーブル」で一括が楽)" if len(rs) > 3 else ""))
         print(f"set {','.join(sorted(refs, key=lambda r: (re.sub(r'[0-9]', '', r), int(re.sub(r'[^0-9]', '', r) or 0))))} {key} = {val}")
 
@@ -600,10 +720,9 @@ class Sch:
         by = {}
         for ref, tok, val in seen:
             by.setdefault((tok, val), []).append(ref)
-        import review
         for (tok, val), rs in by.items():
             ja = self.ATTR_JA[tok][1 if (val == "no") != (tok in ("dnp", "exclude_from_sim")) else 0]
-            self.log.append(f"{review.refs_text(rs)} の属性を「{ja}」にする（記号のプロパティ → 属性）")
+            self.log.append(f"{schnet.refs_text(rs)} の属性を「{ja}」にする（記号のプロパティ → 属性）")
             print(f"set {','.join(rs)} {tok}={val}（{ja}）")
         if not seen:
             print(f"set {','.join(refs)}: 属性はもうその値（変えない）")
@@ -614,7 +733,7 @@ class Sch:
         if a[1] == a[0]:
             print(f"rename {a[0]}: もうその番号（変えない）")
             return
-        if a[1] in [self.ref(x) for x in self.symbols()]:
+        if a[1] in [self.ref(x) for x in self.symbols()] or a[1] in self.others:
             raise SystemExit(f"{a[1]} はもうある")
         for s in syms:
             inst = list(self._walk(s, "reference"))
@@ -662,15 +781,7 @@ class Sch:
                 continue   # どの単位にもある共通の端子
             if not self.wires_at(pos):
                 continue   # 何もつながっていない端子
-            name = names.get(n)
-            if name is None:
-                net = self.netname.get((ref, n), "")
-                if net.startswith("/"):
-                    name = net[1:]
-                elif net and not net.startswith(("Net-(", "unconnected")):
-                    name = net
-                else:
-                    raise SystemExit(f"{ref}.{n} のネット名が自動の名前({net})。delete {ref} {n}=名前 のように指定して")
+            name = names.get(n) or self.local_name(ref, n, f"delete {ref}")
             self.label(name, pos, self._wire_dir(pos, d))
             placed.append(f"{n}→{name}")
         for s in syms:
@@ -679,8 +790,17 @@ class Sch:
         print(f"delete {ref}(ラベル {', '.join(placed) or 'なし'})")
         left = self.islands()
         if left:
-            print(f"  注意: どの端子にもつながらない線・ラベルが {len(left)} か所ある"
-                  f"（{'、'.join(n or '名前なし' for n, _ in left[:6])}）。tidy で消せる")
+            self.warn(f"どの端子にもつながらない線・ラベルが {len(left)} か所ある"
+                      f"（{'、'.join(n or '名前なし' for n, _ in left[:6])}）。tidy で消せる")
+
+    def local_name(self, ref, n, command):
+        """このシートのラベルで、端子 n のネットを言い表す名前"""
+        net, prefix = self.netname.get((ref, n), ""), self.places[0][1]
+        if net.startswith(prefix):
+            return net[len(prefix):]
+        if net and not net.startswith(("/", "Net-(", "unconnected")):
+            return net
+        raise SystemExit(f"{ref}.{n} のネット名が自動の名前({net})。{command} {n}=名前 のように指定して")
 
     LABELS = ("label", "global_label", "hierarchical_label")
 
@@ -690,11 +810,7 @@ class Sch:
         at = lambda e: (r3(sx.one(e, "at")[1]), r3(sx.one(e, "at")[2]))
         near = lambda p, q: abs(p[0] - q[0]) < 0.005 and abs(p[1] - q[1]) < 0.005
 
-        def on(p, a, b):
-            """点 p が線 a-b の上（端も含む）か"""
-            if not (min(a[0], b[0]) - 0.005 <= p[0] <= max(a[0], b[0]) + 0.005 and min(a[1], b[1]) - 0.005 <= p[1] <= max(a[1], b[1]) + 0.005):
-                return False
-            return abs((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) < 0.005 * max(1.0, math.dist(a, b))
+        on = self.on_wire
 
         items = [("wire", a, b, w) for a, b, w in self.wires()]
         for k in self.LABELS + ("junction", "no_connect"):
@@ -784,7 +900,7 @@ class Sch:
 
     def cmd_insert(self, a):
         """insert 部品番号 値 記号 at 部品.端子 [gap=2.54] ... / insert ... on x,y(配線の途中の点を中心に)"""
-        ref, val, lib_id, how = a[0], a[1], a[2], a[3]
+        ref, val, lib_id, how = self.number(a[0]), a[1], a[2], a[3]
         if how not in ("at", "on"):
             raise SystemExit("insert 部品番号 値 記号 at 部品.端子 ... か、insert ... on x,y ...")
         opts = dict(x.split("=", 1) for x in a[5:])
@@ -848,7 +964,7 @@ class Sch:
         print(f"insert {ref} {val} {how} {a[4]}: 中心 ({num(cx)}, {num(cy)}) {rot}°")
 
     def cmd_add(self, a):
-        ref, val, lib_id = a[0], a[1], a[2]
+        ref, val, lib_id = self.number(a[0]), a[1], a[2]
         if a[3] != "at":
             raise SystemExit("add 部品番号 値 記号 at x,y [rot=0] [端子=ネット ...] [欄=値 ...]")
         x, y = (float(v) for v in a[4].split(","))
@@ -865,12 +981,14 @@ class Sch:
         if near:
             raise SystemExit(f"欄 {near[0]} は footprint の打ち間違い？（別の欄にするなら、置いたあとに set で）")
         given = "footprint" in opts or "Footprint" in opts
+        around = self.surroundings()
         s = self.newsym(lib_id, ref, val, x, y, rot, opts)
+        self.check_place(s, nets, around)
         fp = sx.prop(s, "Footprint")
         if fp is not None and str(fp[2]).strip() and not given:
             print(f"  {ref} のフットプリントは記号の既定: {fp[2]}（違えば footprint= で）")
         if not ref.startswith("#") and (fp is None or not str(fp[2]).strip()):
-            print(f"  注意: {ref} のフットプリントが空（基板に足せない。footprint=ライブラリ:名前 を付けるか、あとで set）")
+            self.warn(f"{ref} のフットプリントが空（基板に足せない。footprint=ライブラリ:名前 を付けるか、あとで set）")
         P = self.pins(s)
         for n, name in nets.items():
             pos, d, _ = P[n]
@@ -878,6 +996,96 @@ class Sch:
         self.log.append(f"{ref}({lib_id}、{val})を ({num(x)}, {num(y)})・{rot}° に置き、"
                         + "、".join(f"端子 {n} に短い線とラベル {v}" for n, v in nets.items()))
         print(f"add {ref} {val} at ({num(x)}, {num(y)})")
+
+    @staticmethod
+    def spot(e):
+        at = sx.one(e, "at")
+        return r3(at[1]), r3(at[2])
+
+    def attached(self, syms, pos):
+        """syms の端子の先 pos につながる物をたどる → (要素の並び, syms だけに付いているか)。
+        線・ラベル・接続点・未接続の印・電源の記号だけでできていれば、部品と一緒に動かせる"""
+        items = [([a, b], w) for a, b, w in self.wires()]
+        items += [([self.spot(e)], e) for k in self.LABELS + ("junction", "no_connect") for e in sx.find(self.root, k)]
+        others = []
+        for o in self.symbols():
+            if any(o is s for s in syms):
+                continue
+            ends = [p for p, _, _ in self.pins(o).values()]
+            if self.ref(o).startswith("#"):
+                items.append((ends, o))
+            else:
+                others += ends
+        for sheet in sx.find(self.root, "sheet"):
+            others += [self.spot(p) for p in sx.find(sheet, "pin")]
+        for e in sx.find(self.root, "bus_entry"):
+            p, size = self.spot(e), sx.one(e, "size")
+            others += [p, (r3(p[0] + float(size[1])), r3(p[1] + float(size[2])))]
+
+        def touch(p, ends, e):
+            return self.on_wire(p, *ends) if e[0] == "wire" else any(math.dist(p, q) < 0.005 for q in ends)
+        found, rest, reach = [], items, [([pos], ["pin"])]
+        while reach:
+            ends, e = reach.pop()
+            near = [x for x in rest if any(touch(p, ends, e) for p in x[0]) or any(touch(p, *x) for p in ends)]
+            rest = [x for x in rest if not any(x is y for y in near)]
+            found += near
+            reach += near
+        alone = not any(touch(p, ends, e) for p in others for ends, e in [([pos], ["pin"])] + found)
+        return [e for _, e in found], alone
+
+    @staticmethod
+    def shift(e, dx, dy):
+        """要素を、欄の文字の位置ごとずらす"""
+        for x in [e] + [x for x in e if isinstance(x, list) and x and x[0] == "property"] + sx.find(sx.one(e, "pts") or [], "xy"):
+            v = x if x[0] == "xy" else sx.one(x, "at")
+            if v:
+                v[1:3] = [num(r3(float(v[1]) + dx)), num(r3(float(v[2]) + dy))]
+
+    def cmd_move(self, a):
+        """move 部品 to x,y | by dx,dy [端子=ネット ...]: 接続を変えずに動かす"""
+        if len(a) < 3 or a[1] not in ("to", "by"):
+            raise SystemExit("move 部品番号 to x,y（まとめてずらすなら move 部品,部品 by dx,dy）")
+        refs, names = self.select(a[0]), dict(v.split("=", 1) for v in a[3:])
+        syms = [s for ref in refs for s in self.units(ref)]
+        split = [ref for ref in refs if len(self.units(ref)) != 1]
+        if split:
+            raise SystemExit(f"{'・'.join(split)} は記号がいくつかに分かれている部品なので、move では動かせない")
+        if a[1] == "to" and len(syms) != 1:
+            raise SystemExit("to で動かせるのは 1 つだけ。まとめてずらすなら move 部品,部品 by dx,dy")
+        x, y = (float(v) for v in a[2].split(","))
+        home = self.spot(syms[0])
+        dx, dy = (r3(round(v / GRID) * GRID) for v in ((x - home[0], y - home[1]) if a[1] == "to" else (x, y)))
+        who = "・".join(refs)
+        if not dx and not dy:
+            print(f"move {who}: もうその位置（動かさない）")
+            return
+        move = MOVE(self, syms)
+        over, touch = move.trouble(dx, dy)
+
+        def nearby():
+            free = move.free(dx, dy)
+            if not free or free == (dx, dy):
+                return ""
+            at = f"{num(r3(home[0] + free[0]))},{num(r3(home[1] + free[1]))}" if a[1] == "to" else f"by {num(free[0])},{num(free[1])}"
+            return f"。近くの{'空いている所' if move.plan(*free)[1] else '、線を切らずに置ける所'}は {at}"
+        if over or touch:
+            self.warn(f"{who} の移動先は" + "、".join(([f"{'・'.join(over)} と重なっている"] if over else [])
+                      + ([f"{'・'.join(touch)} がほかの線か端子に触れてつながっている"] if touch else [])) + nearby())
+            self.clashes.append(refs[0])
+
+        def name(ref, n):
+            try:
+                return names.get(n) or self.local_name(ref, n, " ".join(["move"] + a[:3]))
+            except SystemExit as e:
+                raise SystemExit(f"{ref}.{n} の線は伸ばすとほかの物に触れるので、切ってラベルでつなぐ。{e.code}{nearby()}")
+        cut = move.apply(dx, dy, name)
+        way = "・".join(f"{t}へ {num(abs(v))}" for v, t in ((dx, "右" if dx > 0 else "左"), (dy, "下" if dy > 0 else "上")) if v)
+        what = (f"{who} を ({num(r3(home[0] + dx))}, {num(r3(home[1] + dy))}) に動かす" if a[1] == "to"
+                else f"{who} を{way} mm ずらす")
+        self.log.append(what + (f"（{'・'.join(f'{r}.{n}' for r, n, _ in cut)} の線は届かないので切り、ラベル "
+                                f"{'・'.join(dict.fromkeys(c for _, _, c in cut))} でつなぐ）" if cut else "（つながっている線も付いてくる）"))
+        print(f"move {who} {a[1]} {a[2]}" + (f"(ラベル {', '.join(f'{r}.{n}→{c}' for r, n, c in cut)})" if cut else ""))
 
     def cmd_label(self, a):
         name, pin = a[0], a[2]
@@ -946,12 +1154,74 @@ class Sch:
             self.root.insert(idx, tb)
         for kv in a:
             k, v = kv.split("=", 1)
+            if k not in ("title", "date", "rev", "company"):
+                raise SystemExit(f"表題欄に {k} は無い（title・date・rev・company）")
             e = sx.one(tb, k)
+            if e and str(e[1]) == v:
+                print(f"title {k}: もう「{v}」（変えない）")
+                self.notes.append(f"表題欄の {k} は、はじめから「{v}」。変えていない")
+                continue
             if e:
                 e[1] = Q(v)
             else:
                 tb.append([k, Q(v)])
             self.log.append(f"表題欄の {k} を「{v}」に")
+
+    @staticmethod
+    def on_wire(p, a, b):
+        """点 p が線 a-b の上（端も含む）か"""
+        return (min(a[0], b[0]) - 0.005 <= p[0] <= max(a[0], b[0]) + 0.005 and min(a[1], b[1]) - 0.005 <= p[1] <= max(a[1], b[1]) + 0.005
+                and abs((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) < 0.005 * max(1.0, math.dist(a, b)))
+
+    def surroundings(self):
+        """新しい部品を置く前の様子: (本体の四角と部品番号, 線, つながる点)"""
+        wires = [(a, b) for a, b, _ in self.wires()]
+        points = [pos for s in self.symbols() for pos, _, _ in self.pins(s).values()]
+        points += [(r3(sx.one(e, "at")[1]), r3(sx.one(e, "at")[2])) for k in self.LABELS for e in sx.find(self.root, k)]
+        for sheet in sx.find(self.root, "sheet"):
+            points += [(r3(sx.one(p, "at")[1]), r3(sx.one(p, "at")[2])) for p in sx.find(sheet, "pin")]
+        return [(self.body_rect(s), self.ref(s)) for s in self.symbols()], wires, points
+
+    def clash(self, s, stubs, around):
+        """そこに置くと困ること: (重なる物, 触れてつながってしまう端子)。stubs は短い線を付ける端子の番号"""
+        bodies, wires, points = around
+        x0, y0, x1, y1 = self.body_rect(s)
+        over = [ref for r, ref in bodies if r[0] < x1 - 0.1 and r[2] > x0 + 0.1 and r[1] < y1 - 0.1 and r[3] > y0 + 0.1]
+        if any(max(min(a[0], b[0]), x0 + 0.1) < min(max(a[0], b[0]), x1 - 0.1) + 0.001
+               and max(min(a[1], b[1]), y0 + 0.1) < min(max(a[1], b[1]), y1 - 0.1) + 0.001 for a, b in wires):
+            over.append("線")
+        touch = []
+        for n, (p, d, _) in self.pins(s).items():
+            q = (r3(p[0] + d[0] * 2.54), r3(p[1] + d[1] * 2.54)) if n in stubs else p
+            if any(self.on_wire(e, a, b) for a, b in wires for e in (p, q)) or \
+               any(self.on_wire(e, p, q) for e in points + [e for w in wires for e in w]):
+                touch.append(n)
+        return over, touch
+
+    def free_place(self, s, stubs, around):
+        """近くで、何にも重ならず触れない位置（格子の上。見つからなければ None）"""
+        at = sx.one(s, "at")
+        x, y = float(at[1]), float(at[2])
+        x, y = round(x / GRID) * GRID, round(y / GRID) * GRID
+        trial = copy.deepcopy(s)
+        spots = sorted(((i * 2.54, j * 2.54) for i in range(-24, 25) for j in range(-24, 25)), key=lambda v: math.hypot(*v))
+        for dx, dy in spots:
+            sx.one(trial, "at")[1:3] = [num(r3(x + dx)), num(r3(y + dy))]
+            r = self.body_rect(trial)
+            if min(r[:2]) > 15 and self.clash(trial, stubs, around) == ([], []):
+                return r3(x + dx), r3(y + dy)
+        return None
+
+    def check_place(self, s, stubs, around):
+        over, touch = self.clash(s, stubs, around)
+        if not over and not touch:
+            return
+        where = self.free_place(s, stubs, around)
+        ref = self.ref(s)
+        what = ([f"{'・'.join(over)} と重なっている"] if over else []) + \
+               ([f"端子 {'・'.join(touch)} が、ほかの線か端子に触れてつながっている"] if touch else [])
+        self.warn(f"{ref} は{'、'.join(what)}" + (f"。近くの空いている所は {num(where[0])},{num(where[1])}" if where else ""))
+        self.clashes.append(ref)
 
     def finish(self):
         for s in self.new_syms:
@@ -966,10 +1236,143 @@ class Sch:
             fail(f"回路図を書けなかった: {out}（{oserr.why(e)}）", 4)
 
 
+class MOVE:
+    """部品をずらすときの、つながっている物の扱い。どこまでずらすか（ox, oy）を変えて、何度でも試せる。
+    - その部品だけに付いた線・ラベル・電源の記号: 一緒に動く
+    - ほかの部品へ行く線: 直角のまま伸び縮みさせる。ほかの物に触れるなら、切って両側をラベルでつなぐ"""
+
+    def __init__(self, sch, syms):
+        self.sch, self.syms, self.along, self.links = sch, syms, [], []
+        for s in syms:
+            for n, (pos, d, _) in sch.pins(s).items():
+                found, alone = sch.attached(syms, pos)
+                if alone:
+                    self.along += [e for e in found if not any(e is k for k in self.along)]
+                    continue
+                if not any(e[0] == "wire" for e in found):
+                    raise SystemExit(f"{sch.ref(s)}.{n} は、線を通さずにほかの部品の端子に直接付いているので、動かすと離れる")
+                here = [e for e in found if (sch.on_wire(pos, *self.ends(e)) if e[0] == "wire" else e[0] != "symbol" and sch.spot(e) == pos)
+                        or (e[0] == "symbol" and pos in [p for p, _, _ in sch.pins(e).values()])]
+                only = here[0] if len(here) == 1 and here[0][0] == "wire" and pos in self.ends(here[0]) else None
+                self.links.append((s, n, pos, d, only))
+        mine = syms + self.along
+        self.wires = [w for _, _, _, _, w in self.links if w is not None]
+        rest = copy.copy(sch.root)
+        sch.root[:] = [e for e in rest if not any(e is m for m in mine + self.wires)]
+        self.bodies, self.fixed, self.points = sch.surroundings()
+        sch.root[:] = rest
+
+    @staticmethod
+    def ends(w):
+        xy = sx.find(sx.one(w, "pts"), "xy")
+        return (r3(xy[0][1]), r3(xy[0][2])), (r3(xy[1][1]), r3(xy[1][2]))
+
+    def routes(self, link, ox, oy):
+        """伸び縮みさせた線の候補（動かない側の端から、角 1 つまで）"""
+        _, _, pos, _, w = link
+        a, b = self.ends(w)
+        q = b if a == pos else a
+        new = (r3(pos[0] + ox), r3(pos[1] + oy))
+        if any(k is not link and k[4] is w for k in self.links):   # 両端とも動く線
+            return q, [[((r3(q[0] + ox), r3(q[1] + oy)), new)]]
+        corners = [(new[0], q[1]), (q[0], new[1])] if q[1] == pos[1] else [(q[0], new[1]), (new[0], q[1])]
+        return q, [[seg for seg in ((q, c), (c, new)) if seg[0] != seg[1]] for c in corners]
+
+    def fits(self, link, q, segs, ox, oy):
+        on, (_, _, pos, d, w) = self.sch.on_wire, link
+        new = segs[-1][1] if segs else None
+        if not segs or (segs[-1][0][0] - new[0]) * d[0] + (segs[-1][0][1] - new[1]) * d[1] < 0:
+            return False   # 長さが無くなる、または本体の側から入る
+        both = any(k is not link and k[4] is w for k in self.links)
+        others = [self.ends(k) for k in self.wires if k is not w]
+        for p in self.points + [e for f in self.fixed + others for e in f]:
+            if any(on(p, *seg) for seg in segs) != on(p, q, pos) and not (p in [e for e in self.ends(w)]):
+                return False   # 触れていなかった物に触れる、触れていた物から離れる
+        if any(on(e, *f) for seg in segs for e in seg if both or e != q for f in self.fixed):
+            return False
+        moved = [(r3(p[0] + ox), r3(p[1] + oy)) for s in self.syms for p, _, _ in self.sch.pins(s).values() if p not in (pos, q)]
+        if any(on(p, *seg) for p in moved for seg in segs):
+            return False
+        for r, _ in self.bodies:
+            through = lambda seg: (max(min(seg[0][0], seg[1][0]), r[0] + 0.1) < min(max(seg[0][0], seg[1][0]), r[2] - 0.1) + 0.001
+                                   and max(min(seg[0][1], seg[1][1]), r[1] + 0.1) < min(max(seg[0][1], seg[1][1]), r[3] - 0.1) + 0.001)
+            if any(through(seg) for seg in segs) and not through((q, pos)):
+                return False
+        return True
+
+    def plan(self, ox, oy):
+        """→ (伸ばす線 [(線, 新しい線分)], 切る端子)"""
+        keep, cut = [], []
+        for link in self.links:
+            if link[4] is None:
+                cut.append(link)
+                continue
+            q, routes = self.routes(link, ox, oy)
+            segs = next((r for r in routes if self.fits(link, q, r, ox, oy)), None)
+            if segs is None:
+                cut.append(link)
+            elif not any(w is link[4] for w, _ in keep):
+                keep.append((link[4], segs))
+        return [(w, r) for w, r in keep if not any(k[4] is w for k in cut)], cut
+
+    def trouble(self, ox, oy):
+        """そこまでずらすと困ること: (重なる物, 触れてつながってしまう物)"""
+        sch, (keep, cut) = self.sch, self.plan(ox, oy)
+        around = (self.bodies, self.fixed + [self.ends(k[4]) for k in cut if k[4] is not None], self.points)
+        over, touch = [], []
+        for s in self.syms:
+            m = copy.deepcopy(s)
+            sch.shift(m, ox, oy)
+            more = sch.clash(m, [k[1] for k in cut if k[0] is s], around)
+            over, touch = over + more[0], touch + [f"{sch.ref(s)} の端子 {n}" for n in more[1]]
+        for e in copy.deepcopy(self.along):
+            sch.shift(e, ox, oy)
+            if e[0] == "symbol":
+                more = sch.clash(e, [], around)
+                over, touch = over + more[0], touch + [sch.ref(e)] * bool(more[1])
+                continue
+            ends = self.ends(e) if e[0] == "wire" else (sch.spot(e),) * 2
+            if any(sch.on_wire(p, *w) for p in ends for w in around[1]) or \
+               any(sch.on_wire(p, *ends) for p in around[2] + [p for w in around[1] for p in w]):
+                touch.append("一緒に動く線かラベル")
+        return list(dict.fromkeys(over)), list(dict.fromkeys(touch))
+
+    def free(self, dx, dy):
+        """近くで、何にも重ならず触れないずらし方。線を切らずに済む所を先に"""
+        steps = sorted(((i * 2.54, j * 2.54) for i in range(-16, 17) for j in range(-16, 17)), key=lambda v: math.hypot(*v))
+        spots = [(r3(dx + i), r3(dy + j)) for i, j in steps]
+        inside = [v for v in spots if v != (0, 0) and all(min(p + o for p, o in zip(self.sch.spot(s), v)) > 20 for s in self.syms)]
+        good = []
+        for v in inside:
+            if self.trouble(*v) == ([], []):
+                good.append(v)
+                if not self.plan(*v)[1]:
+                    return v
+                if len(good) == 12:
+                    break
+        return good[0] if good else None
+
+    def apply(self, ox, oy, name):
+        """回路図に入れる → 切ってラベルでつないだ端子 [(部品, 端子, ラベル)]"""
+        sch, (keep, cut) = self.sch, self.plan(ox, oy)
+        named = [(k, name(sch.ref(k[0]), k[1])) for k in cut]   # 名前が要る誤りは、何かを変える前に
+        for (_, _, pos, d, _), label in named:
+            sch.label(label, pos, sch._wire_dir(pos, d) if sch.wires_at(pos) else (-d[0], -d[1]))
+        for w, segs in keep:
+            for v, p in zip(sx.find(sx.one(w, "pts"), "xy"), segs[0]):
+                v[1:3] = [num(p[0]), num(p[1])]
+            for seg in segs[1:]:
+                sch.wire(*seg)
+        for e in self.syms + self.along:
+            sch.shift(e, ox, oy)
+        for (s, n, _, _, _), label in named:
+            sch.stub_label(label, *sch.pins(s)[n][:2])
+        return [(sch.ref(k[0]), k[1], label) for k, label in named]
+
+
 def load_nets(sch):
-    sys.path.insert(0, str(HERE / "ksim"))
-    import ksim
-    comps, nets = ksim.parse_netlist(ksim.export_netlist(sch))
+    """回路図 → ({(部品番号, 端子): ネット名}, (部品, ネット))"""
+    comps, nets = schnet.netlist(sch)
     return {(r, p): name for name, nodes in nets.items() for r, p, _ in nodes}, (comps, nets)
 
 
@@ -1007,12 +1410,10 @@ def direct(argv):
         sch.netname, (_, sch.netnodes) = load_nets(a.schematic)
     if cmd == "info":
         if a.json:
-            import json
             print(json.dumps(sch.lib_info(a.target) if ":" in a.target else sch.info(a.target), ensure_ascii=False, indent=1))
         else:
             sch.cmd_info([a.target])
         return 0
-    import contextlib
     with contextlib.redirect_stdout(sys.stderr if a.json else sys.stdout):   # --json のときは標準出力を JSON だけに
         _direct_edit(sch, cmd, a, flags, ap)
     return _direct_save(sch, cmd, a)
@@ -1041,22 +1442,19 @@ def _direct_save(sch, cmd, a):
             saved = kwork.backup(a.schematic, f"sch-{cmd}")
         sch.save(out)
     elif not kwork.same_file(out, a.schematic):
-        import shutil
         shutil.copy(a.schematic, out)
     res = dict(sch.result, schematic=str(out), changed=changed, backup=str(saved) if saved else None)
     if changed and not a.no_check:
-        import review
         _, after = load_nets(out)
-        rows, n = review.bom_diff(before, after)
-        res["net_diff"] = review.net_diff(before, after)
-        s_, lines, k = review.erc(out, kwork.scratch())
+        rows, n = schnet.bom_diff(before, after)
+        res["net_diff"] = schnet.net_diff(before, after)
+        s_, lines, k = schnet.erc(out, kwork.scratch())
         res["erc"] = s_
         if not a.json:
             print(f"--- 部品表の差({n} 個)\n" + ("\n".join(rows) or "なし"))
             print(f"--- 接続の差({len(res['net_diff'])} ネット)\n" + ("\n".join(res["net_diff"]) or "なし"))
             print(f"--- ERC: {s_}")
     if a.json:
-        import json
         print(json.dumps(res, ensure_ascii=False, indent=1))
     elif changed:
         print(f"→ {out}" + kwork.note(out, saved))
@@ -1075,6 +1473,8 @@ def main():
     ap.add_argument("steps", metavar="手順.txt", nargs="?", help="手順のファイル。- なら標準入力")
     ap.add_argument("--instructions", help="画面で同じ操作をするための指示書(Markdown)")
     ap.add_argument("--no-check", action="store_true", help="保存後の接続・部品表の差と ERC を省く(ほかの道具から続けて呼ぶとき)")
+    ap.add_argument("--root", metavar="回路図.kicad_sch", help="このシートを含む一番上の回路図（階層の中のシートを直すとき）")
+    ap.add_argument("--json", action="store_true", help="結果を JSON で（接続・部品表の差、ERC、画面でする手順）")
     a = ap.parse_args()
     if a.steps is None:   # kicad-plus sch 回路図 手順.txt（route と同じ形。上書き）
         if a.output.endswith(".kicad_sch"):
@@ -1087,9 +1487,22 @@ def main():
         ap.error(f"回路図が無い: {a.input}")
     if a.steps != "-" and not Path(a.steps).is_file():
         ap.error(f"手順ファイルが無い: {a.steps}")
-    sch = Sch(a.input)
-    sch.netname, before = load_nets(a.input)
+    if a.root and a.output != "-" and not kwork.same_file(a.output, a.input):
+        ap.error("--root のときは上書きか - だけ（階層の中のシートは、元の場所に無いと確かめられない）")
+    with contextlib.redirect_stdout(sys.stderr if a.json else sys.stdout):   # --json のときは標準出力を JSON だけに
+        res = run_steps(a)
+    if a.json:
+        print(json.dumps(res, ensure_ascii=False, indent=1))
+    return res["rc"]
+
+
+def run_steps(a):
+    """手順を流して保存し、確かめる → 結果（rc は終了コード）"""
+    root = a.root or a.input
+    sch = Sch(a.input, a.root)
+    sch.netname, before = load_nets(root)
     sch.netnodes = before[1]
+    sch.others = references(root) - {sch.ref(x) for x in sch.symbols()}
     text = sys.stdin.read() if a.steps == "-" else Path(a.steps).read_text(encoding="utf-8")
     for ln, line in enumerate(text.splitlines(), 1):
         line = strip_comment(line)
@@ -1101,7 +1514,7 @@ def main():
             raise SystemExit(f"{ln} 行目「{line}」の引用符が閉じていない({e})")
         f = getattr(sch, f"cmd_{t[0]}", None)
         if not f:
-            raise SystemExit(f"{ln} 行目: 命令 {t[0]} が無い(info/set/rename/symbol/delete/insert/add/label/noconnect/tidy/text/title)")
+            raise SystemExit(f"{ln} 行目: 命令 {t[0]} が無い(info/set/rename/symbol/delete/move/insert/add/label/noconnect/tidy/text/title)")
         try:
             f(t[1:])
         except (IndexError, ValueError) as e:
@@ -1113,29 +1526,33 @@ def main():
             raise
 
     if a.output == "-":
-        tmp = kwork.scratch() / Path(a.input).name
-        out = tmp
+        where = trial_copy(root)
+        out = where.get(Path(a.input).resolve())
+        if out is None:
+            raise SystemExit(f"{a.input} は {root} の中で使われていない")
+        root = where[Path(root).resolve()]
     else:
         out = Path(a.output)
     if not sch.log and a.output == "-":
-        return 0
+        return {"rc": 0, "steps": [], "notes": sch.notes}
     sch.finish()
     saved = kwork.backup(a.input, "sch") if sch.log and kwork.same_file(out, a.input) else None
     sch.save(out)
     if a.no_check:
         print(f"→ {out}" + kwork.note(out, saved))
-        return 0
+        return {"rc": 0, "steps": sch.log}
 
     # 確かめる: 接続・部品表の差と ERC
-    import review
-    _, after = load_nets(out)
-    rows, n = review.bom_diff(before, after)
-    nd = review.net_diff(before, after)
+    if a.root is None:
+        root = out
+    _, after = load_nets(root)
+    rows, n = schnet.bom_diff(before, after)
+    nd = schnet.net_diff(before, after)
     print(f"\n--- 部品表の差({n} 個)")
     print("\n".join(rows) or "なし")
     print(f"--- 接続の差({len(nd)} ネット)")
     print("\n".join(nd) or "なし")
-    s, lines, k = review.erc(out, kwork.scratch())
+    s, lines, k = schnet.erc(root, kwork.scratch())
     print(f"--- ERC: {s}")
     if lines and k:
         print("\n".join(lines[:20]))
@@ -1148,7 +1565,8 @@ def main():
         print(f"指示書 → {a.instructions}")
     if a.output != "-":
         print(f"→ {out}" + kwork.note(out, saved))
-    return 1 if k else 0
+    return {"rc": 1 if k else 0, "steps": sch.log, "bom_diff": rows, "net_diff": nd, "erc": s, "erc_lines": lines,
+            "notes": sch.notes, "clashes": sch.clashes}
 
 
 if __name__ == "__main__":

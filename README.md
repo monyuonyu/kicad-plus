@@ -112,8 +112,21 @@ If you do not want it, hide it from "…" (View ("表示") → Panels ("パネ�
   To set it up by hand: `python3 <KiCad の scripting>/kicad_ai/setup_ai.py` (`<KiCad の scripting>` = KiCad's scripting directory).
 - If KiCad's API server is stopped, you are asked whether to enable it (the same setting as Preferences ("設定") → Plugins ("プラグイン")).
 
-How it works: the panel (`pcbnew/widgets/panel_ai_chat.cpp`) only shows the conversation and handles approvals; the exchange with the AI is done by a broker in a separate process
-(`scripting/kicad_ai/bridge.py`). There are 4 tools: `get_board` (overview and selection), `run_python` (kipy code, with approval), `check` (DRC) and `render` (images).
+## AI chat in the schematic editor (10.0.6 version)
+
+The same line is below the schematic. You can ask things like "tell me what looks wrong in this schematic" or "add any missing capacitors around U3". Use, API key and hiding work as in the PCB editor.
+
+![Asking the AI below the schematic; the parts it would change are highlighted](docs/images/ai-schematic.png)
+
+- The AI answers from the selected parts, the part list, the connections, ERC and pictures of the drawing. It sees **what is open right now, including unsaved changes**.
+- A change is first tried on a copy. **You are shown the steps, the change in connections and ERC before/after, and it goes into the open schematic only if you approve**.
+  A placement that overlaps other wires or parts is sent back to the AI before you see it. If the schematic changed while waiting for you, nothing is put in.
+- One undo takes the whole change back. Nothing is saved for you.
+- It can add, delete, move and swap parts, edit values and fields, connect with labels and power symbols, and edit notes and the title block (of the sheet that is open), also on sub-sheets (one sheet per change).
+  Wires from a moved part to other parts are replaced by labels; it cannot redraw wires in a shape you want.
+
+How it works (both editors): the panel (`common/widgets/panel_ai_chat.cpp`) only shows the conversation and handles approvals; the exchange with the AI is done by a broker in a separate process
+(`scripting/kicad_ai/bridge.py`). The schematic has 5 tools: `get_schematic`, `find_symbol`, `change` (with approval), `check` (ERC) and `render`; changes use the same code as `kicad-plus sch`. The board has 4 tools: `get_board` (overview and selection), `run_python` (kipy code, with approval), `check` (DRC) and `render` (images).
 
 ## Included changes
 

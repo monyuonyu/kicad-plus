@@ -152,6 +152,8 @@ jobs:
         id: ai
         run: |
           if [ -d kicad/scripting/kicad_ai ]; then echo "has=true" >> "$GITHUB_OUTPUT"; else echo "has=false" >> "$GITHUB_OUTPUT"; fi
+          # 回路図エディタの AI は 0128 から
+          if [ -f kicad/scripting/kicad_ai/sch_tools.py ]; then echo "sch=true" >> "$GITHUB_OUTPUT"; else echo "sch=false" >> "$GITHUB_OUTPUT"; fi
 
       - uses: actions/setup-python@v5
         if: steps.ai.outputs.has == 'true'
@@ -185,6 +187,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "同梱した Python で SDK を読み込めない" }
           "{0:N0} MB" -f ((Get-ChildItem $rt -Recurse | Measure-Object Length -Sum).Sum / 1MB)
 
+      # 回路図エディタの AI が使う道具（kicad-plus sch と、その部品）。仲介役の隣の tools に置く
+      - name: Bundle the schematic tools
+        if: steps.ai.outputs.sch == 'true'
+        run: |
+          d=$STAGE/share/kicad/scripting/kicad_ai/tools
+          mkdir -p "$d" && cp tools/*.py "$d/"
+
       - name: Smoke test (AI chat bridge, offline parts only)
         if: steps.ai.outputs.has == 'true'
         shell: pwsh
@@ -200,6 +209,28 @@ jobs:
           $claude = Get-ChildItem "$rt/Lib/site-packages/claude_agent_sdk/_bundled/claude*.exe" | Select-Object -First 1
           & $claude.FullName --version
           if ($LASTEXITCODE -ne 0) { throw "同梱の claude が動かない" }
+
+      - name: Smoke test (schematic AI, offline parts only)
+        if: steps.ai.outputs.sch == 'true'
+        shell: pwsh
+        run: |
+          $rt = "$env:STAGE/ai-runtime"
+          $bridge = "$env:STAGE/share/kicad/scripting/kicad_ai/bridge.py"
+          $env:PYTHON_KEYRING_BACKEND = "keyring.backends.fail.Keyring"
+          $out = "" | & "$rt/python.exe" $bridge --mode schematic --datadir "$env:RUNNER_TEMP/ai-data"
+          Write-Output $out
+          if (-not ($out -match '"need_key"')) { throw "仲介役が起動しない" }
+          # 回路図の道具が、同梱の Python だけで動くこと
+          $env:KICAD_PLUS_CLI = "$env:STAGE/bin/kicad-cli.exe"
+          $env:PYTHONIOENCODING = "utf-8"
+          Copy-Item -Recurse kicad/demos/pic_programmer "$env:RUNNER_TEMP/aisch"
+          "set R1 Value 22k`nadd C? 100nF Device:C at 200.66,58.42 1=VCC 2=GND" | Set-Content "$env:RUNNER_TEMP/steps.txt"
+          '{"Device": "' + "$env:STAGE/share/kicad/symbols/Device.kicad_sym".Replace('\', '/') + '"}' | Set-Content "$env:RUNNER_TEMP/libs.json"
+          $env:KICAD_PLUS_SYMBOL_LIBS = "$env:RUNNER_TEMP/libs.json"
+          $sch = "$env:RUNNER_TEMP/aisch/pic_programmer.kicad_sch"
+          $out = & "$rt/python.exe" (Join-Path (Split-Path $bridge) "tools/ksch.py") $sch $sch "$env:RUNNER_TEMP/steps.txt" --root $sch --json | Out-String
+          Write-Output $out
+          if (-not ($out -match '"net_diff"') -or -not ($out -match 'C8')) { throw "回路図の道具が動かない" }
 
       - name: Smoke test
         run: |

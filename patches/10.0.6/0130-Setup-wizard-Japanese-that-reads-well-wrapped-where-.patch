@@ -1,0 +1,741 @@
+From d294f58a1f9240053116b28995659d697094a3fe Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Thu, 24 Dec 2026 01:26:52 +0900
+Subject: [PATCH] Setup wizard: Japanese that reads well, wrapped where the
+ language allows it, and nothing cut off
+
+wxStaticText::Wrap() only breaks at spaces, so Japanese and Chinese text
+stayed on one long line or lost its end. KIUI::WrapLabel() also breaks
+between such characters, but not before a closing bracket or a full stop.
+
+The library page was measured while it was only a few pixels wide, so the
+wizard became too low and the warning about missing libraries was cut off,
+in English as well.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ common/dialogs/dialog_autosave_recovery.cpp   |  3 +
+ .../dialogs/dialog_autosave_recovery_base.cpp |  2 +-
+ .../dialogs/dialog_autosave_recovery_base.fbp |  2 +-
+ common/dialogs/panel_data_collection.cpp      |  2 +
+ common/dialogs/panel_data_collection_base.cpp |  2 +-
+ common/dialogs/panel_data_collection_base.fbp |  2 +-
+ .../panel_startwizard_privacy_base.cpp        |  4 +-
+ .../panel_startwizard_privacy_base.fbp        |  4 +-
+ common/startwizard/startwizard.cpp            |  3 +-
+ .../startwizard_provider_libraries.cpp        | 49 ++++++++--
+ .../startwizard_provider_privacy.cpp          |  4 +
+ common/widgets/ui_common.cpp                  | 92 +++++++++++++++++++
+ .../dialogs/dialog_import_symbol_select.cpp   |  3 +-
+ .../dialogs/dialog_remote_symbol_config.cpp   |  4 +-
+ eeschema/dialogs/panel_sch_data_sources.cpp   |  2 +-
+ include/widgets/ui_common.h                   | 12 +++
+ kicad/dialogs/dialog_template_selector.cpp    |  2 +-
+ kicad/pcm/dialogs/panel_package.cpp           |  5 +-
+ translation/pofiles/ja.po                     | 84 ++++-------------
+ 19 files changed, 191 insertions(+), 90 deletions(-)
+
+diff --git a/common/dialogs/dialog_autosave_recovery.cpp b/common/dialogs/dialog_autosave_recovery.cpp
+index a782e3077..d10f42cf3 100644
+--- a/common/dialogs/dialog_autosave_recovery.cpp
++++ b/common/dialogs/dialog_autosave_recovery.cpp
+@@ -22,6 +22,7 @@
+  */
+ 
+ #include <dialogs/dialog_autosave_recovery.h>
++#include <widgets/ui_common.h>
+ 
+ #include <wx/datetime.h>
+ #include <wx/filename.h>
+@@ -42,6 +43,8 @@ DIALOG_AUTOSAVE_RECOVERY::DIALOG_AUTOSAVE_RECOVERY( wxWindow*
+         m_choice( AUTOSAVE_RECOVERY_CHOICE::CANCEL ),
+         m_stale( aStale )
+ {
++    KIUI::WrapLabel( m_explanation, FromDIP( 560 ) );
++
+     m_fileList->AppendColumn( _( "File" ), wxLIST_FORMAT_LEFT, 260 );
+     m_fileList->AppendColumn( _( "Saved version" ), wxLIST_FORMAT_LEFT, 150 );
+     m_fileList->AppendColumn( _( "Auto-saved copy" ), wxLIST_FORMAT_LEFT, 150 );
+diff --git a/common/dialogs/dialog_autosave_recovery_base.cpp b/common/dialogs/dialog_autosave_recovery_base.cpp
+index 6461757e2..40c414d0b 100644
+--- a/common/dialogs/dialog_autosave_recovery_base.cpp
++++ b/common/dialogs/dialog_autosave_recovery_base.cpp
+@@ -16,7 +16,7 @@ DIALOG_AUTOSAVE_RECOVERY_BASE::DIALOG_AUTOSAVE_RECOVERY_BASE( wxWindow* parent,
+ 	bMainSizer = new wxBoxSizer( wxVERTICAL );
+ 
+ 	m_explanation = new wxStaticText( this, wxID_ANY, _("KiCad found auto-saved changes from a previous session. This usually means KiCad closed unexpectedly while you had unsaved work."), wxDefaultPosition, wxDefaultSize, 0 );
+-	m_explanation->Wrap( 560 );
++	m_explanation->Wrap( -1 );
+ 	bMainSizer->Add( m_explanation, 0, wxALL|wxEXPAND, 10 );
+ 
+ 	m_fileList = new wxListCtrl( this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxLC_HRULES|wxLC_REPORT|wxLC_VRULES );
+diff --git a/common/dialogs/dialog_autosave_recovery_base.fbp b/common/dialogs/dialog_autosave_recovery_base.fbp
+index feca6aaa2..b2f27a4e5 100644
+--- a/common/dialogs/dialog_autosave_recovery_base.fbp
++++ b/common/dialogs/dialog_autosave_recovery_base.fbp
+@@ -123,7 +123,7 @@
+             <property name="window_extra_style"></property>
+             <property name="window_name"></property>
+             <property name="window_style"></property>
+-            <property name="wrap">560</property>
++            <property name="wrap">-1</property>
+           </object>
+         </object>
+         <object class="sizeritem" expanded="true">
+diff --git a/common/dialogs/panel_data_collection.cpp b/common/dialogs/panel_data_collection.cpp
+index 9dd389012..f7f5dd761 100644
+--- a/common/dialogs/panel_data_collection.cpp
++++ b/common/dialogs/panel_data_collection.cpp
+@@ -34,6 +34,7 @@
+ #include <id.h>
+ #include <settings/common_settings.h>
+ #include <settings/settings_manager.h>
++#include <widgets/ui_common.h>
+ 
+ 
+ PANEL_DATA_COLLECTION::PANEL_DATA_COLLECTION( std::shared_ptr<PANEL_DATA_COLLECTION_MODEL> aModel,
+@@ -41,6 +42,7 @@ PANEL_DATA_COLLECTION::PANEL_DATA_COLLECTION( std::shared_ptr<PANEL_DATA_COLLECT
+         PANEL_DATA_COLLECTION_BASE( aParent ),
+         m_model( aModel ), m_wizard( aWizard )
+ {
++    KIUI::WrapLabel( m_stExplanation, FromDIP( 500 ) );
+ }
+ 
+ 
+diff --git a/common/dialogs/panel_data_collection_base.cpp b/common/dialogs/panel_data_collection_base.cpp
+index 27016622c..bc1849eab 100644
+--- a/common/dialogs/panel_data_collection_base.cpp
++++ b/common/dialogs/panel_data_collection_base.cpp
+@@ -18,7 +18,7 @@ PANEL_DATA_COLLECTION_BASE::PANEL_DATA_COLLECTION_BASE( wxWindow* parent, wxWind
+ 	bSizer8 = new wxBoxSizer( wxVERTICAL );
+ 
+ 	m_stExplanation = new wxStaticText( this, wxID_ANY, _("KiCad can anonymously report crashes and special event data to developers in order to aid identifying critical bugs across the user base more effectively and help profile functionality to guide improvements.\n\nTo link automatic reports from the same KiCad install, a unique identifier is generated that is completely random, and is only used for the purposes of crash reporting. No personally identifiable information (PII) including IP address is stored or connected to this identifier. You may reset this id at anytime on the Preferences page for Data Collection.\n\nIf you choose to voluntarily participate, KiCad will automatically handle sending said reports when crashes or events occur. Your design files such as schematic or PCB are never shared in this process."), wxDefaultPosition, wxDefaultSize, 0 );
+-	m_stExplanation->Wrap( 500 );
++	m_stExplanation->Wrap( -1 );
+ 	bSizer8->Add( m_stExplanation, 0, wxALL, 5 );
+ 
+ 	m_cbOptIn = new wxCheckBox( this, wxID_ANY, _("I agree to provide anonymous reports"), wxDefaultPosition, wxDefaultSize, 0 );
+diff --git a/common/dialogs/panel_data_collection_base.fbp b/common/dialogs/panel_data_collection_base.fbp
+index ed39b2a89..4b5a2d44d 100644
+--- a/common/dialogs/panel_data_collection_base.fbp
++++ b/common/dialogs/panel_data_collection_base.fbp
+@@ -128,7 +128,7 @@
+                 <property name="window_extra_style"></property>
+                 <property name="window_name"></property>
+                 <property name="window_style"></property>
+-                <property name="wrap">500</property>
++                <property name="wrap">-1</property>
+               </object>
+             </object>
+             <object class="sizeritem" expanded="true">
+diff --git a/common/dialogs/panel_startwizard_privacy_base.cpp b/common/dialogs/panel_startwizard_privacy_base.cpp
+index 1b6d332fe..aab4eab04 100644
+--- a/common/dialogs/panel_startwizard_privacy_base.cpp
++++ b/common/dialogs/panel_startwizard_privacy_base.cpp
+@@ -21,7 +21,7 @@ PANEL_STARTWIZARD_PRIVACY_BASE::PANEL_STARTWIZARD_PRIVACY_BASE( wxWindow* parent
+ 	sbSizer1 = new wxStaticBoxSizer( new wxStaticBox( this, wxID_ANY, _("Updates") ), wxVERTICAL );
+ 
+ 	m_stIntro = new wxStaticText( sbSizer1->GetStaticBox(), wxID_ANY, _("Allow connections to the Internet to check for updated versions of KiCad and packages installed through the Plugin and Content Manager?"), wxDefaultPosition, wxDefaultSize, 0 );
+-	m_stIntro->Wrap( 550 );
++	m_stIntro->Wrap( -1 );
+ 	sbSizer1->Add( m_stIntro, 0, wxALL|wxEXPAND, 5 );
+ 
+ 	m_cbAutoUpdateKiCad = new wxCheckBox( sbSizer1->GetStaticBox(), wxID_ANY, _("Check for KiCad updates on startup"), wxDefaultPosition, wxDefaultSize, 0 );
+@@ -36,7 +36,7 @@ PANEL_STARTWIZARD_PRIVACY_BASE::PANEL_STARTWIZARD_PRIVACY_BASE( wxWindow* parent
+ 	m_sizerDataCollection = new wxStaticBoxSizer( new wxStaticBox( this, wxID_ANY, _("Data Collection") ), wxVERTICAL );
+ 
+ 	m_stIntroDataCollection = new wxStaticText( m_sizerDataCollection->GetStaticBox(), wxID_ANY, _("KiCad can anonymously report crashes and other event data to the development team in order to help identify and fix bugs and improve performance.\n\nWhen data collection is enabled, KiCad will automatically send reports when crashes or other notable events occur. These reports contain technical details about the state of the KiCad software at the time of the report. No personally identifiable information (PII) is collected, and your design files such as schematics, PCBs, and libraries are never shared as part of this process."), wxDefaultPosition, wxDefaultSize, 0 );
+-	m_stIntroDataCollection->Wrap( 550 );
++	m_stIntroDataCollection->Wrap( -1 );
+ 	m_sizerDataCollection->Add( m_stIntroDataCollection, 0, wxALL|wxEXPAND, 5 );
+ 
+ 	m_cbDataCollection = new wxCheckBox( m_sizerDataCollection->GetStaticBox(), wxID_ANY, _("Enable anonymous data collection"), wxDefaultPosition, wxDefaultSize, 0 );
+diff --git a/common/dialogs/panel_startwizard_privacy_base.fbp b/common/dialogs/panel_startwizard_privacy_base.fbp
+index ea5021d03..745be598d 100644
+--- a/common/dialogs/panel_startwizard_privacy_base.fbp
++++ b/common/dialogs/panel_startwizard_privacy_base.fbp
+@@ -140,7 +140,7 @@
+                     <property name="window_extra_style"></property>
+                     <property name="window_name"></property>
+                     <property name="window_style"></property>
+-                    <property name="wrap">550</property>
++                    <property name="wrap">-1</property>
+                   </object>
+                 </object>
+                 <object class="sizeritem" expanded="true">
+@@ -346,7 +346,7 @@
+                     <property name="window_extra_style"></property>
+                     <property name="window_name"></property>
+                     <property name="window_style"></property>
+-                    <property name="wrap">550</property>
++                    <property name="wrap">-1</property>
+                   </object>
+                 </object>
+                 <object class="sizeritem" expanded="true">
+diff --git a/common/startwizard/startwizard.cpp b/common/startwizard/startwizard.cpp
+index acf3da3a9..f1ed217a2 100644
+--- a/common/startwizard/startwizard.cpp
++++ b/common/startwizard/startwizard.cpp
+@@ -34,6 +34,7 @@
+ #include <startwizard/startwizard_provider_privacy.h>
+ #include <startwizard/startwizard_provider_settings.h>
+ #include <ui_events.h>
++#include <widgets/ui_common.h>
+ #include <wx/hyperlink.h>
+ 
+ 
+@@ -122,7 +123,7 @@ public:
+ 
+     void SetWrap( int aWidth ) const
+     {
+-        m_welcomeText->Wrap( aWidth );
++        KIUI::WrapLabel( m_welcomeText, aWidth );
+     }
+ 
+ private:
+diff --git a/common/startwizard/startwizard_provider_libraries.cpp b/common/startwizard/startwizard_provider_libraries.cpp
+index 6d798805e..a0b9d1e37 100644
+--- a/common/startwizard/startwizard_provider_libraries.cpp
++++ b/common/startwizard/startwizard_provider_libraries.cpp
+@@ -24,6 +24,7 @@
+ #include <dialogs/panel_startwizard_libraries_base.h>
+ #include <libraries/library_manager.h>
+ #include <paths.h>
++#include <wx/scrolwin.h>
+ #include <startwizard/startwizard.h>
+ #include <startwizard/startwizard_provider_libraries.h>
+ 
+@@ -32,6 +33,7 @@
+ #include <trace_helpers.h>
+ #include <regex>
+ #include <set>
++#include <widgets/ui_common.h>
+ #include <wx/log.h>
+ 
+ 
+@@ -62,6 +64,10 @@ public:
+         m_bmpWarning->Show( m_showWarning );
+         m_stWarning->Show( m_showWarning );
+ 
++        // The wizard takes its size from ours: measure with the text wrapped, or its last lines
++        // would be cut off
++        wrapText( FromDIP( 600 ) );
++
+         m_containingSizer->Fit( this );
+         SetSize( GetBestSize() );
+     }
+@@ -182,24 +188,52 @@ public:
+     {
+         aEvt.Skip();
+ 
++        int width = GetClientSize().x;
++
++        // While the page is being put together we are only a few pixels wide.  Wrapping for that width
++        // would spoil the height the wizard is about to take from us.
++        if( width == m_wrappedWidth || width < FromDIP( 200 ) )
++            return;
++
++        wrapText( width );
++
++        // The text takes another number of lines now: let the page give us the height for it
++        CallAfter(
++                [this]()
++                {
++                    InvalidateBestSize();
++                    Layout();
++
++                    if( wxScrolledWindow* page = dynamic_cast<wxScrolledWindow*>( GetParent() ) )
++                    {
++                        page->FitInside();
++                        page->Layout();
++                    }
++                } );
++    }
++
++private:
++    void wrapText( int aWidth )
++    {
++        m_wrappedWidth = aWidth;
++
+         // Wrapping is destructive and the size can change a few times during construction, at least
+         // on macOS.  Resetting the label makes wrapping work properly.
+         m_stIntro->SetLabel( m_introText );
+         m_stWarning->SetLabel( m_warningText );
+ 
+ #if defined( __WXMAC__ )
+-        m_stIntro->Wrap( GetClientSize().x - FromDIP( 20 ) );
+-        m_stWarning->Wrap( GetClientSize().x - m_bmpWarning->GetSize().x - FromDIP( 28 ) );
++        KIUI::WrapLabel( m_stIntro, aWidth - FromDIP( 20 ) );
++        KIUI::WrapLabel( m_stWarning, aWidth - m_bmpWarning->GetSize().x - FromDIP( 28 ) );
+ #elif defined( __WXMSW__ )
+-        m_stIntro->Wrap( GetClientSize().x );
+-        m_stWarning->Wrap( GetClientSize().x - m_bmpWarning->GetSize().x - FromDIP( 10 ) );
++        KIUI::WrapLabel( m_stIntro, aWidth );
++        KIUI::WrapLabel( m_stWarning, aWidth - m_bmpWarning->GetSize().x - FromDIP( 10 ) );
+ #else
+-        m_stIntro->Wrap( GetClientSize().x - FromDIP( 10 ) );
+-        m_stWarning->Wrap( GetClientSize().x - m_bmpWarning->GetSize().x - FromDIP( 18 ) );
++        KIUI::WrapLabel( m_stIntro, aWidth - FromDIP( 10 ) );
++        KIUI::WrapLabel( m_stWarning, aWidth - m_bmpWarning->GetSize().x - FromDIP( 18 ) );
+ #endif
+     }
+ 
+-private:
+     void OnModeChanged( wxCommandEvent& aEvt )
+     {
+         aEvt.Skip();
+@@ -218,6 +252,7 @@ private:
+     bool m_showWarning;
+     wxString m_introText;
+     wxString m_warningText;
++    int      m_wrappedWidth = -1;
+ };
+ 
+ 
+diff --git a/common/startwizard/startwizard_provider_privacy.cpp b/common/startwizard/startwizard_provider_privacy.cpp
+index 508ff1a91..b12aea6d4 100644
+--- a/common/startwizard/startwizard_provider_privacy.cpp
++++ b/common/startwizard/startwizard_provider_privacy.cpp
+@@ -26,6 +26,7 @@
+ #include <startwizard/startwizard_provider_privacy.h>
+ #include <dialogs/panel_startwizard_privacy_base.h>
+ #include <settings/settings_manager.h>
++#include <widgets/ui_common.h>
+ 
+ 
+ class PANEL_STARTWIZARD_PRIVACY : public PANEL_STARTWIZARD_PRIVACY_BASE
+@@ -36,6 +37,9 @@ public:
+             PANEL_STARTWIZARD_PRIVACY_BASE( aParent ),
+             m_model( aModel )
+     {
++        KIUI::WrapLabel( m_stIntro, FromDIP( 550 ) );
++        KIUI::WrapLabel( m_stIntroDataCollection, FromDIP( 550 ) );
++
+ #ifndef KICAD_USE_SENTRY
+         m_sizerDataCollection->Show( false );
+ #endif
+diff --git a/common/widgets/ui_common.cpp b/common/widgets/ui_common.cpp
+index 2c7407314..aa14d4e0c 100644
+--- a/common/widgets/ui_common.cpp
++++ b/common/widgets/ui_common.cpp
+@@ -41,6 +41,7 @@
+ #include <bitmaps/bitmap_types.h>
+ #include <string_utils.h>
+ #include <wx/hyperlink.h>
++#include <wx/stattext.h>
+ 
+ 
+ const wxString KIUI::s_FocusStealableInputName = wxS( "KI_NOFOCUS" );
+@@ -200,6 +201,97 @@ bool KIUI::EnsureTextCtrlWidth( wxTextCtrl* aCtrl, const wxString* aString )
+ }
+ 
+ 
++/// Can a line end between these two characters?
++static bool canBreakBetween( wxUniChar aBefore, wxUniChar aAfter )
++{
++    // What a line must not start with, or end with, in Japanese and Chinese
++    static const wxString notAtStart = wxString::FromUTF8(
++            "、。，．・：；？！ー〜々％℃）」』】〕］｝〉》”’…‥"
++            "ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ,.:;?!%)]}" );
++    static const wxString notAtEnd = wxString::FromUTF8( "（「『【〔［｛〈《“‘([{" );
++
++    auto isWide =
++            []( wxUniChar aChar )
++            {
++                wxUint32 c = aChar.GetValue();
++
++                return ( c >= 0x2E80 && c <= 0x9FFF ) || ( c >= 0xF900 && c <= 0xFAFF )
++                       || ( c >= 0xFF00 && c <= 0xFFEF ) || ( c >= 0x20000 && c <= 0x3FFFF );
++            };
++
++    if( aAfter == ' ' )
++        return false;
++
++    if( aBefore == ' ' )
++        return true;
++
++    return ( isWide( aBefore ) || isWide( aAfter ) )
++           && notAtStart.Find( aAfter ) == wxNOT_FOUND
++           && notAtEnd.Find( aBefore ) == wxNOT_FOUND;
++}
++
++
++void KIUI::WrapLabel( wxStaticText* aLabel, int aWidth )
++{
++    wxCHECK( aLabel, /* void */ );
++
++    if( aWidth <= 0 )
++        return;
++
++    wxClientDC dc( aLabel );
++    dc.SetFont( aLabel->GetFont() );
++
++    wxString wrapped;
++    bool     first = true;
++
++    for( wxString rest : wxSplit( aLabel->GetLabelText(), '\n', '\0' ) )
++    {
++        if( !first )
++            wrapped += '\n';
++
++        first = false;
++
++        while( !rest.empty() )
++        {
++            wxArrayInt ends;
++            dc.GetPartialTextExtents( rest, ends );
++
++            size_t fits = 0;
++
++            while( fits < ends.size() && ends[fits] <= aWidth )
++                fits++;
++
++            if( fits >= rest.length() )
++                break;
++
++            size_t cut = fits;
++
++            while( cut > 0 && !canBreakBetween( rest[cut - 1], rest[cut] ) )
++                cut--;
++
++            // A word wider than the line: let it stick out up to the next place to break
++            if( cut == 0 )
++            {
++                cut = std::max<size_t>( fits, 1 );
++
++                while( cut < rest.length() && !canBreakBetween( rest[cut - 1], rest[cut] ) )
++                    cut++;
++
++                if( cut >= rest.length() )
++                    break;
++            }
++
++            wrapped += rest.Left( cut ).Trim() + '\n';
++            rest = rest.Mid( cut );
++        }
++
++        wrapped += rest;
++    }
++
++    aLabel->SetLabelText( wrapped );
++}
++
++
+ wxString KIUI::EllipsizeStatusText( wxWindow* aWindow, const wxString& aString )
+ {
+     wxString msg = UnescapeString( aString );
+diff --git a/eeschema/dialogs/dialog_import_symbol_select.cpp b/eeschema/dialogs/dialog_import_symbol_select.cpp
+index 36a4d8fc8..dcae0a8d2 100644
+--- a/eeschema/dialogs/dialog_import_symbol_select.cpp
++++ b/eeschema/dialogs/dialog_import_symbol_select.cpp
+@@ -18,6 +18,7 @@
+  */
+ 
+ #include "dialog_import_symbol_select.h"
++#include <widgets/ui_common.h>
+ 
+ #include <bitmaps.h>
+ #include <confirm.h>
+@@ -551,7 +552,7 @@ bool DIALOG_IMPORT_SYMBOL_SELECT::resolveConflicts()
+     wxStaticText* label = new wxStaticText( &dlg, wxID_ANY,
+             _( "The following symbols already exist in the destination library. "
+                "Choose how to handle each conflict:" ) );
+-    label->Wrap( 450 );
++    KIUI::WrapLabel( label, 450 );
+     mainSizer->Add( label, 0, wxALL | wxEXPAND, 10 );
+ 
+     wxDataViewListCtrl* conflictList = new wxDataViewListCtrl( &dlg, wxID_ANY );
+diff --git a/eeschema/dialogs/dialog_remote_symbol_config.cpp b/eeschema/dialogs/dialog_remote_symbol_config.cpp
+index 61038d0e7..a983e8f80 100644
+--- a/eeschema/dialogs/dialog_remote_symbol_config.cpp
++++ b/eeschema/dialogs/dialog_remote_symbol_config.cpp
+@@ -64,7 +64,7 @@ DIALOG_REMOTE_SYMBOL_CONFIG::DIALOG_REMOTE_SYMBOL_CONFIG( wxWindow* aParent ) :
+ 
+     wxStaticText* intro = new wxStaticText( this, wxID_ANY,
+             _( "Configure remote symbol providers and where downloaded libraries are stored." ) );
+-    intro->Wrap( FromDIP( 460 ) );
++    KIUI::WrapLabel( intro, FromDIP( 460 ) );
+     topSizer->Add( intro, 0, wxALL | wxEXPAND, FromDIP( 10 ) );
+ 
+     wxStaticBoxSizer* providerSizer = new wxStaticBoxSizer( wxVERTICAL, this, _( "Providers" ) );
+@@ -524,5 +524,5 @@ void DIALOG_REMOTE_SYMBOL_CONFIG::updatePrefixHint()
+                 _( "Will create libraries like %1$s_symbols, %1$s_fp, %1$s_3d, etc." ), prefix ) );
+     }
+ 
+-    m_prefixHint->Wrap( FromDIP( 360 ) );
++    KIUI::WrapLabel( m_prefixHint, FromDIP( 360 ) );
+ }
+diff --git a/eeschema/dialogs/panel_sch_data_sources.cpp b/eeschema/dialogs/panel_sch_data_sources.cpp
+index 6b53423e2..11488e77f 100644
+--- a/eeschema/dialogs/panel_sch_data_sources.cpp
++++ b/eeschema/dialogs/panel_sch_data_sources.cpp
+@@ -49,8 +49,8 @@ PANEL_SCH_DATA_SOURCES::PANEL_SCH_DATA_SOURCES( wxWindow* aParent, EDA_BASE_FRAM
+     m_description = new wxStaticText( this, wxID_ANY,
+             _( "Install schematic data sources from the Plugin and Content Manager. Data sources extend KiCad "
+                "by linking schematic items to external data providers." ) );
+-    m_description->Wrap( FromDIP( 480 ) );
+     m_description->SetFont( KIUI::GetInfoFont( this ) );
++    KIUI::WrapLabel( m_description, FromDIP( 480 ) );
+     topSizer->Add( m_description, 0, wxALL | wxEXPAND, FromDIP( 12 ) );
+ 
+     m_sourcesList = new wxListBox( this, wxID_ANY );
+diff --git a/include/widgets/ui_common.h b/include/widgets/ui_common.h
+index 3d72bd111..1642f17c8 100644
+--- a/include/widgets/ui_common.h
++++ b/include/widgets/ui_common.h
+@@ -33,6 +33,7 @@
+ 
+ class wxBitmapBundle;
+ class wxSize;
++class wxStaticText;
+ class wxTextCtrl;
+ class wxTextEntry;
+ class wxWindow;
+@@ -93,6 +94,17 @@ KICOMMON_API bool EnsureTextCtrlWidth( wxTextCtrl* aCtrl, const wxString* aStrin
+  */
+ KICOMMON_API void SelectReferenceNumber( wxTextEntry* aTextEntry );
+ 
++/**
++ * Break the text of a label into lines no wider than \a aWidth (in pixels).
++ *
++ * wxStaticText::Wrap() breaks at spaces only, so a sentence in Japanese or Chinese stays one line
++ * for the layout, and what does not fit is cut off.  This one also breaks between the characters
++ * of those languages, except where a line must not start or end (punctuation, brackets).
++ *
++ * As with wxStaticText::Wrap(), wrapping again needs the original text to be set first.
++ */
++KICOMMON_API void WrapLabel( wxStaticText* aLabel, int aWidth );
++
+ /**
+  * Ellipsize text (at the end) to be no more than 1/3 of the window width.
+  *
+diff --git a/kicad/dialogs/dialog_template_selector.cpp b/kicad/dialogs/dialog_template_selector.cpp
+index 7f840f9bd..42bbac7b6 100644
+--- a/kicad/dialogs/dialog_template_selector.cpp
++++ b/kicad/dialogs/dialog_template_selector.cpp
+@@ -262,7 +262,7 @@ void TEMPLATE_WIDGET::OnSize( wxSizeEvent& event )
+             displayDesc = displayDesc.Left( 120 ) + wxS( "..." );
+ 
+         m_descLabel->SetLabel( displayDesc );
+-        m_descLabel->Wrap( wrapWidth );
++        KIUI::WrapLabel( m_descLabel, wrapWidth );
+         Layout();
+     }
+ #endif
+diff --git a/kicad/pcm/dialogs/panel_package.cpp b/kicad/pcm/dialogs/panel_package.cpp
+index 1325602e7..9e70900b7 100644
+--- a/kicad/pcm/dialogs/panel_package.cpp
++++ b/kicad/pcm/dialogs/panel_package.cpp
+@@ -19,6 +19,7 @@
+  */
+ 
+ #include <math/util.h>
++#include <widgets/ui_common.h>
+ #include <wx/dcclient.h>
+ 
+ #include "panel_package.h"
+@@ -59,7 +60,7 @@ PANEL_PACKAGE::PANEL_PACKAGE( wxWindow* parent, const ActionCallback& aCallback,
+ #if wxCHECK_VERSION( 3, 3, 2 )
+     m_desc->SetWindowStyle( wxST_WRAP );
+ #else
+-    m_desc->Wrap( m_descSizer->GetSize().GetWidth() );
++    KIUI::WrapLabel( m_desc, m_descSizer->GetSize().GetWidth() );
+ #endif
+     
+     descLineHeight = wxSplit( m_desc->GetLabel(), '\n' ).size() * descLineHeight;
+@@ -95,7 +96,7 @@ void PANEL_PACKAGE::OnSize( wxSizeEvent& event )
+ 
+ #if !wxCHECK_VERSION( 3, 3, 2 )
+     m_desc->SetLabelText( m_data.package.description );
+-    m_desc->Wrap( m_descSizer->GetSize().GetWidth() );
++    KIUI::WrapLabel( m_desc, m_descSizer->GetSize().GetWidth() );
+ #endif
+     
+     descLineHeight = wxSplit( m_desc->GetLabel(), '\n' ).size() * descLineHeight;
+diff --git a/translation/pofiles/ja.po b/translation/pofiles/ja.po
+index 4783b94f9..f07cc6d09 100644
+--- a/translation/pofiles/ja.po
++++ b/translation/pofiles/ja.po
+@@ -4672,22 +4672,7 @@ msgid ""
+ "If you choose to voluntarily participate, KiCad will automatically handle "
+ "sending said reports when crashes or events occur. Your design files such as "
+ "schematic or PCB are never shared in this process."
+-msgstr ""
+-"KiCadはクラッシュや稀なイベントのデータを匿名で開発者に自動でレポート報告する"
+-"ことが出来ます。 ユーザーベース全体からの報告を通じて重大なバグをより効果的に"
+-"特定し、 機能改善のための分析の手がかりに役立てられます。\n"
+-"\n"
+-"同一のインストールされたKiCadからの報告を特定するため、 完全にランダムで一意"
+-"の識別子 (固有ID) を生成して、 上記の目的のためだけに使用します。 IPアドレス"
+-"を含む個人を特定できる情報(PII:Personally Identifiable Information)はこの識別"
+-"子 (固有ID) に保存されたり関連付けたりしません。 この識別子 (固有ID) は 設定"
+-"のデータ収集の画面にて'固有IDのリセット' ボタンを押すことでいつでも新しい値を"
+-"再度生成することができます。\n"
+-"\n"
+-"自発的にこの報告活動に参加することを選択 ( '匿名レポートの提供に同意')した場"
+-"合、 KiCadはクラッシュやイベントが発生した時に自動的にレポートを送信します。 "
+-"回路図やPCBのようなユーザーの設計ファイルはこの過程で共有されることはありませ"
+-"ん。"
++msgstr "KiCad は、落ちたときなどの記録を匿名で開発チームに送り、大事な不具合を見つけて直したり、機能の改善に役立てたりできます。\n\n同じ KiCad から届いた記録をまとめるために、でたらめに作った番号（固有 ID）を付けます。使うのは落ちたときの記録のためだけで、IP アドレスを含め、個人を特定できる情報とは結び付けません。番号は、環境設定の「データ収集」でいつでも作り直せます。\n\n協力する場合、落ちたときや目立った出来事があったときに、記録が自動で送られます。回路図や基板などの設計ファイルは送りません。"
+ 
+ #: common/dialogs/panel_data_collection_base.cpp:24
+ msgid "I agree to provide anonymous reports"
+@@ -6102,15 +6087,7 @@ msgid ""
+ "Library tables are the configuration files which list the libraries to be "
+ "loaded. Global libraries are available in every project, and you may also "
+ "add project-specific libraries if desired."
+-msgstr ""
+-"KiCadには、KiCadライブラリチームによって管理されている多数のシンボルおよび"
+-"フットプリントライブラリが付属しています。  独自のライブラリを作成したり、 プ"
+-"ラグイン＆コンテンツ マネージャー(PCM)や、 その他のリソースからサードパーティ"
+-"製のライブラリを インストールしたりすることもできます。\n"
+-"\n"
+-"ライブラリテーブルは、 ロードするライブラリをリストした設定ファイルです。  グ"
+-"ローバルライブラリはすべてのプロジェクトで使用できますが、 プロジェクト固有の"
+-"ライブラリに追加することもできます。"
++msgstr "KiCad には、ライブラリの担当チームが手入れしている、たくさんのシンボルとフットプリントが付いています。自分でライブラリを作ることも、「プラグイン＆コンテンツ マネージャー」などからほかの人のライブラリを入れることもできます。\n\nライブラリ テーブルは、読み込むライブラリの一覧です。グローバルの一覧はどのプロジェクトでも使え、プロジェクトごとの一覧も足せます。"
+ 
+ #: common/dialogs/panel_startwizard_libraries_base.cpp:24
+ #: common/dialogs/panel_startwizard_libraries_base.cpp:25
+@@ -6119,36 +6096,32 @@ msgstr "<b>次のグローバル ライブラリ テーブルを作成する必
+ 
+ #: common/dialogs/panel_startwizard_libraries_base.cpp:37
+ msgid "How would you like KiCad to create them?"
+-msgstr "KiCad をどのように設定しますか?"
++msgstr "どのように作りますか?"
+ 
+ #: common/dialogs/panel_startwizard_libraries_base.cpp:41
+ msgid "Start with the built-in KiCad libraries"
+-msgstr "KiCad に組み込まれている ライブラリから始める"
++msgstr "KiCad に付属のライブラリで始める"
+ 
+ #: common/dialogs/panel_startwizard_libraries_base.cpp:45
+ msgid "Import tables from the previous version"
+-msgstr "以前の版数からテーブルをインポート:"
++msgstr "前の版のテーブルを取り込む"
+ 
+ #: common/dialogs/panel_startwizard_libraries_base.cpp:46
+ msgid ""
+ "Library tables will be imported from the version you selected on the "
+ "previous step.  Any tables that cannot be imported will be created with the "
+ "default KiCad libraries."
+-msgstr ""
+-"ライブラリテーブルは、前の手順で選択した版数からインポートされます。インポー"
+-"トできないテーブルは、デフォルトのKiCadライブラリを使用して作成されます。"
++msgstr "前の手順で選んだ版から、ライブラリ テーブルを取り込みます。取り込めないテーブルは、KiCad 標準のライブラリで作ります。"
+ 
+ #: common/dialogs/panel_startwizard_libraries_base.cpp:53
+ msgid "Migrate built-in libraries to the latest version (recommended)"
+-msgstr "組み込みライブラリを最新版数に移行する（推奨）"
++msgstr "付属のライブラリを最新の版に置き換える（おすすめ）"
+ 
+ #: common/dialogs/panel_startwizard_libraries_base.cpp:55
+ msgid ""
+ "When enabled, KiCad will replace any existing references to built-in "
+ "libraries with references to the latest version"
+-msgstr ""
+-"有効にすると、KiCad は組み込みライブラリへの既存の参照を最新版数への参照に置"
+-"き換えます"
++msgstr "有効にすると、付属のライブラリを指しているところを、すべて最新の版のものに置き換えます"
+ 
+ #: common/dialogs/panel_startwizard_libraries_base.cpp:62
+ msgid "Start with no libraries"
+@@ -6160,11 +6133,7 @@ msgid ""
+ "This usually means that you have installed the KiCad software without also "
+ "installing the libraries. You can proceed with setup, but you will need to "
+ "install the libraries separately in order for them to be available."
+-msgstr ""
+-"組み込みライブラリ テーブルが想定された場所に見つかりませんでした。 これは"
+-"KiCadソフトウェアをインストールした際にライブラリをインストールしなかったこと"
+-"を通常意味します。 セットアップを続行することはできますが、ライブラリを使用す"
+-"るには別途インストールする必要があります。"
++msgstr "付属のライブラリ テーブルが、決まった場所に見つかりませんでした。KiCad 本体だけを入れて、ライブラリを入れていないときに起こります。このまま設定を続けられますが、ライブラリを使うには別に入れる必要があります。"
+ 
+ #: common/dialogs/panel_startwizard_privacy_base.cpp:21
+ msgid "Updates"
+@@ -6174,10 +6143,7 @@ msgstr "更新"
+ msgid ""
+ "Allow connections to the Internet to check for updated versions of KiCad and "
+ "packages installed through the Plugin and Content Manager?"
+-msgstr ""
+-"プラグイン コンテンツ マネージャー(PCM)を通じてインストールされた KiCad およ"
+-"びパッケージの更新バージョンを確認するために、インターネットへの接続を許可し"
+-"ますか?"
++msgstr "KiCad 本体と、プラグイン＆コンテンツ マネージャーで入れたパッケージの新しい版を確かめるために、インターネットへの接続を許可しますか?"
+ 
+ #: common/dialogs/panel_startwizard_privacy_base.cpp:36
+ #: common/eda_base_frame.cpp:1617
+@@ -6195,21 +6161,11 @@ msgid ""
+ "personally identifiable information (PII) is collected, and your design "
+ "files such as schematics, PCBs, and libraries are never shared as part of "
+ "this process."
+-msgstr ""
+-"KiCadはクラッシュや稀なイベントのデータを匿名で開発者にレポート報告することが"
+-"出来ます。 これにより、バグの特定と修正、パフォーマンスの向上に役立てられま"
+-"す。\n"
+-"\n"
+-"匿名レポートの提供に同意を有効にすると、KiCad はクラッシュやその他の重要なイ"
+-"ベントが発生した際に自動的にレポートを送信します。これらのレポートには、レ"
+-"ポート送信時の KiCad ソフトウェアの状態に関する技術的な詳細情報が含まれます。"
+-"個人を特定できる情報(PII:Personally Identifiable Information)は収集されず、回"
+-"路図、PCB、ライブラリなどの設計ファイルがこの過程で共有されることはありませ"
+-"ん。"
++msgstr "KiCad は、落ちたときなどの記録を匿名で開発チームに送り、不具合の発見と修正、動作の改善に役立てられます。\n\n協力する場合、落ちたときや目立った出来事があったときに、記録が自動で送られます。記録に入るのは、そのときの KiCad の状態についての技術的な情報です。個人を特定できる情報は集めず、回路図・基板・ライブラリなどの設計ファイルも送りません。"
+ 
+ #: common/dialogs/panel_startwizard_privacy_base.cpp:42
+ msgid "Enable anonymous data collection"
+-msgstr "自動的な匿名レポートの提供に同意を有効にする"
++msgstr "匿名でのデータ収集に協力する"
+ 
+ #: common/dialogs/panel_startwizard_settings_base.cpp:21
+ msgid "How would you like to configure KiCad?"
+@@ -6217,11 +6173,11 @@ msgstr "KiCad をどのように設定しますか?"
+ 
+ #: common/dialogs/panel_startwizard_settings_base.cpp:25
+ msgid "Import settings from a previous version at:"
+-msgstr "以前のバージョンから設定をインポート:"
++msgstr "前の版の設定を取り込む:"
+ 
+ #: common/dialogs/panel_startwizard_settings_base.cpp:38
+ msgid "Choose a different path"
+-msgstr "異なるパスを選択"
++msgstr "別のフォルダーを選ぶ"
+ 
+ #: common/dialogs/panel_startwizard_settings_base.cpp:45
+ msgid "The selected path does not contain valid KiCad settings!"
+@@ -6229,7 +6185,7 @@ msgstr "選択したパスに有効なKiCadの設定が含まれていません
+ 
+ #: common/dialogs/panel_startwizard_settings_base.cpp:52
+ msgid "Start with default settings"
+-msgstr "デフォルト設定を使って開始する"
++msgstr "標準の設定で始める"
+ 
+ #: common/dialogs/panel_text_variables.cpp:107
+ msgid ""
+@@ -10186,11 +10142,7 @@ msgid ""
+ "\n"
+ "Let's take a moment to configure some basic settings.  You can always modify "
+ "these settings later by opening the Preferences dialog."
+-msgstr ""
+-"KiCad が初めて起動しているか、一部の構成ファイルが見つかりません。\n"
+-"\n"
+-"少し時間を使って、基本的な設定を構成してみましょう。   これらの設定は、いつで"
+-"も「環境設定」ダイアログを開いて変更できます。"
++msgstr "初めての起動です（または、設定ファイルの一部が見つかりませんでした）。\n\n先に、基本の設定を決めましょう。あとからでも「環境設定」でいつでも変えられます。"
+ 
+ #: common/startwizard/startwizard.cpp:113
+ msgid "For help, please visit "
+@@ -10204,9 +10156,7 @@ msgstr "KiCadのセットアップ"
+ msgid ""
+ "Are you sure?  If you cancel KiCad setup, default settings will be chosen "
+ "for you."
+-msgstr ""
+-"よろしいですか?  KiCad のセットアップをキャンセルすると、デフォルト設定が選択"
+-"されます。"
++msgstr "設定をやめますか? やめると、標準の設定で始まります。"
+ 
+ #: common/startwizard/startwizard_provider_libraries.cpp:162
+ msgid "Symbol library table"
+-- 
+2.43.0
+

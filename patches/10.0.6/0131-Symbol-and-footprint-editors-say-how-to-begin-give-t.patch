@@ -1,0 +1,603 @@
+From be098f89e905925fabea68c033e510a815e29d2f Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Thu, 24 Dec 2026 08:50:28 +0900
+Subject: [PATCH] Symbol and footprint editors: say how to begin, give the
+ library list more room, keep the info bar whole
+
+- While nothing is open, an info bar says to double-click in the list, with links to make a new one
+- The library list gets most of the left column; the footprint properties are under it, as in the symbol editor
+- The info bar breaks its message so that its links are not cut off, also in narrow windows
+- The editors open at up to 85% of the display
+- Japanese: one word for read-only
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ common/eda_base_frame.cpp                    |  14 +-
+ common/widgets/wx_infobar.cpp                | 132 ++++++++++++-------
+ eeschema/symbol_editor/symbol_edit_frame.cpp |  35 ++++-
+ eeschema/symbol_editor/symbol_edit_frame.h   |   3 +
+ include/widgets/wx_infobar.h                 |  10 ++
+ pcbnew/footprint_edit_frame.cpp              |  45 ++++++-
+ pcbnew/footprint_edit_frame.h                |   4 +
+ translation/pofiles/ja.po                    |  52 +++++---
+ 8 files changed, 220 insertions(+), 75 deletions(-)
+
+diff --git a/common/eda_base_frame.cpp b/common/eda_base_frame.cpp
+index 8723caf8e..897df1d89 100644
+--- a/common/eda_base_frame.cpp
++++ b/common/eda_base_frame.cpp
+@@ -115,7 +115,19 @@ static const wxSize defaultSize( FRAME_T aFrameType, wxWindow* aWindow )
+         return wxWindow::FromDIP( wxSize( 850, 540 ), aWindow );
+ 
+     default:
+-        return wxWindow::FromDIP( wxSize( 1280, 720 ), aWindow );
++    {
++        // The editors have panels on both sides of the drawing: use most of a larger display
++        wxSize size = wxWindow::FromDIP( wxSize( 1280, 720 ), aWindow );
++        wxSize most = wxWindow::FromDIP( wxSize( 1600, 1000 ), aWindow );
++
++        if( wxDisplay::GetCount() > 0 )
++        {
++            wxSize display = wxDisplay( 0u ).GetClientArea().GetSize();
++            size.IncTo( wxSize( std::min( display.x * 85 / 100, most.x ), std::min( display.y * 85 / 100, most.y ) ) );
++        }
++
++        return size;
++    }
+     }
+ }
+ 
+diff --git a/common/widgets/wx_infobar.cpp b/common/widgets/wx_infobar.cpp
+index 5c144cacf..e6fd4735c 100644
+--- a/common/widgets/wx_infobar.cpp
++++ b/common/widgets/wx_infobar.cpp
+@@ -20,6 +20,7 @@
+ 
+ #include <id.h>
+ #include <kiplatform/ui.h>
++#include <widgets/ui_common.h>
+ #include <widgets/wx_infobar.h>
+ #include "wx/artprov.h"
+ #include <wx/aui/framemanager.h>
+@@ -166,6 +167,7 @@ void WX_INFOBAR::ShowMessage( const wxString& aMessage, int aFlags )
+     m_message.Trim();
+ 
+     wxInfoBarGeneric::ShowMessage( m_message, aFlags );
++    fitMessage();
+ 
+     if( m_auiManager )
+         updateAuiLayout( true );
+@@ -231,76 +233,104 @@ void WX_INFOBAR::onThemeChange( wxSysColourChangedEvent& aEvent )
+ 
+ void WX_INFOBAR::onSize( wxSizeEvent& aEvent )
+ {
+-    int barWidth = GetSize().GetWidth();
++    int width = availableWidth();
++
++    if( GetSize().GetWidth() != width )
++        SetSize( width, GetSize().GetHeight() );
++
++    fitMessage();
++
++    aEvent.Skip();
++}
++
++
++int WX_INFOBAR::availableWidth() const
++{
++    // The infobar is shown on top of the draw canvas, so it is as wide as the canvas.
++    // On Mac, the canvas is the parent
++    // On other OS the parent is EDA_BASE_FRAME that contains the canvas
++    EDA_BASE_FRAME* frame = dynamic_cast<EDA_BASE_FRAME*>( m_parent );
++
++    if( frame && frame->GetToolCanvas() )
++        return frame->GetToolCanvas()->GetSize().GetWidth();
++
++    return m_parent->GetClientSize().GetWidth();
++}
++
++
++void WX_INFOBAR::fitMessage()
++{
+     wxSizer* sizer = GetSizer();
+ 
+     if( !sizer )
+         return;
+ 
++    wxSizer* textRow = sizer;
++
+     // wx3.3 moved the sizer we previously wanted deeper into sizers...
+-    // do we actually still need this for wx3.3?
+     #if wxCHECK_VERSION( 3, 3, 0 )
+     wxSizerItem* outerSizer = sizer->GetItem( (size_t) 0 );
+-    wxSizerItem* textSizer = nullptr;
++    textRow = nullptr;
+ 
+-    if (outerSizer->IsSizer())
++    if( outerSizer->IsSizer() )
+     {
+         wxBoxSizer* innerSizer1 = dynamic_cast<wxBoxSizer*>( outerSizer->GetSizer() );
+-        wxBoxSizer* innerSizer2 =
+-                dynamic_cast<wxBoxSizer*>( innerSizer1->GetItem((size_t)0)->GetSizer() );
+-
+-        if( innerSizer2 )
+-            textSizer = innerSizer2->GetItem( 1 );
++        textRow = innerSizer1 ? innerSizer1->GetItem( (size_t) 0 )->GetSizer() : nullptr;
+     }
+-    #else
+-    wxSizerItem* textSizer = sizer->GetItem( 1 );
+     #endif
+ 
+-    if( textSizer )
+-    {
+-        if( wxStaticText* textCtrl = dynamic_cast<wxStaticText*>( textSizer->GetWindow() ) )
+-            textCtrl->SetLabelText( m_message );
+-    }
++    wxSizerItem*  textItem = textRow ? textRow->GetItem( 1 ) : nullptr;
++    wxStaticText* textCtrl = textItem ? dynamic_cast<wxStaticText*>( textItem->GetWindow() ) : nullptr;
+ 
+-    // Calculate the horizontal size: because the infobar is shown on top of the draw canvas
+-    // it is adjusted to the canvas width.
+-    // On Mac, the canvas is the parent
+-    // On other OS the parent is EDA_BASE_FRAME that contains the canvas
+-    int parentWidth = m_parent->GetClientSize().GetWidth();
+-    EDA_BASE_FRAME* frame = dynamic_cast<EDA_BASE_FRAME*>( m_parent );
++    if( !textCtrl )
++        return;
+ 
+-    if( frame && frame->GetToolCanvas() )
+-        parentWidth = frame->GetToolCanvas()->GetSize().GetWidth();
++    // The message gets what the icon and the buttons leave, so none of them is pushed over the edge
++    // (its own width is not up to date until the panes are laid out)
++    int room = availableWidth() - FromDIP( 10 );
+ 
+-    if( barWidth != parentWidth )
+-        SetSize( parentWidth, GetSize().GetHeight() );
++    std::function<void( wxSizer* )> takeOthers =
++            [&]( wxSizer* aSizer )
++            {
++                for( wxSizerItem* item : aSizer->GetChildren() )
++                {
++                    if( item->IsSizer() )
++                        takeOthers( item->GetSizer() );
++                    else if( item != textItem && !item->IsSpacer() && item->IsShown() )
++                        room -= item->CalcMin().GetWidth();
++                }
++            };
+ 
+-    if( textSizer )
+-    {
+-        if( wxStaticText* textCtrl = dynamic_cast<wxStaticText*>( textSizer->GetWindow() ) )
+-        {
+-            // Re-wrap the text (this is done automatically later but we need it now)
+-            // And count how many lines we need.  If we have embedded newlines, then
+-            // multiply the number of lines by the text min height to find the correct
+-            // min height for the control.  The min height of the text control will be the size
+-            // of a single line of text.  This assumes that two lines of text are larger
+-            // than the height of the icon for the bar.
+-            textCtrl->Wrap( -1 );
+-            wxString wrapped_text = textCtrl->GetLabel();
+-            int line_count = wrapped_text.Freq( '\n' ) + 1;
+-            int txt_h, txt_v;
+-            wxWindowDC dc( textCtrl );
+-            dc.GetTextExtent( wxT( "Xp" ), &txt_h, &txt_v );
+-
+-            int      height = txt_v * line_count;
+-            int      margins = txt_v - 1;
+-            SetMinSize( wxSize( GetSize().GetWidth(), height + margins ) );
+-
+-            textCtrl->Wrap( -1 );
+-        }
+-    }
++    takeOthers( sizer );
+ 
+-    aEvent.Skip();
++    wxString shown = textCtrl->GetLabel();
++
++    textCtrl->SetLabelText( m_message );
++    KIUI::WrapLabel( textCtrl, std::max( room, FromDIP( 120 ) ) );
++
++    if( textCtrl->GetLabel() == shown )
++        return;
++
++    // Count how many lines we need, and multiply them by the height of one to find the correct
++    // min height.  This assumes that two lines of text are larger than the height of the icon.
++    int        lineCount = textCtrl->GetLabel().Freq( '\n' ) + 1;
++    int        width, lineHeight;
++    wxWindowDC dc( textCtrl );
++    dc.GetTextExtent( wxT( "Xp" ), &width, &lineHeight );
++
++    wxSize size( availableWidth(), lineHeight * lineCount + lineHeight - 1 );
++    SetMinSize( size );
++
++    wxAuiPaneInfo* pane = m_auiManager ? &m_auiManager->GetPane( this ) : nullptr;
++
++    if( pane && pane->IsOk() )
++        pane->MinSize( FromDIP( 80 ), size.y ).BestSize( -1, size.y );
++
++    Layout();
++
++    // The bar became higher or lower: move the panes around it, but not in the middle of a size event
++    if( pane && pane->IsOk() && pane->IsShown() && GetSize().GetHeight() != size.y )
++        CallAfter( [this]() { m_auiManager->Update(); } );
+ }
+ 
+ 
+diff --git a/eeschema/symbol_editor/symbol_edit_frame.cpp b/eeschema/symbol_editor/symbol_edit_frame.cpp
+index 27a5fc51f..44c402ee5 100644
+--- a/eeschema/symbol_editor/symbol_edit_frame.cpp
++++ b/eeschema/symbol_editor/symbol_edit_frame.cpp
+@@ -227,6 +227,10 @@ SYMBOL_EDIT_FRAME::SYMBOL_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
+     m_auimgr.AddPane( m_propertiesPanel, defaultPropertiesPaneInfo( this ) );
+     m_auimgr.AddPane( m_selectionFilterPanel, defaultSchSelectionFilterPaneInfo( this ) );
+ 
++    // The list of the libraries is what is used first here, so it gets most of the height
++    m_auimgr.GetPane( "LibraryTree" ).dock_proportion = 250000;
++    m_auimgr.GetPane( PropertiesPaneName() ).dock_proportion = 100000;
++
+     // Can be called only when all panes are created, because (at least on Windows) when items
+     // managed by m_auimgr are not the same as those existing when saved by Perspective()
+     // in config, broken settings can happen.
+@@ -293,6 +297,14 @@ SYMBOL_EDIT_FRAME::SYMBOL_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
+     // run SyncLibraries with progress reporter enabled. The progress reporter is useful
+     // in debug mode because the loading time of ecah library can be really noticeable
+     SyncLibraries( true );
++
++    // Whoever opens the editor for a symbol gives it right after this, so look once that is done
++    CallAfter(
++            [this]()
++            {
++                if( !m_symbol )
++                    showGettingStarted();
++            } );
+ }
+ 
+ 
+@@ -1090,7 +1102,11 @@ void SYMBOL_EDIT_FRAME::SetCurSymbol( LIB_SYMBOL* aSymbol, bool aUpdateZoom )
+         infobar.AddButton( button );
+     }
+ 
+-    if( msgs.empty() )
++    if( !m_symbol )
++    {
++        showGettingStarted();
++    }
++    else if( msgs.empty() )
+     {
+         infobar.Dismiss();
+     }
+@@ -1102,6 +1118,23 @@ void SYMBOL_EDIT_FRAME::SetCurSymbol( LIB_SYMBOL* aSymbol, bool aUpdateZoom )
+ }
+ 
+ 
++void SYMBOL_EDIT_FRAME::showGettingStarted()
++{
++    WX_INFOBAR*      infobar = GetInfoBar();
++    wxHyperlinkCtrl* button = new wxHyperlinkCtrl( infobar, wxID_ANY, _( "Make a new symbol" ), wxEmptyString );
++
++    button->Bind( wxEVT_COMMAND_HYPERLINK, std::function<void( wxHyperlinkEvent& aEvent )>(
++            [this]( wxHyperlinkEvent& aEvent )
++            {
++                GetToolManager()->RunAction( SCH_ACTIONS::newSymbol );
++            } ) );
++
++    infobar->RemoveAllButtons();
++    infobar->AddButton( button );
++    infobar->ShowMessage( _( "Double-click a symbol in the list of the libraries to open it." ), wxICON_INFORMATION );
++}
++
++
+ LIB_SYMBOL_LIBRARY_MANAGER& SYMBOL_EDIT_FRAME::GetLibManager()
+ {
+     wxASSERT( m_libMgr );
+diff --git a/eeschema/symbol_editor/symbol_edit_frame.h b/eeschema/symbol_editor/symbol_edit_frame.h
+index 2756e5dca..287258a09 100644
+--- a/eeschema/symbol_editor/symbol_edit_frame.h
++++ b/eeschema/symbol_editor/symbol_edit_frame.h
+@@ -501,6 +501,9 @@ private:
+     ///< Store the currently modified symbol in the library manager buffer.
+     void storeCurrentSymbol();
+ 
++    /// Say how to begin, while no symbol is open
++    void showGettingStarted();
++
+     ///< Rename LIB_SYMBOL aliases to avoid conflicts before adding a symbol to a library.
+     void ensureUniqueName( LIB_SYMBOL* aSymbol, const wxString& aLibrary );
+ 
+diff --git a/include/widgets/wx_infobar.h b/include/widgets/wx_infobar.h
+index f794ac707..4f48f6c7c 100644
+--- a/include/widgets/wx_infobar.h
++++ b/include/widgets/wx_infobar.h
+@@ -241,6 +241,16 @@ protected:
+ 
+     void onSize( wxSizeEvent& aEvent );
+ 
++    /**
++     * Break the message into lines that leave room for the icon and the buttons.
++     */
++    void fitMessage();
++
++    /**
++     * The width of the drawing area the infobar lies on.
++     */
++    int availableWidth() const;
++
+     /**
+      * Update the AUI pane to show or hide this infobar.
+      *
+diff --git a/pcbnew/footprint_edit_frame.cpp b/pcbnew/footprint_edit_frame.cpp
+index dc2e7aa90..754e52e67 100644
+--- a/pcbnew/footprint_edit_frame.cpp
++++ b/pcbnew/footprint_edit_frame.cpp
+@@ -226,13 +226,13 @@ FOOTPRINT_EDIT_FRAME::FOOTPRINT_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
+ 
+     // Columns; layers 1 - 3
+     m_auimgr.AddPane( m_treePane, EDA_PANE().Palette().Name( "Footprints" )
+-                      .Left().Layer( 4 )
++                      .Left().Layer( 3 )
+                       .Caption( _( "Libraries" ) )
+                       // Don't use -1 for don't-change-height on a growable panel; it has side-effects.
+                       .MinSize( FromDIP( 250 ), FromDIP( 80 ) )
+                       .BestSize( FromDIP( 250 ), -1 ) );
+     m_auimgr.AddPane( m_propertiesPanel, EDA_PANE().Name( PropertiesPaneName() )
+-                      .Left().Layer( 3 )
++                      .Left().Layer( 3 ).Position( 1 )
+                       .Caption( _( "Properties" ) ).PaneBorder( false )
+                       .MinSize( FromDIP( wxSize( 240, 60 ) ) ).BestSize( FromDIP( wxSize( 300, 200 ) ) ) );
+     m_auimgr.AddPane( m_tbLeft, EDA_PANE().VToolbar().Name( "LeftToolbar" )
+@@ -244,14 +244,18 @@ FOOTPRINT_EDIT_FRAME::FOOTPRINT_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
+                       .Right().Layer( 3 )
+                       .Caption( _( "Appearance" ) ).PaneBorder( false )
+                       // Don't use -1 for don't-change-height on a growable panel; it has side-effects.
+-                      .MinSize( FromDIP( 180 ), FromDIP( 80 ) )
+-                      .BestSize( FromDIP( 180 ), -1 ) );
++                      .MinSize( m_appearancePanel->GetMinSize().x, FromDIP( 80 ) )
++                      .BestSize( m_appearancePanel->GetBestSize().x, -1 ) );
+     m_auimgr.AddPane( m_selectionFilterPanel, EDA_PANE().Palette().Name( "SelectionFilter" )
+                       .Right().Layer( 3 ).Position( 2 )
+                       .Caption( _( "Selection Filter" ) ).PaneBorder( false )
+                       // Fixed-size pane; -1 for MinSize height is required
+-                      .MinSize( FromDIP( 180 ), -1 )
+-                      .BestSize( FromDIP( 180 ), -1 ) );
++                      .MinSize( m_selectionFilterPanel->GetMinSize().x, -1 )
++                      .BestSize( m_selectionFilterPanel->GetBestSize().x, -1 ) );
++
++    // The list of the libraries is what is used first here, so it gets most of the height
++    m_auimgr.GetPane( "Footprints" ).dock_proportion = 250000;
++    m_auimgr.GetPane( PropertiesPaneName() ).dock_proportion = 100000;
+ 
+     // Center
+     m_auimgr.AddPane( GetCanvas(), EDA_PANE().Canvas().Name( "DrawFrame" )
+@@ -325,6 +329,9 @@ FOOTPRINT_EDIT_FRAME::FOOTPRINT_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
+                 UpdateToolbarControlSizes();
+                 m_treePane->FocusSearchFieldIfExists();
+ 
++                if( !GetBoard()->GetFirstFootprint() )
++                    showGettingStarted();
++
+                 // Update the angle snap mode toolbar button to reflect the current preference
+                 GetToolManager()->RunAction( PCB_ACTIONS::angleSnapModeChanged );
+             } );
+@@ -538,6 +545,32 @@ void FOOTPRINT_EDIT_FRAME::restoreLastFootprint()
+ }
+ 
+ 
++void FOOTPRINT_EDIT_FRAME::showGettingStarted()
++{
++    WX_INFOBAR* infobar = GetInfoBar();
++
++    auto addLink =
++            [&]( const wxString& aText, const TOOL_ACTION& aAction )
++            {
++                wxHyperlinkCtrl* button = new wxHyperlinkCtrl( infobar, wxID_ANY, aText, wxEmptyString );
++
++                button->Bind( wxEVT_COMMAND_HYPERLINK,
++                              [this, &aAction]( wxHyperlinkEvent& aEvent )
++                              {
++                                  GetToolManager()->RunAction( aAction );
++                              } );
++
++                infobar->AddButton( button );
++            };
++
++    infobar->RemoveAllButtons();
++    addLink( _( "Make a new footprint" ), PCB_ACTIONS::newFootprint );
++    addLink( _( "Make one from its dimensions" ), PCB_ACTIONS::createFootprint );
++    infobar->ShowMessage( _( "Double-click a footprint in the list of the libraries to open it." ),
++                          wxICON_INFORMATION );
++}
++
++
+ void FOOTPRINT_EDIT_FRAME::updateEnabledLayers()
+ {
+     FOOTPRINT* footprint = static_cast<FOOTPRINT*>( GetModel() );
+diff --git a/pcbnew/footprint_edit_frame.h b/pcbnew/footprint_edit_frame.h
+index 0e400c5d4..770d249a0 100644
+--- a/pcbnew/footprint_edit_frame.h
++++ b/pcbnew/footprint_edit_frame.h
+@@ -320,6 +320,10 @@ protected:
+     void initLibraryTree();
+ 
+     void restoreLastFootprint();
++
++    /// Say how to begin, while no footprint is open
++    void showGettingStarted();
++
+     void retainLastFootprint();
+ 
+     void updateEnabledLayers();
+diff --git a/translation/pofiles/ja.po b/translation/pofiles/ja.po
+index f07cc6d09..90a0f3c17 100644
+--- a/translation/pofiles/ja.po
++++ b/translation/pofiles/ja.po
+@@ -4891,7 +4891,7 @@ msgstr "パスの置換:"
+ #: kicad/dialogs/dialog_executecommand_job_settings_base.cpp:126
+ #: pcbnew/dialogs/panel_fp_lib_table_base.cpp:105
+ msgid "This is a read-only table which shows pertinent environment variables."
+-msgstr "これは固定された環境変数を表す、読み込み専用テーブルです。"
++msgstr "これは固定された環境変数を表す、読み取り専用テーブルです。"
+ 
+ #: common/dialogs/panel_embedded_files.cpp:58
+ msgid "Copy Embedded Reference"
+@@ -9475,7 +9475,7 @@ msgstr "ライブラリ テーブルのタイプが間違っています"
+ #: common/libraries/library_table.cpp:302
+ #, c-format
+ msgid "Library table '%s' is read-only"
+-msgstr "ライブラリ テーブル '%s' は読み込み専用です"
++msgstr "ライブラリ テーブル '%s' は読み取り専用です"
+ 
+ #: common/libraries/library_table_parser.cpp:171
+ #, c-format
+@@ -11540,7 +11540,7 @@ msgstr "Y軸でのミラーリングは未だサポートされていません"
+ #: pcbnew/footprint_libraries_utils.cpp:389
+ #, c-format
+ msgid "Library %s is read only."
+-msgstr "ライブラリ %s' は読み込み専用です。"
++msgstr "ライブラリ %s' は読み取り専用です。"
+ 
+ #: common/widgets/design_block_pane.cpp:198
+ #: pcbnew/footprint_libraries_utils.cpp:395
+@@ -11576,7 +11576,7 @@ msgstr "削除するライブラリを選択してください。"
+ #: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp:3494
+ #, c-format
+ msgid "Library '%s' is read only."
+-msgstr "ライブラリ '%s' は読み込み専用です。"
++msgstr "ライブラリ '%s' は読み取り専用です。"
+ 
+ #: common/widgets/design_block_pane.cpp:305
+ #, c-format
+@@ -19706,7 +19706,7 @@ msgstr ""
+ 
+ #: eeschema/files-io.cpp:848
+ msgid "Schematic is read only."
+-msgstr "回路図は読み込み専用です。"
++msgstr "回路図は読み取り専用です。"
+ 
+ #: eeschema/files-io.cpp:878
+ msgid ""
+@@ -25288,7 +25288,7 @@ msgstr ""
+ 
+ #: eeschema/symbol_editor/symbol_edit_frame.cpp:1056
+ msgid "Library is read-only.  Changes cannot be saved to this library."
+-msgstr "ライブラリは読み込み専用です。    このライブラリには保存できません。"
++msgstr "ライブラリは読み取り専用です。このライブラリには保存できません。"
+ 
+ #: eeschema/symbol_editor/symbol_edit_frame.cpp:1058
+ msgid "Create an editable copy"
+@@ -25458,7 +25458,7 @@ msgid ""
+ "Library '%s' is read-only. Choose a different library to save the symbol "
+ "'%s' to."
+ msgstr ""
+-"ライブラリ '%s' 読み込み専用です。シンボル '%s' を保存先として別のライブラリ"
++"ライブラリ '%s' 読み取り専用です。シンボル '%s' を保存先として別のライブラリ"
+ "を選んでください。"
+ 
+ #: eeschema/symbol_editor/symbol_editor.cpp:937
+@@ -25509,7 +25509,7 @@ msgstr "シンボルをエクスポート"
+ #: eeschema/symbol_editor/symbol_editor.cpp:1113
+ #, c-format
+ msgid "Library '%s' is read-only."
+-msgstr "ライブラリ '%s' は読み込み専用です。"
++msgstr "ライブラリ '%s' は読み取り専用です。"
+ 
+ #: eeschema/symbol_editor/symbol_editor.cpp:1153
+ #, c-format
+@@ -33566,7 +33566,7 @@ msgstr "図面用紙を別名で保存"
+ 
+ #: pagelayout_editor/files.cpp:280
+ msgid "Layout file is read only."
+-msgstr "レイアウト ファイルは読み込み専用です。"
++msgstr "レイアウト ファイルは読み取り専用です。"
+ 
+ #: pagelayout_editor/pl_editor_frame.cpp:106
+ msgid "KiCad Drawing Sheet Editor"
+@@ -49958,7 +49958,7 @@ msgstr "ライブラリ %s から開く"
+ #: pcbnew/footprint_edit_frame.cpp:678
+ #, c-format
+ msgid "Editing footprint from read-only library %s."
+-msgstr "読み込み専用のライブラリ '%s' からフットプリントを編集します。"
++msgstr "読み取り専用のライブラリ '%s' からフットプリントを編集します。"
+ 
+ #: pcbnew/footprint_edit_frame.cpp:682
+ msgid "Save as editable copy"
+@@ -51932,7 +51932,7 @@ msgstr "オプション表示"
+ 
+ #: pcbnew/pcb_edit_frame.cpp:1962
+ msgid "Board file is read only."
+-msgstr "基板ファイルは読み込み専用です。"
++msgstr "基板ファイルは読み取り専用です。"
+ 
+ #: pcbnew/pcb_edit_frame.cpp:2008
+ msgid "PCB file changes are unsaved"
+@@ -53511,7 +53511,7 @@ msgstr "フットプリント ライブラリ '%s' を作成できません。"
+ #: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp:107
+ #, c-format
+ msgid "Footprint library '%s' is read only."
+-msgstr "フットプリント ライブラリ '%s' は読み込み専用です。"
++msgstr "フットプリント ライブラリ '%s' は読み取り専用です。"
+ 
+ #: pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp:203
+ #, c-format
+@@ -56759,7 +56759,7 @@ msgid ""
+ "library is read-only."
+ msgstr ""
+ "このフットプリントを選択したライブラリ('%s')に追加できません。このライブラリ"
+-"は読み込み専用です。"
++"は読み取り専用です。"
+ 
+ #: pcbnew/tools/footprint_editor_control.cpp:464
+ msgid "Change Footprint Name"
+@@ -65075,7 +65075,7 @@ msgstr[0] "直前の文が、もう %u 回出ました。"
+ 
+ #, c-format
+ #~ msgid "Path `%s` is read only."
+-#~ msgstr "パス '%s' は読み込み専用です。"
++#~ msgstr "パス '%s' は読み取り専用です。"
+ 
+ #~ msgid "I/O Error"
+ #~ msgstr "I/O エラー"
+@@ -73504,7 +73504,7 @@ msgstr[0] "直前の文が、もう %u 回出ました。"
+ 
+ #, c-format
+ #~ msgid "Library \"%s\" is read only"
+-#~ msgstr "ライブラリー \"%s\" は読み込み専用です"
++#~ msgstr "ライブラリー \"%s\" は読み取り専用です"
+ 
+ #, c-format
+ #~ msgid "user does not have permission to delete directory \"%s\""
+@@ -75805,7 +75805,7 @@ msgstr[0] "直前の文が、もう %u 回出ました。"
+ #~ msgstr "フットプリント %s (SMDとしてセットされていない) を強制的にリスト化"
+ 
+ #~ msgid "Library \"%s\" is read only, not writable"
+-#~ msgstr "ライブラリー \"%s\" は読み込み専用です"
++#~ msgstr "ライブラリー \"%s\" は読み取り専用です"
+ 
+ #~ msgid "Show footprint text on board's front"
+ #~ msgstr "基板表面にフットプリントのテキストを表示"
+@@ -87772,3 +87772,23 @@ msgstr[0] "直前の文が、もう %u 回出ました。"
+ 
+ #~ msgid "&Edit in a text editor"
+ #~ msgstr "テキスト エディターで編集 (&E)"
++
++#: eeschema/symbol_editor/symbol_edit_frame.cpp
++msgid "Double-click a symbol in the list of the libraries to open it."
++msgstr "左のライブラリの一覧で、シンボルをダブルクリックすると開きます。"
++
++#: eeschema/symbol_editor/symbol_edit_frame.cpp
++msgid "Make a new symbol"
++msgstr "新しいシンボルを作る"
++
++#: pcbnew/footprint_edit_frame.cpp
++msgid "Double-click a footprint in the list of the libraries to open it."
++msgstr "左のライブラリの一覧で、フットプリントをダブルクリックすると開きます。"
++
++#: pcbnew/footprint_edit_frame.cpp
++msgid "Make a new footprint"
++msgstr "新しく作る"
++
++#: pcbnew/footprint_edit_frame.cpp
++msgid "Make one from its dimensions"
++msgstr "寸法を入れて作る"
+-- 
+2.43.0
+

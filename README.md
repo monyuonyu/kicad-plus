@@ -96,7 +96,7 @@ For details see [docs/guide.md](docs/guide.md), for the tools [tools/README.md](
 ## AI chat in the PCB editor (10.0.6 version)
 
 A line to ask the AI is always there below the board. You can ask it to look things up or make changes in the open board.
-Type and press Enter, or press the AI button (the star) in the top toolbar: the conversation opens above the line, and Esc folds it. The answer appears as it is written, with tables and code laid out.
+Type and press Enter, or press the AI button (the star) in the top toolbar: the conversation opens above the line, and Esc folds it. The button "別の窓に出す" ("Open in its own window") at the right end moves the conversation into its own window, which remembers its place and size; "図面の下に戻す" ("Put back below the drawing") in that window returns it. The answer appears as it is written, with tables and code laid out.
 If you do not want it, hide it from "…" (View ("表示") → Panels ("パネル") brings it back). In the 8.0.9 version, View → Panels → AI Chat opens a panel on the right.
 
 ![Asking the AI below the board](docs/images/ai-bar.png)
@@ -116,7 +116,7 @@ If you do not want it, hide it from "…" (View ("表示") → Panels ("パネ�
 
 The same line is below the schematic. You can ask things like "tell me what looks wrong in this schematic" or "add any missing capacitors around U3". Use, API key and hiding work as in the PCB editor.
 
-![Asking the AI below the schematic; the parts it would change are highlighted](docs/images/ai-schematic.png)
+![The AI in its own window; the parts it would change are highlighted](docs/images/ai-schematic.png)
 
 - The AI answers from the selected parts, the part list, the connections, ERC and pictures of the drawing. It sees **what is open right now, including unsaved changes**.
 - A change is first tried on a copy. **You are shown the steps, the change in connections and ERC before/after, and it goes into the open schematic only if you approve**.

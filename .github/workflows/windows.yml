@@ -231,6 +231,7 @@ jobs:
           $out = & "$rt/python.exe" (Join-Path (Split-Path $bridge) "tools/ksch.py") $sch $sch "$env:RUNNER_TEMP/steps.txt" --root $sch --json | Out-String
           Write-Output $out
           if (-not ($out -match '"net_diff"') -or -not ($out -match 'C8')) { throw "回路図の道具が動かない" }
+          exit 0   # 道具は「ERC に指摘がある」を終了コード 1 で知らせる。それをこの試験の失敗にしない
 
       - name: Smoke test
         run: |

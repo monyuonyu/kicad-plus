@@ -1,0 +1,911 @@
+From 2edd9e0b0a2832ea5526716e51409999f8e66fc1 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 23 Dec 2026 19:59:19 +0900
+Subject: [PATCH] AI chat: use the whole width, and let it open in its own
+ window
+
+The header row is gone: new conversation, settings, move and fold are
+buttons in the input row. The conversation uses the full width and the
+bar is only as high as its content needs.
+
+The conversation can also be moved into a window that floats on the
+editor. The window remembers its place and size, is shown only after the
+editor itself is on screen, and the parts the AI wants to change are
+brought into view outside of it.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ common/widgets/ai_chat_view.cpp  | 105 +++++++++++---
+ common/widgets/panel_ai_chat.cpp | 241 ++++++++++++++++++++++++++-----
+ eeschema/eeschema_config.cpp     |   2 +
+ eeschema/eeschema_settings.cpp   |   6 +
+ eeschema/eeschema_settings.h     |   2 +
+ eeschema/sch_ai_chat.cpp         |  23 ++-
+ eeschema/sch_edit_frame.cpp      |   2 +-
+ include/widgets/ai_chat_view.h   |  16 +-
+ include/widgets/panel_ai_chat.h  |  25 +++-
+ pcbnew/pcb_edit_frame.cpp        |   5 +-
+ pcbnew/pcbnew_settings.cpp       |   6 +
+ pcbnew/pcbnew_settings.h         |   2 +
+ 12 files changed, 365 insertions(+), 70 deletions(-)
+
+diff --git a/common/widgets/ai_chat_view.cpp b/common/widgets/ai_chat_view.cpp
+index 6895a059d..6f7cda8d4 100644
+--- a/common/widgets/ai_chat_view.cpp
++++ b/common/widgets/ai_chat_view.cpp
+@@ -72,7 +72,7 @@ AI_CHAT_COLOURS::AI_CHAT_COLOURS()
+ // ---------------------------------------------------------------- the conversation
+ 
+ static const int    CODE_LINES = 9;         // of code shown before it is unfolded
+-static const double WIDEST = 760;           // a line of text that is longer is hard to read
++static const double WIDEST = 1500;          // of the text, on very wide screens
+ 
+ 
+ AI_CHAT_VIEW::AI_CHAT_VIEW( wxWindow* aParent ) :
+@@ -210,7 +210,12 @@ void AI_CHAT_VIEW::refresh( bool aToEnd )
+ 
+ void AI_CHAT_VIEW::layout()
+ {
++#ifdef __WXGTK__
++    // Not of this window: until GTK has realized it (just moved to a new frame) measuring text would crash
++    std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create() );
++#else
+     std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( this ) );
++#endif
+ 
+     if( !gc || GetClientSize().x < 60 )
+         return;
+@@ -223,7 +228,7 @@ void AI_CHAT_VIEW::layout()
+         m_lineHeight[font] = std::ceil( height * ( font == CODE ? 1.12 : 1.22 ) );
+     }
+ 
+-    double y = FromDIP( 10 );
++    double y = FromDIP( 6 );
+ 
+     m_width = GetClientSize().x;
+ 
+@@ -238,10 +243,19 @@ void AI_CHAT_VIEW::layout()
+     {
+         entry.top = y;
+         layoutEntry( *gc, entry );
+-        y += entry.height + FromDIP( 10 );
++        y += entry.height + FromDIP( 6 );
+     }
+ 
+-    SetVirtualSize( m_width, (int) std::ceil( y ) );
++    const int tall = (int) std::ceil( y );
++    SetVirtualSize( m_width, tall );
++
++    if( tall != m_contentHeight )
++    {
++        m_contentHeight = tall;
++
++        if( m_heightChanged )
++            m_heightChanged();
++    }
+ }
+ 
+ 
+@@ -655,9 +669,9 @@ double AI_CHAT_VIEW::button( wxGraphicsContext& aGc, ENTRY& aEntry, const wxStri
+ 
+ void AI_CHAT_VIEW::layoutEntry( wxGraphicsContext& aGc, ENTRY& aEntry )
+ {
+-    const double margin = FromDIP( 14 );
++    const double margin = FromDIP( 10 );
+     const double width = std::min( m_width - 2 * margin, (double) FromDIP( WIDEST ) );
+-    const double x = std::floor( ( m_width - width ) / 2 );
++    const double x = margin;
+     const double pad = FromDIP( 10 );
+     double       y = 0;
+ 
+@@ -682,14 +696,12 @@ void AI_CHAT_VIEW::layoutEntry( wxGraphicsContext& aGc, ENTRY& aEntry )
+         double inner = width * 0.8 - 2 * pad;
+ 
+         aEntry.boxes.push_back( {} );
+-        y = flow( aGc, aEntry, { { aEntry.text, NORMAL, m_colours.text } }, 0, pad * 0.7, inner, &used ) + pad * 0.7;
+-
+-        const double left = x + width - used - 2 * pad;
++        y = flow( aGc, aEntry, { { aEntry.text, NORMAL, m_colours.text } }, 0, pad * 0.4, inner, &used ) + pad * 0.4;
+ 
+         for( PIECE& piece : aEntry.pieces )
+-            piece.x += left + pad;
++            piece.x += x + pad;
+ 
+-        aEntry.boxes[box] = { wxRect2DDouble( left, 0, used + 2 * pad, y ), m_colours.bubble, wxNullColour,
++        aEntry.boxes[box] = { wxRect2DDouble( x, 0, used + 2 * pad, y ), m_colours.bubble, wxNullColour,
+                               (double) FromDIP( 10 ) };
+         break;
+     }
+@@ -767,8 +779,6 @@ void AI_CHAT_VIEW::layoutEntry( wxGraphicsContext& aGc, ENTRY& aEntry )
+             }
+         }
+ 
+-        y = flow( aGc, aEntry, { { aEntry.text, SMALL, m_colours.quiet } }, x + pad, y, inner ) + pad * 0.8;
+-
+         double at = x + pad;
+ 
+         for( const CHOICE& choice : aEntry.choices )
+@@ -793,7 +803,24 @@ void AI_CHAT_VIEW::layoutEntry( wxGraphicsContext& aGc, ENTRY& aEntry )
+                          } ) + FromDIP( 8 );
+         }
+ 
+-        y += lineHeight( NORMAL ) + FromDIP( 10 ) + pad;
++        // what it means to agree, beside the buttons if there is room
++        double w, h, d, e;
++        aGc.SetFont( m_fonts[SMALL], *wxBLACK );
++        aGc.GetTextExtent( aEntry.text, &w, &h, &d, &e );
++
++        const double tall = lineHeight( NORMAL ) + FromDIP( 10 );
++
++        if( at + pad + w < x + width - pad )
++        {
++            flow( aGc, aEntry, { { aEntry.text, SMALL, m_colours.quiet } }, at + pad / 2,
++                  y + ( tall - lineHeight( SMALL ) ) / 2, x + width - pad - at );
++            y += tall + pad;
++        }
++        else
++        {
++            y = flow( aGc, aEntry, { { aEntry.text, SMALL, m_colours.quiet } }, x + pad, y + tall + pad / 2, inner ) + pad / 2;
++        }
++
+         aEntry.boxes[card] = { wxRect2DDouble( x, 0, width, y ), mixed( m_colours.page, m_colours.accent, 0.05 ),
+                                mixed( m_colours.page, m_colours.accent, 0.45 ), (double) FromDIP( 10 ) };
+         break;
+@@ -806,10 +833,10 @@ void AI_CHAT_VIEW::layoutEntry( wxGraphicsContext& aGc, ENTRY& aEntry )
+ 
+ void AI_CHAT_VIEW::layoutIdeas( wxGraphicsContext& aGc )
+ {
+-    const double margin = FromDIP( 14 );
++    const double margin = FromDIP( 10 );
+     const double width = std::min( m_width - 2 * margin, (double) FromDIP( WIDEST ) );
+-    const double left = std::floor( ( m_width - width ) / 2 );
+-    const double row = lineHeight( NORMAL ) + FromDIP( 18 );
++    const double left = margin;
++    const double row = lineHeight( NORMAL ) + FromDIP( 16 );
+     double       x = left;
+     double       y = 0;
+ 
+@@ -818,7 +845,12 @@ void AI_CHAT_VIEW::layoutIdeas( wxGraphicsContext& aGc )
+     m_ideasShown.hots.clear();
+ 
+     if( !m_ideas.empty() )
+-        y = flow( aGc, m_ideasShown, { { J( "たとえば" ), SMALL, m_colours.quiet } }, x, y, width ) + FromDIP( 6 );
++    {
++        double used = 0;
++        flow( aGc, m_ideasShown, { { J( "たとえば" ), SMALL, m_colours.quiet } }, x,
++              ( lineHeight( NORMAL ) + FromDIP( 10 ) - lineHeight( SMALL ) ) / 2, width, &used );
++        x += used + FromDIP( 10 );
++    }
+ 
+     for( const wxString& idea : m_ideas )
+     {
+@@ -1154,6 +1186,17 @@ void AI_CHAT_BUTTON::onPaint( wxPaintEvent& aEvent )
+         stroke( { { -5, -2 }, { 0, 3 }, { 5, -2 } } );
+         break;
+ 
++    case SIGN::OUT:   // a window, and the way out of it
++        stroke( { { -1, -5 }, { -5, -5 }, { -5, 5 }, { 5, 5 }, { 5, 1 } } );
++        stroke( { { 1.5, -5.5 }, { 5.5, -5.5 }, { 5.5, -1.5 } } );
++        stroke( { { 5.5, -5.5 }, { 0, 0 } } );
++        break;
++
++    case SIGN::BACK:  // a strip along the foot of the window
++        stroke( { { -6, -5 }, { 6, -5 }, { 6, 5 }, { -6, 5 }, { -6, -5 } } );
++        stroke( { { -6, 1.5 }, { 6, 1.5 } } );
++        break;
++
+     case SIGN::CLOSE:
+         stroke( { { -4.5, -4.5 }, { 4.5, 4.5 } } );
+         stroke( { { -4.5, 4.5 }, { 4.5, -4.5 } } );
+@@ -1216,9 +1259,9 @@ AI_CHAT_COMPOSER::AI_CHAT_COMPOSER( wxWindow* aParent, std::function<void()> aSe
+     m_button->Enable( false );
+ 
+     wxBoxSizer* row = new wxBoxSizer( wxHORIZONTAL );
+-    row->Add( spark, 0, wxALIGN_BOTTOM | wxALL, FromDIP( 5 ) );
+-    row->Add( m_text, 1, wxALIGN_CENTRE_VERTICAL | wxTOP | wxBOTTOM, FromDIP( 6 ) );
+-    row->Add( m_button, 0, wxALIGN_BOTTOM | wxALL, FromDIP( 5 ) );
++    row->Add( spark, 0, wxALIGN_BOTTOM | wxALL, FromDIP( 3 ) );
++    row->Add( m_text, 1, wxALIGN_CENTRE_VERTICAL | wxTOP | wxBOTTOM, FromDIP( 4 ) );
++    row->Add( m_button, 0, wxALIGN_BOTTOM | wxALL, FromDIP( 3 ) );
+     SetSizer( row );
+ 
+     Bind( wxEVT_PAINT, &AI_CHAT_COMPOSER::onPaint, this );
+@@ -1243,6 +1286,26 @@ AI_CHAT_COMPOSER::AI_CHAT_COMPOSER( wxWindow* aParent, std::function<void()> aSe
+ }
+ 
+ 
++void AI_CHAT_COMPOSER::SetTools( const std::vector<AI_CHAT_BUTTON*>& aTools )
++{
++    m_tools = aTools;
++
++    for( size_t i = 0; i < m_tools.size(); i++ )
++        GetSizer()->Insert( 2 + i, m_tools[i], 0, wxALIGN_BOTTOM | wxTOP | wxBOTTOM, FromDIP( 3 ) );
++
++    ShowTools( false );
++}
++
++
++void AI_CHAT_COMPOSER::ShowTools( bool aShow )
++{
++    for( AI_CHAT_BUTTON* tool : m_tools )
++        tool->Show( aShow );
++
++    Layout();
++}
++
++
+ wxString AI_CHAT_COMPOSER::TakeText()
+ {
+     wxString text = m_text->GetValue().Trim().Trim( false );
+diff --git a/common/widgets/panel_ai_chat.cpp b/common/widgets/panel_ai_chat.cpp
+index a7aec078f..3291b3d90 100644
+--- a/common/widgets/panel_ai_chat.cpp
++++ b/common/widgets/panel_ai_chat.cpp
+@@ -34,13 +34,14 @@
+ 
+ #include <nlohmann/json.hpp>
+ 
++#include <wx/display.h>
+ #include <wx/filename.h>
++#include <wx/frame.h>
+ #include <wx/stdpaths.h>
+ #include <wx/menu.h>
+ #include <wx/msgdlg.h>
+ #include <wx/process.h>
+ #include <wx/sizer.h>
+-#include <wx/stattext.h>
+ #include <wx/stream.h>
+ #include <wx/textctrl.h>
+ #include <wx/textdlg.h>
+@@ -107,6 +108,7 @@ static wxString bundledPython()
+ 
+ 
+ static const wxString PANE_NAME = wxS( "AIBar" );
++static const int      FOOT_GAP = 4;   ///< 書く欄のまわり
+ 
+ 
+ PANEL_AI_CHAT::PANEL_AI_CHAT( EDA_DRAW_FRAME* aFrame, wxAuiManager& aManager, AI_CHAT_SUBJECT aSubject ) :
+@@ -114,6 +116,8 @@ PANEL_AI_CHAT::PANEL_AI_CHAT( EDA_DRAW_FRAME* aFrame, wxAuiManager& aManager, AI
+         m_frame( aFrame ),
+         m_manager( aManager ),
+         m_subject( std::move( aSubject ) ),
++        m_window( nullptr ),
++        m_move( nullptr ),
+         m_open( false ),
+         m_openHeight( FromDIP( 300 ) ),
+         m_autoApprove( false ),
+@@ -125,20 +129,6 @@ PANEL_AI_CHAT::PANEL_AI_CHAT( EDA_DRAW_FRAME* aFrame, wxAuiManager& aManager, AI
+         m_stopping( false ),
+         m_setupProcess( nullptr )
+ {
+-    // 会話の上の細い行: 今していることと、小さなボタン
+-    m_header = new wxPanel( this );
+-    m_status = new wxStaticText( m_header, wxID_ANY, J( "AI" ), wxDefaultPosition, wxDefaultSize,
+-                                 wxST_ELLIPSIZE_END );
+-    m_status->SetFont( m_status->GetFont().Bold() );
+-
+-    using SIGN = AI_CHAT_BUTTON::SIGN;
+-    wxBoxSizer* top = new wxBoxSizer( wxHORIZONTAL );
+-    top->Add( m_status, 1, wxALIGN_CENTRE_VERTICAL | wxLEFT, FromDIP( 8 ) );
+-    top->Add( new AI_CHAT_BUTTON( m_header, SIGN::NEW, J( "新しい会話" ), [this]() { newTalk(); } ) );
+-    top->Add( new AI_CHAT_BUTTON( m_header, SIGN::MORE, J( "設定" ), [this]() { showMenu(); } ) );
+-    top->Add( new AI_CHAT_BUTTON( m_header, SIGN::FOLD, J( "たたむ（Esc）" ), [this]() { setOpen( false ); } ) );
+-    m_header->SetSizer( top );
+-
+     m_view = new AI_CHAT_VIEW( this );
+     m_view->SetIdeas( m_subject.ideas,
+                       [this]( const wxString& aIdea )
+@@ -150,13 +140,27 @@ PANEL_AI_CHAT::PANEL_AI_CHAT( EDA_DRAW_FRAME* aFrame, wxAuiManager& aManager, AI
+     m_composer = new AI_CHAT_COMPOSER( this, [this]() { send(); }, [this]() { stop(); },
+                                        [this]() { applyHeight(); } );
+ 
++    using SIGN = AI_CHAT_BUTTON::SIGN;
++    m_move = new AI_CHAT_BUTTON( m_composer, SIGN::OUT, J( "別の窓に出す" ), [this]() { setInWindow( !InWindow() ); } );
++    m_composer->SetTools(
++            { new AI_CHAT_BUTTON( m_composer, SIGN::NEW, J( "新しい会話" ), [this]() { newTalk(); } ),
++              new AI_CHAT_BUTTON( m_composer, SIGN::MORE, J( "設定" ), [this]() { showMenu(); } ),
++              m_move,
++              new AI_CHAT_BUTTON( m_composer, SIGN::FOLD, J( "たたむ（Esc）" ), [this]() { setOpen( false ); } ) } );
++
++    // 会話の長さに高さを合わせる（並べている最中には変えない）
++    m_view->OnContentHeight(
++            [this]()
++            {
++                if( m_open )
++                    CallAfter( &PANEL_AI_CHAT::fitHeight );
++            } );
++
+     wxBoxSizer* sizer = new wxBoxSizer( wxVERTICAL );
+-    sizer->Add( m_header, 0, wxEXPAND | wxTOP | wxLEFT | wxRIGHT, FromDIP( 4 ) );
+-    sizer->Add( m_view, 1, wxEXPAND | wxTOP, FromDIP( 4 ) );
+-    sizer->Add( m_composer, 0, wxEXPAND | wxALL, FromDIP( 6 ) );
++    sizer->Add( m_view, 1, wxEXPAND );
++    sizer->Add( m_composer, 0, wxEXPAND | wxALL, FromDIP( FOOT_GAP ) );
+     SetSizer( sizer );
+ 
+-    m_header->Hide();
+     m_view->Hide();
+ 
+     // 書き始めたら、例と会話を見せる
+@@ -176,6 +180,22 @@ PANEL_AI_CHAT::PANEL_AI_CHAT( EDA_DRAW_FRAME* aFrame, wxAuiManager& aManager, AI
+                               } );
+     Bind( wxEVT_TIMER, &PANEL_AI_CHAT::onTimer, this );
+ 
++    m_frame->Bind( wxEVT_SHOW,
++                   [this]( wxShowEvent& aEvent )
++                   {
++                       aEvent.Skip();
++
++                       if( aEvent.IsShown() && m_window && m_open && !m_window->IsShown() )
++                       {
++                           CallAfter(
++                                   [this]()
++                                   {
++                                       m_open = false;
++                                       setOpen( true );
++                                   } );
++                       }
++                   } );
++
+     setBusy( false );
+ }
+ 
+@@ -193,12 +213,18 @@ void PANEL_AI_CHAT::AddPane()
+ 
+ bool PANEL_AI_CHAT::IsPaneShown() const
+ {
+-    return m_manager.GetPane( PANE_NAME ).IsShown();
++    return m_window ? m_open : m_manager.GetPane( PANE_NAME ).IsShown();
+ }
+ 
+ 
+ void PANEL_AI_CHAT::ShowPane( bool aShow )
+ {
++    if( m_window )
++    {
++        setOpen( aShow );
++        return;
++    }
++
+     m_manager.GetPane( PANE_NAME ).Show( aShow );
+     m_manager.Update();
+ }
+@@ -229,8 +255,10 @@ void PANEL_AI_CHAT::setPaneHeight( int aHeight, bool aResizable )
+     {
+         pane.Resizable();
+         m_manager.Update();
+-        pane.MinSize( -1, FromDIP( 160 ) );
++        pane.MinSize( -1, FromDIP( 90 ) );
+     }
++
++    m_setHeight = GetSize().y;
+ }
+ 
+ 
+@@ -239,11 +267,32 @@ void PANEL_AI_CHAT::setOpen( bool aOpen )
+     if( aOpen == m_open )
+         return;
+ 
+-    if( m_open )
+-        m_openHeight = GetSize().y;  // 利用者が引っ張って決めた高さを覚えておく
++    keepDraggedHeight();
+ 
+     m_open = aOpen;
+-    m_header->Show( aOpen );
++
++    if( m_window )
++    {
++        m_composer->ShowTools( true );
++        m_view->Show();
++
++        // 編集画面より先に出すと、その後ろに回ってしまう。編集画面が出たときに出す
++        if( aOpen && !m_frame->IsShown() )
++            return;
++
++        m_window->Show( aOpen );
++        m_window->Layout();
++
++        if( aOpen )
++        {
++            m_window->Raise();
++            CallAfter( [this]() { m_view->ShowLast(); } );
++        }
++
++        return;
++    }
++
++    m_composer->ShowTools( aOpen );
+     m_view->Show( aOpen );
+     applyHeight();
+ 
+@@ -259,24 +308,144 @@ void PANEL_AI_CHAT::applyHeight()
+ {
+     Layout();
+ 
+-    const int foot = m_composer->GetSizer()->CalcMin().y + 2 * FromDIP( 6 );
++    if( m_window )
++        return;
++
++    const int foot = m_composer->GetSizer()->CalcMin().y + 2 * FromDIP( FOOT_GAP );
++
++    if( !m_open )
++    {
++        setPaneHeight( foot, false );
++        return;
++    }
++
++    // 中身の分だけ。多ければ m_openHeight まで広げて、あとは中で送る
++    setPaneHeight( std::clamp( foot + m_view->ContentHeight(), foot + FromDIP( 40 ),
++                               std::max( m_openHeight, foot + FromDIP( 40 ) ) ), true );
++}
++
++
++void PANEL_AI_CHAT::fitHeight()
++{
++    if( !m_open || m_window )
++        return;
++
++    keepDraggedHeight();
++
++    const int now = GetSize().y;
++    const int wanted = std::min( m_composer->GetSizer()->CalcMin().y + 2 * FromDIP( FOOT_GAP )
++                                 + m_view->ContentHeight(), m_openHeight );
++
++    // 答えが書かれている間は、伸びるだけ（図が上下に揺れないように）
++    if( wanted > now || ( wanted < now && !m_busy ) )
++    {
++        applyHeight();
++        m_view->ShowLast();
++    }
++}
++
+ 
+-    setPaneHeight( m_open ? std::max( m_openHeight, foot + FromDIP( 120 ) ) : foot, m_open );
++/// 利用者が境目を引っ張って変えた高さを、これからの上限にする
++void PANEL_AI_CHAT::keepDraggedHeight()
++{
++    if( !m_window && m_open && m_setHeight > 0 && GetSize().y != m_setHeight )
++        m_openHeight = m_setHeight = GetSize().y;
+ }
+ 
+ 
+-void PANEL_AI_CHAT::RestoreHeight( int aOpenHeight )
++void PANEL_AI_CHAT::Restore( int aOpenHeight, bool aInWindow, const std::vector<int>& aWindowPlace )
+ {
+     if( aOpenHeight > 0 )
+         m_openHeight = aOpenHeight;
+ 
+-    applyHeight();
++    m_windowPlace = aWindowPlace;
++
++    if( aInWindow )
++    {
++        const bool shown = IsPaneShown();
++        setInWindow( true );
++        setOpen( shown );
++    }
++    else
++    {
++        applyHeight();
++    }
++}
++
++
++std::vector<int> PANEL_AI_CHAT::WindowPlace() const
++{
++    if( !m_window )
++        return m_windowPlace;
++
++    const wxRect rect = m_window->GetRect();
++    return { rect.x, rect.y, rect.width, rect.height };
++}
++
++
++/// 会話ごと、図面の下から別の窓へ移す。または下に戻す
++void PANEL_AI_CHAT::setInWindow( bool aInWindow )
++{
++    if( aInWindow == InWindow() )
++        return;
++
++    if( aInWindow )
++    {
++        keepDraggedHeight();
++        m_manager.DetachPane( this );
++
++        // 前の場所。無いとき、画面の外になったとき（外の画面を外した）は、図面の右下
++        wxRect place;
++
++        if( m_windowPlace.size() == 4 )
++            place = wxRect( m_windowPlace[0], m_windowPlace[1], m_windowPlace[2], m_windowPlace[3] );
++
++        if( place.width < FromDIP( 200 ) || wxDisplay::GetFromPoint( place.GetTopLeft() + wxPoint( 40, 10 ) ) == wxNOT_FOUND )
++        {
++            const wxRect canvas = m_frame->GetCanvas()->GetScreenRect();
++            const wxSize size( std::min( FromDIP( 440 ), canvas.width ), std::min( FromDIP( 520 ), canvas.height ) );
++            place = wxRect( canvas.GetBottomRight() - size - FromDIP( wxPoint( 24, 24 ) ), size );
++        }
++
++        m_window = new wxFrame( m_frame, wxID_ANY, J( "AI — " ) + m_subject.windowTitle, place.GetPosition(),
++                                place.GetSize(), wxCAPTION | wxCLOSE_BOX | wxRESIZE_BORDER | wxFRAME_FLOAT_ON_PARENT
++                                                         | wxFRAME_NO_TASKBAR );
++        m_window->SetMinSize( FromDIP( wxSize( 280, 200 ) ) );
++        m_window->Bind( wxEVT_CLOSE_WINDOW,
++                        [this]( wxCloseEvent& aEvent )
++                        {
++                            aEvent.Veto();   // 隠すだけ。星の印のボタンでまた出る
++                            setOpen( false );
++                        } );
++        Reparent( m_window );
++        m_window->SetSizer( new wxBoxSizer( wxVERTICAL ) );
++        m_window->GetSizer()->Add( this, 1, wxEXPAND );
++        Show();
++        m_move->SetSign( AI_CHAT_BUTTON::SIGN::BACK, J( "図面の下に戻す" ) );
++    }
++    else
++    {
++        wxFrame* window = m_window;
++        m_windowPlace = WindowPlace();
++        m_window = nullptr;
++        m_setHeight = 0;
++        window->GetSizer()->Detach( this );
++        Reparent( m_frame );
++        window->Destroy();
++        AddPane();
++        m_move->SetSign( AI_CHAT_BUTTON::SIGN::OUT, J( "別の窓に出す" ) );
++    }
++
++    m_open = false;
++    m_manager.Update();
++    setOpen( true );
++    m_composer->FocusText();
+ }
+ 
+ 
+ int PANEL_AI_CHAT::OpenHeight() const
+ {
+-    return m_open ? GetSize().y : m_openHeight;
++    return !m_window && m_open && m_setHeight > 0 && GetSize().y != m_setHeight ? GetSize().y : m_openHeight;
+ }
+ 
+ 
+@@ -284,8 +453,7 @@ void PANEL_AI_CHAT::Toggle()
+ {
+     if( !IsPaneShown() )
+         ShowPane( true );
+-
+-    if( m_open )
++    else if( m_open )
+     {
+         setOpen( false );
+         return;
+@@ -304,7 +472,7 @@ void PANEL_AI_CHAT::showMenu()
+     menu.AppendCheckItem( AUTO, m_subject.autoApproveLabel )->Check( m_autoApprove );
+     menu.Append( KEY, J( "API キーを入れ直す…" ) );
+     menu.AppendSeparator();
+-    menu.Append( HIDE, J( "この欄を隠す（表示 → パネル でまた出せます）" ) );
++    menu.Append( HIDE, J( "隠す（表示 → パネル でまた出せます）" ) );
+ 
+     switch( GetPopupMenuSelectionFromUser( menu ) )
+     {
+@@ -333,7 +501,7 @@ void PANEL_AI_CHAT::setAutoApprove( bool aOn )
+         return;
+ 
+     m_autoApprove = aOn;
+-    m_view->Add( KIND::INFO, aOn ? J( "AI の変更を、たずねずに実行します。右上の「…」からいつでも戻せます。" )
++    m_view->Add( KIND::INFO, aOn ? J( "AI の変更を、たずねずに実行します。入力欄の右の「…」からいつでも戻せます。" )
+                                  : J( "AI の変更は、また実行の前に見せてたずねます。" ) );
+ }
+ 
+@@ -353,14 +521,15 @@ void PANEL_AI_CHAT::setBusy( bool aBusy )
+     m_busy = aBusy;
+     m_composer->SetBusy( aBusy );
+     setStatus( aBusy ? J( "考えています…" ) : wxString() );
++
++    if( !aBusy )
++        CallAfter( &PANEL_AI_CHAT::fitHeight );
+ }
+ 
+ 
+ void PANEL_AI_CHAT::setStatus( const wxString& aText )
+ {
+-    m_status->SetLabel( aText.IsEmpty() ? J( "AI" ) : aText );
+-
+-    // たたんでいる間は、入力欄の薄い文字で知らせる
++    // 今していることは、入力欄の薄い文字で知らせる
+     m_composer->SetHint( aText.IsEmpty() ? m_subject.hint : aText );
+ }
+ 
+diff --git a/eeschema/eeschema_config.cpp b/eeschema/eeschema_config.cpp
+index cabeb9e9c..5b625fa98 100644
+--- a/eeschema/eeschema_config.cpp
++++ b/eeschema/eeschema_config.cpp
+@@ -347,6 +347,8 @@ void SCH_EDIT_FRAME::SaveSettings( APP_SETTINGS_BASE* aCfg )
+ 
+         cfg->m_AuiPanels.show_ai_chat = m_aiChatPanel->IsPaneShown();
+         cfg->m_AuiPanels.ai_chat_height = m_aiChatPanel->OpenHeight();
++        cfg->m_AuiPanels.ai_chat_window = m_aiChatPanel->InWindow();
++        cfg->m_AuiPanels.ai_chat_window_place = m_aiChatPanel->WindowPlace();
+ 
+         wxAuiPaneInfo& designBlocksPane = m_auimgr.GetPane( DesignBlocksPaneName() );
+         cfg->m_AuiPanels.design_blocks_show = designBlocksPane.IsShown();
+diff --git a/eeschema/eeschema_settings.cpp b/eeschema/eeschema_settings.cpp
+index 08eb21b2d..4ba38a329 100644
+--- a/eeschema/eeschema_settings.cpp
++++ b/eeschema/eeschema_settings.cpp
+@@ -264,6 +264,12 @@ EESCHEMA_SETTINGS::EESCHEMA_SETTINGS() :
+     m_params.emplace_back( new PARAM<int>( "aui.ai_chat_height",
+             &m_AuiPanels.ai_chat_height, 0 ) );
+ 
++    m_params.emplace_back( new PARAM<bool>( "aui.ai_chat_window",
++            &m_AuiPanels.ai_chat_window, false ) );
++
++    m_params.emplace_back( new PARAM_LIST<int>( "aui.ai_chat_window_place",
++            &m_AuiPanels.ai_chat_window_place, {} ) );
++
+     m_params.emplace_back( new PARAM<bool>( "aui.design_blocks_show",
+             &m_AuiPanels.design_blocks_show, false ) );
+ 
+diff --git a/eeschema/eeschema_settings.h b/eeschema/eeschema_settings.h
+index d9bfcef7c..a44b7a45f 100644
+--- a/eeschema/eeschema_settings.h
++++ b/eeschema/eeschema_settings.h
+@@ -114,6 +114,8 @@ public:
+         int  remote_symbol_panel_float_height;
+         bool show_ai_chat;
+         int  ai_chat_height;
++        bool ai_chat_window;                    ///< asked in a window of its own
++        std::vector<int> ai_chat_window_place;  ///< x, y, width, height
+     };
+ 
+     struct AUTOPLACE_FIELDS
+diff --git a/eeschema/sch_ai_chat.cpp b/eeschema/sch_ai_chat.cpp
+index c3d4c940c..be28b25e7 100644
+--- a/eeschema/sch_ai_chat.cpp
++++ b/eeschema/sch_ai_chat.cpp
+@@ -48,6 +48,8 @@
+ #include <tool/tool_manager.h>
+ #include <tools/sch_point_editor.h>
+ #include <tools/sch_selection_tool.h>
++#include <math/vector2wx.h>
++#include <widgets/panel_ai_chat.h>
+ 
+ using nlohmann::json;
+ 
+@@ -222,15 +224,29 @@ static void bringIntoView( SCH_EDIT_FRAME* aFrame, const BOX2I& aBox )
+     BOX2D        box( aBox.GetOrigin(), aBox.GetSize() );
+     const BOX2D  now = view->GetViewport();
+ 
+-    if( now.Contains( box ) )
++    // AI の窓に隠れる所は、見えていないのと同じ
++    std::vector<BOX2D> covered;
++    const std::vector<int> place = aFrame->AIChat()->WindowPlace();
++
++    if( aFrame->AIChat()->InWindow() && aFrame->AIChat()->IsPaneShown() && place.size() == 4 )
++    {
++        covered.emplace_back( ToVECTOR2D( aFrame->GetCanvas()->ScreenToClient( wxPoint( place[0], place[1] ) ) ),
++                              VECTOR2D( place[2], place[3] ) );
++    }
++
++    BOX2D onScreen( view->ToScreen( box.GetOrigin() ), view->ToScreen( box.GetSize(), false ) );
++    onScreen.Normalize();
++
++    if( now.Contains( box ) && ( covered.empty() || !covered.front().Intersects( onScreen ) ) )
+         return;
+ 
+     box.Inflate( box.GetWidth() * 0.1, box.GetHeight() * 0.1 );
+ 
+     if( box.GetWidth() > now.GetWidth() || box.GetHeight() > now.GetHeight() )
+         view->SetViewport( box );
+-    else
+-        view->SetCenter( box.Centre() );
++
++    if( !covered.empty() || view->GetViewport().GetWidth() == now.GetWidth() )
++        view->SetCenter( box.Centre(), covered );
+ 
+     aFrame->GetCanvas()->Refresh();
+ }
+@@ -462,6 +478,7 @@ AI_CHAT_SUBJECT SchematicAISubject( SCH_EDIT_FRAME* aFrame )
+ 
+     AI_CHAT_SUBJECT subject;
+     subject.mode = wxS( "schematic" );
++    subject.windowTitle = J( "回路図" );
+     subject.hint = J( "AI に頼む（例: この回路図の気になる点を教えて）" );
+     subject.ideas = { J( "この回路図の気になる点を教えて" ), J( "ERC の違反を、直しやすい順に説明して" ),
+                       J( "電源に足りないコンデンサを足して" ), J( "選んでいる部品の役割は？" ) };
+diff --git a/eeschema/sch_edit_frame.cpp b/eeschema/sch_edit_frame.cpp
+index f3baf6840..51569248b 100644
+--- a/eeschema/sch_edit_frame.cpp
++++ b/eeschema/sch_edit_frame.cpp
+@@ -326,7 +326,7 @@ SCH_EDIT_FRAME::SCH_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
+         remoteSymbolPane.Show( aui_cfg.remote_symbol_show );
+ 
+     m_aiChatPanel->ShowPane( aui_cfg.show_ai_chat );
+-    m_aiChatPanel->RestoreHeight( aui_cfg.ai_chat_height );
++    m_aiChatPanel->Restore( aui_cfg.ai_chat_height, aui_cfg.ai_chat_window, aui_cfg.ai_chat_window_place );
+ 
+     updateSelectionFilterVisbility();
+ 
+diff --git a/include/widgets/ai_chat_view.h b/include/widgets/ai_chat_view.h
+index a8800ca80..1f8a9b33d 100644
+--- a/include/widgets/ai_chat_view.h
++++ b/include/widgets/ai_chat_view.h
+@@ -87,6 +87,10 @@ public:
+     /// What can be asked, shown while there is no conversation
+     void SetIdeas( const std::vector<wxString>& aIdeas, std::function<void( const wxString& )> aChosen );
+ 
++    /// Called when the height of everything there is to show has changed
++    void OnContentHeight( std::function<void()> aChanged ) { m_heightChanged = std::move( aChanged ); }
++    int  ContentHeight() const { return m_contentHeight; }
++
+     void Clear();
+     /// Scroll to the last thing said
+     void ShowLast() { Scroll( 0, GetVirtualSize().y ); }
+@@ -186,6 +190,9 @@ private:
+     double          m_lineHeight[FONT_COUNT];
+     wxRect2DDouble  m_hover;
+     int             m_width;  ///< that it is laid out for
++    int             m_contentHeight = 0;
++
++    std::function<void()> m_heightChanged;
+ };
+ 
+ 
+@@ -195,7 +202,7 @@ private:
+ class AI_CHAT_BUTTON : public wxControl
+ {
+ public:
+-    enum class SIGN { SEND, STOP, NEW, MORE, FOLD, CLOSE, SPARK };
++    enum class SIGN { SEND, STOP, NEW, MORE, FOLD, CLOSE, SPARK, OUT, BACK };
+ 
+     AI_CHAT_BUTTON( wxWindow* aParent, SIGN aSign, const wxString& aTip, std::function<void()> aPressed );
+ 
+@@ -230,6 +237,10 @@ public:
+     void     FocusText();
+     bool     HasTextFocus() const;
+ 
++    /// The small buttons before the one that sends, there only while the conversation is open
++    void SetTools( const std::vector<AI_CHAT_BUTTON*>& aTools );
++    void ShowTools( bool aShow );
++
+     wxTextCtrl* Text() const { return m_text; }
+ 
+ private:
+@@ -240,6 +251,9 @@ private:
+ 
+     wxTextCtrl*           m_text;
+     AI_CHAT_BUTTON*       m_button;
++
++    std::vector<AI_CHAT_BUTTON*> m_tools;
++
+     std::function<void()> m_send;
+     std::function<void()> m_stop;
+     std::function<void()> m_grown;
+diff --git a/include/widgets/panel_ai_chat.h b/include/widgets/panel_ai_chat.h
+index af6eaee60..6bc41690a 100644
+--- a/include/widgets/panel_ai_chat.h
++++ b/include/widgets/panel_ai_chat.h
+@@ -30,9 +30,10 @@
+ 
+ class EDA_DRAW_FRAME;
+ class wxAuiManager;
++class wxFrame;
++class AI_CHAT_BUTTON;
+ class wxProcess;
+ class wxProcessEvent;
+-class wxStaticText;
+ class AI_CHAT_COMPOSER;
+ class AI_CHAT_VIEW;
+ 
+@@ -42,6 +43,7 @@ class AI_CHAT_VIEW;
+ struct AI_CHAT_SUBJECT
+ {
+     wxString              mode;             ///< 仲介役に渡す名前（board・schematic）
++    wxString              windowTitle;      ///< 別の窓にしたときの、窓の題に付ける名前
+     wxString              hint;             ///< 入力欄の薄い文字
+     std::vector<wxString> ideas;            ///< 会話が空のときに見せる例
+     wxString              approvalNote;     ///< 変更の承認の画面に添える説明
+@@ -75,13 +77,20 @@ public:
+     /// 会話を広げて入力欄へ。広がっていればたたむ
+     void Toggle();
+ 
+-    /// 枠の高さを決める。aOpenHeight は前の回に広げていた高さ（0 なら既定）
+-    void RestoreHeight( int aOpenHeight );
++    /// 広げたときの、いちばん高い高さ
+     int  OpenHeight() const;
+ 
++    /// 前の回の置き方に戻す: 広げたときの高さ、別の窓にしていたか、その窓の場所と大きさ
++    void Restore( int aOpenHeight, bool aInWindow, const std::vector<int>& aWindowPlace );
++    bool InWindow() const { return m_window != nullptr; }
++    std::vector<int> WindowPlace() const;
++
+ private:
+     void setOpen( bool aOpen );
++    void setInWindow( bool aInWindow );
+     void applyHeight();
++    void fitHeight();
++    void keepDraggedHeight();
+     void setPaneHeight( int aHeight, bool aResizable );
+     void setBusy( bool aBusy );
+     void setStatus( const wxString& aText );
+@@ -115,12 +124,14 @@ private:
+     EDA_DRAW_FRAME*   m_frame;
+     wxAuiManager&     m_manager;
+     AI_CHAT_SUBJECT   m_subject;
+-    wxPanel*          m_header;
+-    wxStaticText*     m_status;
+     AI_CHAT_VIEW*     m_view;
+     AI_CHAT_COMPOSER* m_composer;
+-    bool              m_open;          ///< 会話を広げている
+-    int               m_openHeight;
++    wxFrame*          m_window;        ///< 別の窓にしているときの、その窓（隠れていることもある）
++    std::vector<int>  m_windowPlace;   ///< 窓の x, y, 幅, 高さ
++    AI_CHAT_BUTTON*   m_move;          ///< 窓に出す・下に戻す
++    bool              m_open;          ///< 会話を広げている（窓なら、窓が見えている）
++    int               m_openHeight;    ///< 広げたときの、いちばん高い高さ
++    int               m_setHeight = 0; ///< こちらで決めた今の高さ（違えば、利用者が引っ張った）
+     bool              m_autoApprove;   ///< たずねずに実行する（保存しない）
+ 
+     wxProcess*      m_process;
+diff --git a/pcbnew/pcb_edit_frame.cpp b/pcbnew/pcb_edit_frame.cpp
+index 4a7bc3777..8be8f7a03 100644
+--- a/pcbnew/pcb_edit_frame.cpp
++++ b/pcbnew/pcb_edit_frame.cpp
+@@ -208,6 +208,7 @@ static AI_CHAT_SUBJECT boardAISubject()
+ 
+     AI_CHAT_SUBJECT subject;
+     subject.mode = wxS( "board" );
++    subject.windowTitle = J( "基板" );
+     subject.hint = J( "AI に頼む（例: この基板の気になる点を教えて）" );
+     subject.ideas = { J( "この基板の気になる点を教えて" ), J( "DRC の違反を、直しやすい順に説明して" ),
+                       J( "シルクの文字の重なりを直して" ), J( "選んでいる物は何？" ) };
+@@ -462,7 +463,7 @@ PCB_EDIT_FRAME::PCB_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
+     }
+ #endif
+ 
+-    m_aiChatPanel->RestoreHeight( aui_cfg.ai_chat_height );
++    m_aiChatPanel->Restore( aui_cfg.ai_chat_height, aui_cfg.ai_chat_window, aui_cfg.ai_chat_window_place );
+ 
+     if( aui_cfg.right_panel_width > 0 )
+     {
+@@ -1800,6 +1801,8 @@ void PCB_EDIT_FRAME::SaveSettings( APP_SETTINGS_BASE* aCfg )
+ 
+         cfg->m_AuiPanels.show_ai_chat = m_aiChatPanel->IsPaneShown();
+         cfg->m_AuiPanels.ai_chat_height = m_aiChatPanel->OpenHeight();
++        cfg->m_AuiPanels.ai_chat_window = m_aiChatPanel->InWindow();
++        cfg->m_AuiPanels.ai_chat_window_place = m_aiChatPanel->WindowPlace();
+ 
+         // ensure m_ShowSearch is up to date (the pane can be closed)
+         wxAuiPaneInfo& searchPaneInfo = m_auimgr.GetPane( SearchPaneName() );
+diff --git a/pcbnew/pcbnew_settings.cpp b/pcbnew/pcbnew_settings.cpp
+index 14933fa1d..1854d167a 100644
+--- a/pcbnew/pcbnew_settings.cpp
++++ b/pcbnew/pcbnew_settings.cpp
+@@ -117,6 +117,12 @@ PCBNEW_SETTINGS::PCBNEW_SETTINGS()
+     m_params.emplace_back( new PARAM<int>( "aui.ai_chat_height",
+             &m_AuiPanels.ai_chat_height, 0 ) );
+ 
++    m_params.emplace_back( new PARAM<bool>( "aui.ai_chat_window",
++            &m_AuiPanels.ai_chat_window, false ) );
++
++    m_params.emplace_back( new PARAM_LIST<int>( "aui.ai_chat_window_place",
++            &m_AuiPanels.ai_chat_window_place, {} ) );
++
+     m_params.emplace_back( new PARAM<bool>( "aui.show_search",
+             &m_AuiPanels.show_search, false ) );
+ 
+diff --git a/pcbnew/pcbnew_settings.h b/pcbnew/pcbnew_settings.h
+index 98d4c9454..640af7412 100644
+--- a/pcbnew/pcbnew_settings.h
++++ b/pcbnew/pcbnew_settings.h
+@@ -157,6 +157,8 @@ public:
+         bool  show_search;
+         bool  show_ai_chat;
+         int   ai_chat_height;
++        bool  ai_chat_window;                    ///< asked in a window of its own
++        std::vector<int> ai_chat_window_place;   ///< x, y, width, height
+         bool  show_net_inspector;
+         bool  design_blocks_show;
+         int   design_blocks_panel_docked_width;
+-- 
+2.43.0
+

@@ -83,6 +83,10 @@ NET_IN = re.compile(r"\[([^\]]*)\]")
 TOL_MM = 0.0005   # 幅の比べ方の許容（丸め）
 
 
+class DrcFailed(Exception):
+    """DRC そのものが実行できなかった（終了コード 2）"""
+
+
 def run_drc(board, refill):
     """kicad-cli の DRC を JSON で。refill ならベタを塗り直してから（基板は保存しない）"""
     out = kwork.scratch() / "drc.json"
@@ -91,8 +95,7 @@ def run_drc(board, refill):
         cmd.append("--refill-zones")
     r = subprocess.run(cmd + [str(board)], capture_output=True, text=True)
     if not out.exists():
-        sys.stderr.write(f"DRC を実行できない: {board}\n{oserr.cli(r.stdout + r.stderr)}\n")
-        sys.exit(2)
+        raise DrcFailed(f"DRC を実行できない: {board}\n{oserr.cli(r.stdout + r.stderr)}")
     return json.loads(out.read_text(encoding="utf-8"))
 
 
@@ -403,6 +406,46 @@ def human(d, strict, note, lib):
     print("(先頭が ! の項目が要確認。ライブラリ差分・シルクの警告・ネット名の書き方だけの違いは参考)")
 
 
+def examine(board, refill=False, strict=False, stale=False, tree=None):
+    """基板を調べる → (DRC の結果, strict で増えた指摘か None, 注記, ライブラリ由来の指摘)。
+    tree は読み終えた基板の木（呼ぶ側が持っていれば渡す）。DRC は別のプロセスなので、木はそのあいだに読む"""
+    twice = strict or stale   # 塗り直しの前と後を同時に
+    broken = None
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        filled = pool.submit(run_drc, board, refill or twice)
+        as_saved = pool.submit(run_drc, board, False) if twice else None
+        away = pool.submit(outside_board, board)
+        try:
+            tree = tree or sx.read(board)
+        except sx.Broken as e:
+            broken = e
+        d = filled.result()   # DRC が動かなかったわけのほうを先に知らせる
+        before = as_saved.result() if twice else None
+        beyond, unsure = away.result()
+    if broken:
+        raise broken
+    mark_spelling(d)
+    load_net_names(tree)
+    found, note = None, None
+    if strict:
+        narrow, note = narrow_tracks(tree, board.with_suffix(".kicad_pro"))
+        found = netless_pads(tree, schematic_pins(board)) + narrow + stale_zones(before, d)
+    elif stale:
+        found = stale_zones(before, d)
+    load_owners(tree)
+    lib = split_library(d)  # stale_zones は分ける前の全部で比べる
+    d["violations"] = beyond + d.get("violations", [])
+    if unsure:
+        sys.stderr.write(f"注意: 基板の外に残った部品の確認ができなかった（{unsure}）\n")
+    return d, found, note, lib
+
+
+def troubles(d):
+    """DRC の結果のうち、要確認のもの"""
+    return [v for v in d.get("violations", []) if v["type"] not in NOISE] + d.get("unconnected_items", []) \
+        + [v for v in d.get("schematic_parity", []) if v["type"] not in NOISE]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog=__doc__.split("\n", 2)[2])
@@ -417,32 +460,12 @@ def main():
         sys.stderr.write(f"基板がない: {board}\n")
         return 2
 
-    if a.strict or a.stale:   # 塗り直しの前と後を同時に
-        with concurrent.futures.ThreadPoolExecutor() as pool:
-            d, before = pool.map(lambda refill: run_drc(board, refill), (True, False))
-    else:
-        d = run_drc(board, refill=a.refill)
-    spelling = mark_spelling(d)
-    strict, note = None, None
-    with concurrent.futures.ThreadPoolExecutor() as pool:   # 別のプロセスなので、木を読むあいだに
-        away = pool.submit(outside_board, board)
-        tree = sx.read(board)
-    load_net_names(tree)
-    if a.strict:
-        narrow, note = narrow_tracks(tree, board.with_suffix(".kicad_pro"))
-        strict = netless_pads(tree, schematic_pins(board)) + narrow + stale_zones(before, d)
-    elif a.stale:
-        strict = stale_zones(before, d)
-    load_owners(tree)
-    lib = split_library(d)  # stale_zones は分ける前の全部で比べる
-    beyond, unsure = away.result()
-    d["violations"] = beyond + d.get("violations", [])
-    if unsure:
-        sys.stderr.write(f"注意: 基板の外に残った部品の確認ができなかった（{unsure}）\n")
-
-    bad = [v for v in d.get("violations", []) if v["type"] not in NOISE]
-    bad += d.get("unconnected_items", []) + [v for v in d.get("schematic_parity", []) if v["type"] not in NOISE]
-    problems = len(bad) + len(strict or [])
+    try:
+        d, strict, note, lib = examine(board, a.refill, a.strict, a.stale)
+    except DrcFailed as e:
+        sys.stderr.write(f"{e}\n")
+        return 2
+    problems = len(troubles(d)) + len(strict or [])
 
     if a.json:
         out = {"board": str(board), "ok": problems == 0, "problems": problems,

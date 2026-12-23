@@ -95,10 +95,14 @@ For details see [docs/guide.md](docs/guide.md), for the tools [tools/README.md](
 
 ## AI chat in the PCB editor (10.0.6 version)
 
-In the PCB editor, View ("表示") → Panels ("パネル") → AI Chat opens an AI chat panel on the right. You can ask it to look things up or make changes in the open board.
+A line to ask the AI is always there below the board. You can ask it to look things up or make changes in the open board.
+Type and press Enter, or press the AI button (the star) in the top toolbar: the conversation opens above the line, and Esc folds it. The answer appears as it is written, with tables and code laid out.
+If you do not want it, hide it from "…" (View ("表示") → Panels ("パネル") brings it back). In the 8.0.9 version, View → Panels → AI Chat opens a panel on the right.
 
-- The AI reads and edits the open board (10.0.6 uses KiCad's IPC API, 8.0.9 uses the Python inside KiCad). **By default, any code that changes the board is shown to you for confirmation every time before it runs**.
-  Checking "AI のコードをたずねずに実行する" ("run AI code without asking") at the bottom of the panel skips the confirmation (a warning is shown when you turn it on. It is not saved, so it goes back to asking every time after you close KiCad. The code that was run stays in the chat).
+![Asking the AI below the board](docs/images/ai-bar.png)
+
+- The AI reads and edits the open board (10.0.6 uses KiCad's IPC API, 8.0.9 uses the Python inside KiCad). **By default, any code that changes the board is shown in the conversation for you to confirm every time before it runs**.
+  Checking "AI のコードをたずねずに実行する" ("run AI code without asking") under "…" skips the confirmation (a warning is shown when you turn it on. It is not saved, so it goes back to asking every time after you close KiCad. The code that was run stays in the chat).
   Changes that were run can be reverted with a single Undo ("元に戻す"), and changes from a run that ended in an error are rolled back.
 - DRC and images work by saving a copy of the board and running kicad-cli on it (the open board and its file are not changed).
 - It uses **your own Anthropic API key**. You are asked for it the first time, and it is stored in the OS key store (Credential Manager on Windows, etc.).

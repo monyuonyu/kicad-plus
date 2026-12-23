@@ -1,0 +1,273 @@
+From 230022380be39e1b5b035b2de3d8058c8e5b4ae9 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 23 Dec 2026 09:37:42 +0900
+Subject: [PATCH] Toolbars and docked panels: flat, rounded, captions as
+ headings
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ common/widgets/wx_aui_art_providers.cpp | 197 +++++++++++++++++++-----
+ include/widgets/wx_aui_art_providers.h  |  11 ++
+ 2 files changed, 168 insertions(+), 40 deletions(-)
+
+diff --git a/common/widgets/wx_aui_art_providers.cpp b/common/widgets/wx_aui_art_providers.cpp
+index c23c3b13a..546618bcd 100644
+--- a/common/widgets/wx_aui_art_providers.cpp
++++ b/common/widgets/wx_aui_art_providers.cpp
+@@ -22,15 +22,76 @@
+ #include <wx/aui/auibook.h>
+ #include <wx/bitmap.h>
+ #include <wx/dc.h>
++#include <wx/dcgraph.h>
++#include <wx/dcmemory.h>
++#include <wx/graphics.h>
++#include <wx/control.h>
+ #include <wx/settings.h>
+ 
+-#include <kiplatform/ui.h>
+ #include <pgm_base.h>
+ #include <settings/common_settings.h>
+ #include <widgets/panel_notebook_base.h>
+ #include <widgets/wx_aui_art_providers.h>
+ #include <gal/color4d.h>
+ 
++
++/// A colour between two others; aAmount 0 is the first, 1 the second
++static wxColour mixed( const wxColour& aFrom, const wxColour& aTo, double aAmount )
++{
++    auto part = [&]( unsigned char a, unsigned char b )
++    {
++        return (unsigned char) ( a + ( b - a ) * aAmount + 0.5 );
++    };
++
++    return wxColour( part( aFrom.Red(), aTo.Red() ), part( aFrom.Green(), aTo.Green() ),
++                     part( aFrom.Blue(), aTo.Blue() ) );
++}
++
++
++/// A patch of colour with round corners and no line around it
++static void fillRounded( wxDC& aDc, wxWindow* aWindow, const wxRect& aRect, const wxColour& aColour )
++{
++    wxRect   rect = aRect;
++    wxGCDC*  gcdc = dynamic_cast<wxGCDC*>( &aDc );
++    wxMemoryDC* memory = dynamic_cast<wxMemoryDC*>( &aDc );
++    wxWindowDC* window = dynamic_cast<wxWindowDC*>( &aDc );
++
++    rect.Deflate( aWindow->FromDIP( 1 ) );
++
++    auto fill = [&]( wxGraphicsContext* aGc )
++    {
++        aGc->SetPen( *wxTRANSPARENT_PEN );
++        aGc->SetBrush( wxBrush( aColour ) );
++        aGc->DrawRoundedRectangle( rect.x, rect.y, rect.width, rect.height, aWindow->FromDIP( 5 ) );
++    };
++
++    if( gcdc && gcdc->GetGraphicsContext() )
++    {
++        fill( gcdc->GetGraphicsContext() );
++        return;
++    }
++
++    std::unique_ptr<wxGraphicsContext> gc;
++
++    if( memory )
++        gc.reset( wxGraphicsContext::Create( *memory ) );
++    else if( window )
++        gc.reset( wxGraphicsContext::Create( *window ) );
++
++    if( gc )
++    {
++        fill( gc.get() );
++        gc->Flush();
++    }
++    else
++    {
++        aDc.SetPen( *wxTRANSPARENT_PEN );
++        aDc.SetBrush( wxBrush( aColour ) );
++        aDc.DrawRoundedRectangle( rect, aWindow->FromDIP( 5 ) );
++    }
++}
++
++
+ #if wxCHECK_VERSION( 3, 3, 0 )
+ wxSize WX_AUI_TOOLBAR_ART::GetToolSize( wxReadOnlyDC& aDc, wxWindow* aWindow,
+                                         const wxAuiToolBarItem& aItem )
+@@ -130,37 +191,21 @@ void WX_AUI_TOOLBAR_ART::DrawButton( wxDC& aDc, wxWindow* aWindow, const wxAuiTo
+         bmpY = aRect.y + ( aRect.height / 2 ) - ( bmpSize.y / 2 );
+     }
+ 
+-    bool isThemeDark = KIPLATFORM::UI::IsDarkTheme();
+-
+     if( !( aItem.GetState() & wxAUI_BUTTON_STATE_DISABLED ) )
+     {
+-        if( aItem.GetState() & wxAUI_BUTTON_STATE_PRESSED )
+-        {
+-            aDc.SetPen( wxPen( m_highlightColour ) );
+-            aDc.SetBrush( wxBrush( m_highlightColour.ChangeLightness( isThemeDark ? 20 : 150 ) ) );
+-            aDc.DrawRectangle( aRect );
+-        }
+-        else if( ( aItem.GetState() & wxAUI_BUTTON_STATE_HOVER ) || aItem.IsSticky() )
+-        {
+-            aDc.SetPen( wxPen( m_highlightColour ) );
+-            aDc.SetBrush( wxBrush( m_highlightColour.ChangeLightness( isThemeDark ? 40 : 170 ) ) );
+-
+-            // draw an even lighter background for checked item hovers (since
+-            // the hover background is the same color as the check background)
+-            if( aItem.GetState() & wxAUI_BUTTON_STATE_CHECKED )
+-                aDc.SetBrush(
+-                        wxBrush( m_highlightColour.ChangeLightness( isThemeDark ? 50 : 180 ) ) );
++        const bool checked = aItem.GetState() & wxAUI_BUTTON_STATE_CHECKED;
++        const bool hover = ( aItem.GetState() & wxAUI_BUTTON_STATE_HOVER ) || aItem.IsSticky();
++        double     strength = 0.0;
+ 
+-            aDc.DrawRectangle( aRect );
+-        }
+-        else if( aItem.GetState() & wxAUI_BUTTON_STATE_CHECKED )
+-        {
+-            // it's important to put this code in an else statement after the
+-            // hover, otherwise hovers won't draw properly for checked items
+-            aDc.SetPen( wxPen( m_highlightColour ) );
+-            aDc.SetBrush( wxBrush( m_highlightColour.ChangeLightness( isThemeDark ? 40 : 170 ) ) );
+-            aDc.DrawRectangle( aRect );
+-        }
++        if( aItem.GetState() & wxAUI_BUTTON_STATE_PRESSED )
++            strength = 0.42;
++        else if( checked )
++            strength = hover ? 0.34 : 0.24;
++        else if( hover )
++            strength = 0.13;
++
++        if( strength > 0.0 )
++            fillRounded( aDc, aWindow, aRect, mixed( aWindow->GetBackgroundColour(), m_highlightColour, strength ) );
+     }
+ 
+     if( bmp.IsOk() )
+@@ -307,23 +352,95 @@ int WX_AUI_TOOLBAR_ART::ShowDropDown( wxWindow* wnd, const wxAuiToolBarItemArray
+ WX_AUI_DOCK_ART::WX_AUI_DOCK_ART() :
+         wxAuiDefaultDockArt()
+ {
+-#if defined( _WIN32 )
+-    // Use normal control font, wx likes to use "small"
+-    m_captionFont = *wxNORMAL_FONT;
+-
+-    // Increase the box the caption rests in size a bit
+-    m_captionSize = ( wxNORMAL_FONT->GetPointSize() * 7 ) / 4 + 6;
+-#endif
++    // The caption is a heading, not a title bar: the ordinary font in bold, with some air around it.
++    // (wx likes to use "small" here)
++    m_captionFont = wxNORMAL_FONT->Bold();
++    m_captionSize = ( wxNORMAL_FONT->GetPointSize() * 7 ) / 4 + 9;
+ 
+-    SetColour( wxAUI_DOCKART_ACTIVE_CAPTION_TEXT_COLOUR,
+-               wxSystemSettings::GetColour( wxSYS_COLOUR_BTNTEXT ) );
+-    SetColour( wxAUI_DOCKART_INACTIVE_CAPTION_TEXT_COLOUR,
+-               wxSystemSettings::GetColour( wxSYS_COLOUR_BTNTEXT ) );
++    setColours();
+ 
+     // Turn off the ridiculous looking gradient
+     m_gradientType = wxAUI_GRADIENT_NONE;
+ }
+ 
++
++void WX_AUI_DOCK_ART::UpdateColoursFromSystem()
++{
++    wxAuiDefaultDockArt::UpdateColoursFromSystem();
++    setColours();
++}
++
++
++void WX_AUI_DOCK_ART::setColours()
++{
++    const wxColour face = wxSystemSettings::GetColour( wxSYS_COLOUR_BTNFACE );
++    const wxColour text = wxSystemSettings::GetColour( wxSYS_COLOUR_BTNTEXT );
++
++    // One quiet surface: captions, the gaps between the panels and their lines differ only a little
++    SetColour( wxAUI_DOCKART_BACKGROUND_COLOUR, face );
++    SetColour( wxAUI_DOCKART_SASH_COLOUR, face );
++    SetColour( wxAUI_DOCKART_BORDER_COLOUR, mixed( face, text, 0.14 ) );
++    SetColour( wxAUI_DOCKART_ACTIVE_CAPTION_COLOUR, face );
++    SetColour( wxAUI_DOCKART_INACTIVE_CAPTION_COLOUR, face );
++    SetColour( wxAUI_DOCKART_ACTIVE_CAPTION_TEXT_COLOUR, text );
++    SetColour( wxAUI_DOCKART_INACTIVE_CAPTION_TEXT_COLOUR, text );
++}
++
++
++void WX_AUI_DOCK_ART::DrawCaption( wxDC& aDc, wxWindow* aWindow, const wxString& aText, const wxRect& aRect,
++                                   wxAuiPaneInfo& aPane )
++{
++    const wxColour text = m_activeCaptionTextColour;
++    int            right = aWindow->FromDIP( 8 );
++
++    aDc.SetPen( *wxTRANSPARENT_PEN );
++    aDc.SetBrush( wxBrush( m_activeCaptionColour ) );
++    aDc.DrawRectangle( aRect );
++
++    if( aPane.HasCloseButton() )
++        right += m_buttonSize + aWindow->FromDIP( 4 );
++
++    if( aPane.HasPinButton() )
++        right += m_buttonSize;
++
++    aDc.SetFont( m_captionFont );
++    aDc.SetTextForeground( text );
++
++    const int left = aWindow->FromDIP( 8 );
++    wxString  shown = wxControl::Ellipsize( aText, aDc, wxELLIPSIZE_END, std::max( 1, aRect.width - left - right ) );
++    wxSize    extent = aDc.GetTextExtent( shown );
++
++    aDc.DrawText( shown, aRect.x + left, aRect.y + ( aRect.height - extent.y ) / 2 );
++}
++
++
++void WX_AUI_DOCK_ART::DrawPaneButton( wxDC& aDc, wxWindow* aWindow, int aButton, int aState, const wxRect& aRect,
++                                      wxAuiPaneInfo& aPane )
++{
++    if( aButton != wxAUI_BUTTON_CLOSE )
++    {
++        wxAuiDefaultDockArt::DrawPaneButton( aDc, aWindow, aButton, aState, aRect, aPane );
++        return;
++    }
++
++    const wxColour face = m_activeCaptionColour;
++    const wxColour text = m_activeCaptionTextColour;
++    const int      size = std::min( aRect.width, aWindow->FromDIP( 18 ) );
++    wxRect         box( aRect.x + ( aRect.width - size ) / 2, aRect.y + ( aRect.height - size ) / 2, size, size );
++
++    if( aState == wxAUI_BUTTON_STATE_HOVER )
++        fillRounded( aDc, aWindow, box, mixed( face, text, 0.12 ) );
++    else if( aState == wxAUI_BUTTON_STATE_PRESSED )
++        fillRounded( aDc, aWindow, box, mixed( face, text, 0.22 ) );
++
++    const int  arm = size / 5;
++    wxPoint    middle( box.x + size / 2, box.y + size / 2 );
++
++    aDc.SetPen( wxPen( mixed( face, text, 0.7 ), aWindow->FromDIP( 1 ) ) );
++    aDc.DrawLine( middle.x - arm, middle.y - arm, middle.x + arm + 1, middle.y + arm + 1 );
++    aDc.DrawLine( middle.x - arm, middle.y + arm, middle.x + arm + 1, middle.y - arm - 1 );
++}
++
+ #if wxCHECK_VERSION( 3, 3, 0 )
+ void WX_AUI_TAB_ART::SetSizingInfo( const wxSize& tabCtrlSize, size_t tabCount, wxWindow* wnd )
+ {
+diff --git a/include/widgets/wx_aui_art_providers.h b/include/widgets/wx_aui_art_providers.h
+index a557c65bd..9d0063011 100644
+--- a/include/widgets/wx_aui_art_providers.h
++++ b/include/widgets/wx_aui_art_providers.h
+@@ -60,6 +60,17 @@ class WX_AUI_DOCK_ART : public wxAuiDefaultDockArt
+ {
+ public:
+     WX_AUI_DOCK_ART();
++
++    void DrawCaption( wxDC& aDc, wxWindow* aWindow, const wxString& aText, const wxRect& aRect,
++                      wxAuiPaneInfo& aPane ) override;
++
++    void DrawPaneButton( wxDC& aDc, wxWindow* aWindow, int aButton, int aState, const wxRect& aRect,
++                         wxAuiPaneInfo& aPane ) override;
++
++    void UpdateColoursFromSystem() override;
++
++private:
++    void setColours();
+ };
+ 
+ #if wxCHECK_VERSION( 3, 3, 0 )

@@ -1,0 +1,807 @@
+From 61c3ae750547f33749bd5155822ff13a6f069ca8 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 23 Dec 2026 09:37:42 +0900
+Subject: [PATCH] Editors: what a layer is for beside its name, a hint in the
+ empty properties panel, the variant said as one
+
+And Japanese words that were wrong or missing (the buttons of the first-run
+wizard, the selection filter, the user layers).
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ common/widgets/properties_panel.cpp    |  30 ++++-
+ common/widgets/properties_panel.h      |   4 +
+ eeschema/toolbars_sch_editor.cpp       |  36 +++--
+ pcbnew/toolbars_pcb_editor.cpp         |   4 +
+ pcbnew/widgets/appearance_controls.cpp |  78 +++++++----
+ pcbnew/widgets/appearance_controls.h   |   2 +
+ translation/pofiles/ja.po              | 173 +++++++++++++++++++------
+ 7 files changed, 242 insertions(+), 85 deletions(-)
+
+diff --git a/common/widgets/properties_panel.cpp b/common/widgets/properties_panel.cpp
+index 2bca86cca..c4796ee58 100644
+--- a/common/widgets/properties_panel.cpp
++++ b/common/widgets/properties_panel.cpp
+@@ -99,6 +99,12 @@ PROPERTIES_PANEL::PROPERTIES_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aFrame )
+     m_caption = new wxStaticText( this, wxID_ANY, _( "No objects selected" ) );
+     mainSizer->Add( m_caption, 0, wxALL | wxEXPAND, 5 );
+ 
++    // In place of an empty grid
++    m_hint = new wxStaticText( this, wxID_ANY, wxEmptyString );
++    m_hint->SetForegroundColour( wxSystemSettings::GetColour( wxSYS_COLOUR_GRAYTEXT ) );
++    m_hint->Hide();
++    mainSizer->Add( m_hint, 0, wxLEFT | wxRIGHT | wxEXPAND, 5 );
++
+     m_grid = new PROPERTIES_PANEL_GRID( this );
+     m_grid->SetUnspecifiedValueAppearance( wxPGCell( wxT( "<...>" ) ) );
+ 
+@@ -138,6 +144,7 @@ PROPERTIES_PANEL::PROPERTIES_PANEL( wxWindow* aParent, EDA_BASE_FRAME* aFrame )
+     SetFont( KIUI::GetDockedPaneFont( this ) );
+ 
+     SetSizer( mainSizer );
++    showHint( true );
+     Layout();
+ 
+     m_grid->CenterSplitter();
+@@ -206,6 +213,23 @@ private:
+ };
+ 
+ 
++void PROPERTIES_PANEL::showHint( bool aShow )
++{
++    if( aShow )
++    {
++        // (broken in the text: wxStaticText::Wrap() breaks at spaces only, and Japanese has none)
++        m_hint->SetLabel( _( "Click an item on the canvas:\nits values are shown here\nand can be changed." ) );
++    }
++
++    if( m_hint->IsShown() != aShow || m_grid->IsShown() == aShow )
++    {
++        m_hint->Show( aShow );
++        m_grid->Show( !aShow );
++        Layout();
++    }
++}
++
++
+ void PROPERTIES_PANEL::rebuildProperties( const SELECTION& aSelection )
+ {
+     SUPPRESS_GRID_CHANGED_EVENTS raii( this );
+@@ -224,9 +248,13 @@ void PROPERTIES_PANEL::rebuildProperties( const SELECTION& aSelection )
+     {
+         m_caption->SetLabel( _( "No objects selected" ) );
+         reset();
++        showHint( true );
+         return;
+     }
+-    else if( aSelection.Size() == 1 )
++
++    showHint( false );
++
++    if( aSelection.Size() == 1 )
+     {
+         m_caption->SetLabel( aSelection.Front()->GetFriendlyName() );
+     }
+diff --git a/common/widgets/properties_panel.h b/common/widgets/properties_panel.h
+index 88aa45aa8..b7a2f68d5 100644
+--- a/common/widgets/properties_panel.h
++++ b/common/widgets/properties_panel.h
+@@ -75,6 +75,9 @@ protected:
+      */
+     virtual void rebuildProperties( const SELECTION& aSelection );
+ 
++    /// Say what the panel is for in place of an empty grid
++    void showHint( bool aShow );
++
+     virtual wxPGProperty* createPGProperty( const PROPERTY_BASE* aProperty ) const = 0;
+ 
+     // Event handlers
+@@ -112,6 +115,7 @@ protected:
+     wxPropertyGrid*             m_grid;
+     EDA_BASE_FRAME*             m_frame;
+     wxStaticText*               m_caption;
++    wxStaticText*               m_hint;     ///< What the panel is for, while nothing is selected
+ 
+     /// Proportion of the grid column splitter that is used for the key column (0.0 - 1.0)
+     float m_splitter_key_proportion;
+diff --git a/eeschema/toolbars_sch_editor.cpp b/eeschema/toolbars_sch_editor.cpp
+index 672b4b2ba..8cb5a99a5 100644
+--- a/eeschema/toolbars_sch_editor.cpp
++++ b/eeschema/toolbars_sch_editor.cpp
+@@ -241,8 +241,10 @@ void SCH_EDIT_FRAME::configureToolbars()
+                                                      wxDefaultValidator, tmp );
+ 
+                 m_currentVariantCtrl->SetToolTip( _( "Select the current variant to display and edit." ) );
+-                aToolbar->Add( m_currentVariantCtrl );
++                // (the names first: the toolbar takes the width the control has when it is added)
+                 UpdateVariantSelectionCtrl( Schematic().GetVariantNamesForUI() );
++                m_currentVariantCtrl->SetInitialSize();
++                aToolbar->Add( m_currentVariantCtrl );
+             };
+ 
+     RegisterCustomToolbarControlFactory( SCH_ACTION_TOOLBAR_CONTROLS::currentVariant, variantSelectionCtrlFactory );
+@@ -301,6 +303,11 @@ void SCH_EDIT_FRAME::UpdateVariantSelectionCtrl( const wxArrayString& aVariantNa
+ 
+     // Add all variant names, a separator, and "Add New Variant..." at the end
+     wxArrayString contents = aVariantNames;
++
++    // The first is the schematic as it is, with no variant chosen
++    if( !contents.IsEmpty() )
++        contents[0] = _( "Variant: default" );
++
+     contents.Add( wxS( "---" ) );
+     contents.Add( _( "Add New Design Variant..." ) );
+ 
+@@ -332,9 +339,9 @@ void SCH_EDIT_FRAME::onVariantSelected( wxCommandEvent& aEvent )
+     if( selection == count - 1 )
+     {
+         // Restore previous selection before showing dialog
+-        int previousSelection = m_currentVariantCtrl->FindString(
+-                Schematic().GetCurrentVariant().IsEmpty() ? GetDefaultVariantName()
+-                                                          : Schematic().GetCurrentVariant() );
++        int previousSelection = Schematic().GetCurrentVariant().IsEmpty()
++                                        ? 0
++                                        : m_currentVariantCtrl->FindString( Schematic().GetCurrentVariant() );
+ 
+         if( previousSelection != wxNOT_FOUND )
+             m_currentVariantCtrl->SetSelection( previousSelection );
+@@ -346,9 +353,9 @@ void SCH_EDIT_FRAME::onVariantSelected( wxCommandEvent& aEvent )
+     // Separator line - ignore selection
+     if( selection == count - 2 )
+     {
+-        int previousSelection = m_currentVariantCtrl->FindString(
+-                Schematic().GetCurrentVariant().IsEmpty() ? GetDefaultVariantName()
+-                                                          : Schematic().GetCurrentVariant() );
++        int previousSelection = Schematic().GetCurrentVariant().IsEmpty()
++                                        ? 0
++                                        : m_currentVariantCtrl->FindString( Schematic().GetCurrentVariant() );
+ 
+         if( previousSelection != wxNOT_FOUND )
+             m_currentVariantCtrl->SetSelection( previousSelection );
+@@ -359,7 +366,7 @@ void SCH_EDIT_FRAME::onVariantSelected( wxCommandEvent& aEvent )
+     wxString selectedString = m_currentVariantCtrl->GetString( selection );
+     wxString selectedVariant;
+ 
+-    if( selectedString != GetDefaultVariantName() )
++    if( selection > 0 )
+         selectedVariant = selectedString;
+ 
+     Schematic().SetCurrentVariant( selectedVariant );
+@@ -474,21 +481,12 @@ void SCH_EDIT_FRAME::SetCurrentVariant( const wxString& aVariantName )
+     if( !m_currentVariantCtrl )
+         return;
+ 
+-    wxString name = aVariantName.IsEmpty() ? GetDefaultVariantName() : aVariantName;
+-
+-    int newSelection = m_currentVariantCtrl->FindString( name );
++    int newSelection = aVariantName.IsEmpty() ? 0 : m_currentVariantCtrl->FindString( aVariantName );
+ 
+     if( newSelection == wxNOT_FOUND )
+         return;
+ 
+-    int currentSelection = m_currentVariantCtrl->GetSelection();
+-
+-    wxString selectedString;
+-
+-    if( currentSelection != wxNOT_FOUND )
+-        selectedString = m_currentVariantCtrl->GetString( currentSelection );
+-
+-    if( selectedString != name )
++    if( m_currentVariantCtrl->GetSelection() != newSelection )
+     {
+         m_currentVariantCtrl->SetSelection( newSelection );
+         Schematic().SetCurrentVariant( aVariantName );
+diff --git a/pcbnew/toolbars_pcb_editor.cpp b/pcbnew/toolbars_pcb_editor.cpp
+index 0434a811c..e80fd82c0 100644
+--- a/pcbnew/toolbars_pcb_editor.cpp
++++ b/pcbnew/toolbars_pcb_editor.cpp
+@@ -514,6 +514,10 @@ void PCB_EDIT_FRAME::UpdateVariantSelectionCtrl()
+ 
+     wxArrayString variantNames = GetBoard()->GetVariantNamesForUI();
+ 
++    // The first is the board as it is, with no variant chosen
++    if( !variantNames.IsEmpty() )
++        variantNames[0] = _( "Variant: default" );
++
+     m_CurrentVariantCtrl->Set( variantNames );
+ 
+     int selectionIndex = 0;
+diff --git a/pcbnew/widgets/appearance_controls.cpp b/pcbnew/widgets/appearance_controls.cpp
+index 9c8209c23..7e0c76de9 100644
+--- a/pcbnew/widgets/appearance_controls.cpp
++++ b/pcbnew/widgets/appearance_controls.cpp
+@@ -29,6 +29,7 @@
+ #include <eda_list_dialog.h>
+ #include <string_utils.h>
+ #include <footprint_edit_frame.h>
++#include <kiplatform/ui.h>
+ #include <confirm.h>
+ #include <pcb_display_options.h>
+ #include <pcb_edit_frame.h>
+@@ -1696,7 +1697,30 @@ void APPEARANCE_CONTROLS::rebuildLayers()
+                 sizer->AddSpacer( 6 );
+                 sizer->Add( btn_visible, 0, wxALIGN_CENTER_VERTICAL | wxTOP, 2 );
+                 sizer->AddSpacer( 5 );
+-                sizer->Add( label, 1, wxALIGN_CENTER_VERTICAL | wxTOP, 2 );
++                sizer->Add( label, 0, wxALIGN_CENTER_VERTICAL | wxTOP, 2 );
++                sizer->AddStretchSpacer();
++
++                wxStaticText* note = new wxStaticText( panel, layer, aSetting->note );
++                note->SetForegroundColour( KIPLATFORM::UI::GetDialogBGColour().ChangeLightness(
++                        KIPLATFORM::UI::IsDarkTheme() ? 160 : 55 ) );
++                note->SetToolTip( aSetting->tooltip );
++                sizer->Add( note, 0, wxALIGN_CENTER_VERTICAL | wxTOP | wxRIGHT, 4 );
++
++                // Shown where there is room for the whole of it: never cut, and never over the name
++                panel->Bind( wxEVT_SIZE,
++                             [panel, sizer, label, note]( wxSizeEvent& aEvent )
++                             {
++                                 const int used = label->GetPosition().x + label->GetBestSize().x;
++                                 const bool fits = used + note->GetBestSize().x + 16 <= panel->GetClientSize().x;
++
++                                 if( fits != note->IsShown() )
++                                 {
++                                     note->Show( fits );
++                                     sizer->Layout();
++                                 }
++
++                                 aEvent.Skip();
++                             } );
+ 
+                 m_layersOuterSizer->Add( panel, 0, wxEXPAND, 0 );
+ 
+@@ -1705,11 +1729,13 @@ void APPEARANCE_CONTROLS::rebuildLayers()
+                 aSetting->ctl_visibility = btn_visible;
+                 aSetting->ctl_color      = swatch;
+                 aSetting->ctl_text       = label;
++                aSetting->ctl_note       = note;
+ 
+                 panel->Bind( wxEVT_LEFT_DOWN, &APPEARANCE_CONTROLS::onLayerLeftClick, this );
+                 indicator->Bind( wxEVT_LEFT_DOWN, &APPEARANCE_CONTROLS::onLayerLeftClick, this );
+                 swatch->Bind( wxEVT_LEFT_DOWN, &APPEARANCE_CONTROLS::onLayerLeftClick, this );
+                 label->Bind( wxEVT_LEFT_DOWN, &APPEARANCE_CONTROLS::onLayerLeftClick, this );
++                note->Bind( wxEVT_LEFT_DOWN, &APPEARANCE_CONTROLS::onLayerLeftClick, this );
+ 
+                 btn_visible->Bind( TOGGLE_CHANGED,
+                         [&]( wxCommandEvent& aEvent )
+@@ -1729,6 +1755,7 @@ void APPEARANCE_CONTROLS::rebuildLayers()
+                 swatch->Bind( wxEVT_RIGHT_DOWN, &APPEARANCE_CONTROLS::rightClickHandler, this );
+                 btn_visible->Bind( wxEVT_RIGHT_DOWN, &APPEARANCE_CONTROLS::rightClickHandler, this );
+                 label->Bind( wxEVT_RIGHT_DOWN, &APPEARANCE_CONTROLS::rightClickHandler, this );
++                note->Bind( wxEVT_RIGHT_DOWN, &APPEARANCE_CONTROLS::rightClickHandler, this );
+             };
+ 
+     auto updateLayer =
+@@ -1745,6 +1772,9 @@ void APPEARANCE_CONTROLS::rebuildLayers()
+                 aSetting->ctl_text->SetLabelText( aSetting->label );
+                 aSetting->ctl_text->SetId( layer );
+                 aSetting->ctl_text->SetToolTip( aSetting->tooltip );
++                aSetting->ctl_note->SetLabelText( aSetting->note );
++                aSetting->ctl_note->SetId( layer );
++                aSetting->ctl_note->SetToolTip( aSetting->tooltip );
+             };
+ 
+     // technical layers are shown in this order:
+@@ -1753,25 +1783,26 @@ void APPEARANCE_CONTROLS::rebuildLayers()
+     static const struct {
+         PCB_LAYER_ID layerId;
+         wxString     tooltip;
++        wxString     note;    // what the layer is for, in a word or two beside its name
+     } non_cu_seq[] = {
+-        { F_Adhes,          _HKI( "Adhesive on board's front" ) },
+-        { B_Adhes,          _HKI( "Adhesive on board's back" ) },
+-        { F_Paste,          _HKI( "Solder paste on board's front" ) },
+-        { B_Paste,          _HKI( "Solder paste on board's back" ) },
+-        { F_SilkS,          _HKI( "Silkscreen on board's front" ) },
+-        { B_SilkS,          _HKI( "Silkscreen on board's back" ) },
+-        { F_Mask,           _HKI( "Solder mask on board's front" ) },
+-        { B_Mask,           _HKI( "Solder mask on board's back" ) },
+-        { Dwgs_User,        _HKI( "Explanatory drawings" ) },
+-        { Cmts_User,        _HKI( "Explanatory comments" ) },
+-        { Eco1_User,        _HKI( "User defined meaning" ) },
+-        { Eco2_User,        _HKI( "User defined meaning" ) },
+-        { Edge_Cuts,        _HKI( "Board's perimeter definition" ) },
+-        { Margin,           _HKI( "Board's edge setback outline" ) },
+-        { F_CrtYd,          _HKI( "Footprint courtyards on board's front" ) },
+-        { B_CrtYd,          _HKI( "Footprint courtyards on board's back" ) },
+-        { F_Fab,            _HKI( "Footprint assembly on board's front" ) },
+-        { B_Fab,            _HKI( "Footprint assembly on board's back" ) },
++        { F_Adhes,          _HKI( "Adhesive on board's front" ), _HKI( "glue, front" ) },
++        { B_Adhes,          _HKI( "Adhesive on board's back" ), _HKI( "glue, back" ) },
++        { F_Paste,          _HKI( "Solder paste on board's front" ), _HKI( "solder paste, front" ) },
++        { B_Paste,          _HKI( "Solder paste on board's back" ), _HKI( "solder paste, back" ) },
++        { F_SilkS,          _HKI( "Silkscreen on board's front" ), _HKI( "printed text, front" ) },
++        { B_SilkS,          _HKI( "Silkscreen on board's back" ), _HKI( "printed text, back" ) },
++        { F_Mask,           _HKI( "Solder mask on board's front" ), _HKI( "solder mask, front" ) },
++        { B_Mask,           _HKI( "Solder mask on board's back" ), _HKI( "solder mask, back" ) },
++        { Dwgs_User,        _HKI( "Explanatory drawings" ), _HKI( "drawings" ) },
++        { Cmts_User,        _HKI( "Explanatory comments" ), _HKI( "comments" ) },
++        { Eco1_User,        _HKI( "User defined meaning" ), _HKI( "free use" ) },
++        { Eco2_User,        _HKI( "User defined meaning" ), _HKI( "free use" ) },
++        { Edge_Cuts,        _HKI( "Board's perimeter definition" ), _HKI( "board outline" ) },
++        { Margin,           _HKI( "Board's edge setback outline" ), _HKI( "edge margin" ) },
++        { F_CrtYd,          _HKI( "Footprint courtyards on board's front" ), _HKI( "room of parts, front" ) },
++        { B_CrtYd,          _HKI( "Footprint courtyards on board's back" ), _HKI( "room of parts, back" ) },
++        { F_Fab,            _HKI( "Footprint assembly on board's front" ), _HKI( "assembly drawing, front" ) },
++        { B_Fab,            _HKI( "Footprint assembly on board's back" ), _HKI( "assembly drawing, back" ) },
+         { User_1,           _HKI( "User defined layer 1" ) },
+         { User_2,           _HKI( "User defined layer 2" ) },
+         { User_3,           _HKI( "User defined layer 3" ) },
+@@ -1860,12 +1891,13 @@ void APPEARANCE_CONTROLS::rebuildLayers()
+     for( PCB_LAYER_ID layer : enabled.CuStack() )
+     {
+         wxString dsc;
++        wxString note;
+ 
+         switch( layer )
+         {
+-            case F_Cu: dsc = _( "Front copper layer" ); break;
+-            case B_Cu: dsc = _( "Back copper layer" );  break;
+-            default:   dsc = _( "Inner copper layer" ); break;
++            case F_Cu: dsc = _( "Front copper layer" ); note = _( "copper, front" ); break;
++            case B_Cu: dsc = _( "Back copper layer" );  note = _( "copper, back" );  break;
++            default:   dsc = _( "Inner copper layer" ); note = _( "copper, inner" ); break;
+         }
+ 
+         std::unique_ptr<APPEARANCE_SETTING>& setting = *layer_it;
+@@ -1873,6 +1905,7 @@ void APPEARANCE_CONTROLS::rebuildLayers()
+         setting->label = board->GetLayerName( layer );
+         setting->id = layer;
+         setting->tooltip = dsc;
++        setting->note = note;
+ 
+         if( setting->ctl_panel == nullptr )
+             appendLayer( setting );
+@@ -1917,6 +1950,7 @@ void APPEARANCE_CONTROLS::rebuildLayers()
+         // Because non_cu_seq is created static, we must explicitly call wxGetTranslation for
+         // texts which are internationalized
+         setting->tooltip = wxGetTranslation( entry.tooltip );
++        setting->note = entry.note.IsEmpty() ? wxString() : wxGetTranslation( entry.note );
+ 
+         if( setting->ctl_panel == nullptr )
+             appendLayer( setting );
+diff --git a/pcbnew/widgets/appearance_controls.h b/pcbnew/widgets/appearance_controls.h
+index a12859898..f2e71ad49 100644
+--- a/pcbnew/widgets/appearance_controls.h
++++ b/pcbnew/widgets/appearance_controls.h
+@@ -151,6 +151,7 @@ public:
+         int      id;
+         wxString label;
+         wxString tooltip;
++        wxString note;                    ///< What a layer is for, beside its name
+         bool     visible;
+         bool     can_control_opacity;
+         bool     can_control_visibility;
+@@ -161,6 +162,7 @@ public:
+         BITMAP_TOGGLE*  ctl_visibility;
+         COLOR_SWATCH*   ctl_color;
+         wxStaticText*   ctl_text;
++        wxStaticText*   ctl_note = nullptr;
+         wxSlider*       ctl_opacity;
+ 
+         APPEARANCE_SETTING( const wxString& aLabel, int aId,
+diff --git a/translation/pofiles/ja.po b/translation/pofiles/ja.po
+index 76b8bd261..61d2f3ba0 100644
+--- a/translation/pofiles/ja.po
++++ b/translation/pofiles/ja.po
+@@ -3969,7 +3969,7 @@ msgstr "キャンセル"
+ 
+ #: common/dialogs/git/dialog_git_commit.cpp:163
+ msgid "C&ommit"
+-msgstr "コミット(&o)"
++msgstr "コミット(&O)"
+ 
+ #: common/dialogs/git/dialog_git_commit.cpp:194
+ msgid "Commit message cannot be empty"
+@@ -5058,7 +5058,7 @@ msgstr "使用されているすべてのフォントのコピーを保存する
+ 
+ #: common/dialogs/panel_embedded_files_base.cpp:82
+ msgid "&Export..."
+-msgstr "エクスポート(&e)..."
++msgstr "エクスポート(&E)..."
+ 
+ #: common/dialogs/panel_gal_options_base.cpp:17
+ #: common/widgets/gal_options_panel_base.cpp:17
+@@ -10194,7 +10194,7 @@ msgstr ""
+ 
+ #: common/startwizard/startwizard.cpp:113
+ msgid "For help, please visit "
+-msgstr "ヘルプです、ぜひご覧ください "
++msgstr "使い方の説明はこちら: "
+ 
+ #: common/startwizard/startwizard.cpp:187
+ msgid "KiCad Setup"
+@@ -15642,7 +15642,7 @@ msgstr "ピン名 (&N):"
+ 
+ #: eeschema/dialogs/dialog_pin_properties_base.cpp:51
+ msgid "Pin num&ber:"
+-msgstr "ピン番号(&b):"
++msgstr "ピン番号(&B):"
+ 
+ #: eeschema/dialogs/dialog_pin_properties_base.cpp:53
+ msgid "Pin number: 1 to 4 ASCII letters and/or digits"
+@@ -15666,7 +15666,7 @@ msgstr "ピン名の文字サイズ (&A):"
+ 
+ #: eeschema/dialogs/dialog_pin_properties_base.cpp:90
+ msgid "Number text si&ze:"
+-msgstr "番号の文字サイズ(&z):"
++msgstr "番号の文字サイズ(&Z):"
+ 
+ #: eeschema/dialogs/dialog_pin_properties_base.cpp:97
+ msgid "Electrical type:"
+@@ -15683,7 +15683,7 @@ msgstr "グラフィック スタイル:"
+ #: eeschema/dialogs/dialog_pin_properties_base.cpp:154
+ #: eeschema/dialogs/dialog_shape_properties_base.cpp:251
+ msgid "Common to all &units in symbol"
+-msgstr "シンボル内のすべてのユニットで共通化 (&u)"
++msgstr "シンボル内のすべてのユニットで共通化 (&U)"
+ 
+ #: eeschema/dialogs/dialog_pin_properties_base.cpp:157
+ #: eeschema/dialogs/dialog_shape_properties_base.cpp:254
+@@ -16146,7 +16146,7 @@ msgstr "向き:"
+ 
+ #: eeschema/dialogs/dialog_sch_find_base.cpp:61
+ msgid "F&orward"
+-msgstr "前へ (&o)"
++msgstr "前へ (&O)"
+ 
+ #: eeschema/dialogs/dialog_sch_find_base.cpp:66
+ msgid "&Backward"
+@@ -16168,7 +16168,7 @@ msgstr "正規表現"
+ 
+ #: eeschema/dialogs/dialog_sch_find_base.cpp:93
+ msgid "Search pin &names and numbers"
+-msgstr "ピン名と番号を検索 (&n)"
++msgstr "ピン名と番号を検索 (&N)"
+ 
+ #: eeschema/dialogs/dialog_sch_find_base.cpp:96
+ #: pcbnew/dialogs/dialog_find_base.cpp:92
+@@ -16177,11 +16177,11 @@ msgstr "非表示フィールドを含める(&H)"
+ 
+ #: eeschema/dialogs/dialog_sch_find_base.cpp:99
+ msgid "Search the current &sheet only"
+-msgstr "現在のシートのみを検索 (&s)"
++msgstr "現在のシートのみを検索 (&S)"
+ 
+ #: eeschema/dialogs/dialog_sch_find_base.cpp:102
+ msgid "Search the current selection &only"
+-msgstr "現在の選択範囲のみを検索 (&o)"
++msgstr "現在の選択範囲のみを検索 (&O)"
+ 
+ #: eeschema/dialogs/dialog_sch_find_base.cpp:105
+ msgid "Replace matches in reference designators"
+@@ -16190,7 +16190,7 @@ msgstr "一致したリファレンス指定子の置換"
+ #: eeschema/dialogs/dialog_sch_find_base.cpp:110
+ #: pcbnew/dialogs/dialog_find_base.cpp:88
+ msgid "Search &net names"
+-msgstr "ネット名を検索(&n)"
++msgstr "ネット名を検索(&N)"
+ 
+ #: eeschema/dialogs/dialog_sch_find_base.cpp:152
+ #: pcbnew/dialogs/dialog_find_base.cpp:145
+@@ -18112,7 +18112,7 @@ msgstr "デフォルトのフォント:"
+ #: eeschema/dialogs/panel_eeschema_display_options_base.cpp:110
+ #: eeschema/dialogs/panel_sym_display_options_base.cpp:35
+ msgid "S&how hidden pins"
+-msgstr "非表示ピンを表示 (&h)"
++msgstr "非表示ピンを表示 (&H)"
+ 
+ #: eeschema/dialogs/panel_eeschema_display_options_base.cpp:113
+ #: eeschema/dialogs/panel_sym_display_options_base.cpp:38
+@@ -18153,7 +18153,7 @@ msgstr "ピン代替モードのインジケータアイコンを表示"
+ 
+ #: eeschema/dialogs/panel_eeschema_display_options_base.cpp:147
+ msgid "Show page limi&ts"
+-msgstr "ページの境界を表示 (&t)"
++msgstr "ページの境界を表示 (&T)"
+ 
+ #: eeschema/dialogs/panel_eeschema_display_options_base.cpp:157
+ #: pcbnew/dialogs/panel_display_options_base.cpp:138
+@@ -18380,15 +18380,15 @@ msgstr "シンボル フィールドを自動配置"
+ 
+ #: eeschema/dialogs/panel_eeschema_editing_options_base.cpp:291
+ msgid "A&utomatically place symbol fields"
+-msgstr "シンボル フィールドを自動配置 (&u)"
++msgstr "シンボル フィールドを自動配置 (&U)"
+ 
+ #: eeschema/dialogs/panel_eeschema_editing_options_base.cpp:294
+ msgid "A&llow field autoplace to change justification"
+-msgstr "揃えの変更によるフィールドの自動配置を許可 (&l)"
++msgstr "揃えの変更によるフィールドの自動配置を許可 (&L)"
+ 
+ #: eeschema/dialogs/panel_eeschema_editing_options_base.cpp:297
+ msgid "Al&ways align autoplaced fields to the 50 mil grid"
+-msgstr "常に 50 mil グリッドへ自動配置フィールドを整列 (&w)"
++msgstr "常に 50 mil グリッドへ自動配置フィールドを整列 (&W)"
+ 
+ #: eeschema/dialogs/panel_eeschema_editing_options_base.cpp:306
+ #: eeschema/dialogs/panel_sym_editing_options_base.cpp:101
+@@ -18790,11 +18790,11 @@ msgstr "テーマを使用:"
+ 
+ #: eeschema/dialogs/panel_sym_display_options_base.cpp:41
+ msgid "Show pin &electrical type"
+-msgstr "ピンのエレクトリカル タイプを表示 (&e)"
++msgstr "ピンのエレクトリカル タイプを表示 (&E)"
+ 
+ #: eeschema/dialogs/panel_sym_display_options_base.cpp:45
+ msgid "Show pin &alternate mode indicator icons"
+-msgstr "ピン代替モードのインジケータを表示(&a)"
++msgstr "ピン代替モードのインジケータを表示(&A)"
+ 
+ #: eeschema/dialogs/panel_sym_editing_options_base.cpp:36
+ msgid "&Default line width:"
+@@ -18810,15 +18810,15 @@ msgstr ""
+ 
+ #: eeschema/dialogs/panel_sym_editing_options_base.cpp:62
+ msgid "D&efault pin length:"
+-msgstr "デフォルトのピン長さ (&e):"
++msgstr "デフォルトのピン長さ (&E):"
+ 
+ #: eeschema/dialogs/panel_sym_editing_options_base.cpp:73
+ msgid "De&fault pin number size:"
+-msgstr "デフォルトのピン番号サイズ (&f):"
++msgstr "デフォルトのピン番号サイズ (&F):"
+ 
+ #: eeschema/dialogs/panel_sym_editing_options_base.cpp:84
+ msgid "Def&ault pin name size:"
+-msgstr "デフォルトのピン名サイズ (&a):"
++msgstr "デフォルトのピン名サイズ (&A):"
+ 
+ #: eeschema/dialogs/panel_sym_editing_options_base.cpp:116
+ msgid "&Pitch of repeated pins:"
+@@ -19120,7 +19120,7 @@ msgstr "ネット ナビゲーター"
+ #: pcbnew/footprint_edit_frame.cpp:251 pcbnew/footprint_edit_frame.cpp:1048
+ #: pcbnew/pcb_edit_frame.cpp:363 pcbnew/pcb_edit_frame.cpp:2042
+ msgid "Selection Filter"
+-msgstr "フィルター選択"
++msgstr "選択フィルター"
+ 
+ #: eeschema/eeschema_settings.cpp:137 eeschema/menubar.cpp:187
+ #: eeschema/sch_edit_frame.cpp:2071 eeschema/sch_edit_frame.cpp:2077
+@@ -20227,7 +20227,7 @@ msgstr "ツール (&T)"
+ #: pagelayout_editor/menubar.cpp:158 pcbnew/menubar_footprint_editor.cpp:253
+ #: pcbnew/menubar_pcb_editor.cpp:486
+ msgid "P&references"
+-msgstr "設定 (&r)"
++msgstr "設定 (&R)"
+ 
+ #: eeschema/net_navigator.cpp:65
+ #, c-format
+@@ -31347,7 +31347,7 @@ msgstr "KiCad の新しいバージョンが利用可能です!"
+ 
+ #: kicad/dialogs/dialog_update_notice_base.cpp:52
+ msgid "&Skip This Version"
+-msgstr "このバージョンをスキップ(&s)"
++msgstr "このバージョンをスキップ(&S)"
+ 
+ #: kicad/dialogs/dialog_update_notice_base.cpp:53
+ msgid ""
+@@ -31359,7 +31359,7 @@ msgstr ""
+ 
+ #: kicad/dialogs/dialog_update_notice_base.cpp:60
+ msgid "&Remind Me Later"
+-msgstr "あとで通知(&r)"
++msgstr "あとで通知(&R)"
+ 
+ #: kicad/dialogs/dialog_update_notice_base.cpp:61
+ msgid ""
+@@ -31371,7 +31371,7 @@ msgstr ""
+ 
+ #: kicad/dialogs/dialog_update_notice_base.cpp:65
+ msgid "&View Details"
+-msgstr "詳細を表示(&v)"
++msgstr "詳細を表示(&V)"
+ 
+ #: kicad/dialogs/dialog_update_notice_base.cpp:66
+ msgid "Launch a web browser to the release announcements page."
+@@ -31379,7 +31379,7 @@ msgstr "Web ブラウザを起動してリリース情報ページを表示し
+ 
+ #: kicad/dialogs/dialog_update_notice_base.cpp:70
+ msgid "Open &Downloads Page"
+-msgstr "ダウンロード ページを表示(&d)"
++msgstr "ダウンロード ページを表示(&D)"
+ 
+ #: kicad/dialogs/dialog_update_notice_base.cpp:71
+ msgid "Go to the platform appropriate downloads page."
+@@ -37920,7 +37920,7 @@ msgstr "クリーンアップの前後でゾーンを塗り直す"
+ 
+ #: pcbnew/dialogs/dialog_cleanup_tracks_and_vias_base.cpp:33
+ msgid "Delete &tracks connecting different nets"
+-msgstr "異なったネットに接続されている配線を削除 (&t)"
++msgstr "異なったネットに接続されている配線を削除 (&T)"
+ 
+ #: pcbnew/dialogs/dialog_cleanup_tracks_and_vias_base.cpp:34
+ msgid ""
+@@ -39739,35 +39739,35 @@ msgstr "VRML エクスポート オプション"
+ 
+ #: pcbnew/dialogs/dialog_filter_selection_base.cpp:30
+ msgid "Include &footprints"
+-msgstr "フットプリントを含む (&f)"
++msgstr "フットプリントを含む (&F)"
+ 
+ #: pcbnew/dialogs/dialog_filter_selection_base.cpp:33
+ msgid "Include t&ext items"
+-msgstr "文字アイテムを含む (&e)"
++msgstr "文字アイテムを含む (&E)"
+ 
+ #: pcbnew/dialogs/dialog_filter_selection_base.cpp:36
+ msgid "Include &locked footprints"
+-msgstr "ロックされているフットプリントを含む (&l)"
++msgstr "ロックされているフットプリントを含む (&L)"
+ 
+ #: pcbnew/dialogs/dialog_filter_selection_base.cpp:39
+ msgid "Include &drawings"
+-msgstr "線画を含む (&d)"
++msgstr "線画を含む (&D)"
+ 
+ #: pcbnew/dialogs/dialog_filter_selection_base.cpp:42
+ msgid "Include &tracks"
+-msgstr "配線を含む (&t)"
++msgstr "配線を含む (&T)"
+ 
+ #: pcbnew/dialogs/dialog_filter_selection_base.cpp:45
+ msgid "Include &board outline layer"
+-msgstr "基板外形レイヤーを含む (&b)"
++msgstr "基板外形レイヤーを含む (&B)"
+ 
+ #: pcbnew/dialogs/dialog_filter_selection_base.cpp:48
+ msgid "Include &vias"
+-msgstr "ビアを含む(&v)"
++msgstr "ビアを含む(&V)"
+ 
+ #: pcbnew/dialogs/dialog_filter_selection_base.cpp:51
+ msgid "Include &zones"
+-msgstr "ゾーンを含む (&z)"
++msgstr "ゾーンを含む (&Z)"
+ 
+ #: pcbnew/dialogs/dialog_filter_selection_base.h:56
+ msgid "Filter Selected Items"
+@@ -39818,15 +39818,15 @@ msgstr "フットプリントのリファレンス指定子を検索(&D)"
+ 
+ #: pcbnew/dialogs/dialog_find_base.cpp:80
+ msgid "Search DRC &markers"
+-msgstr "DRC マーカーを検索(&m)"
++msgstr "DRC マーカーを検索(&M)"
+ 
+ #: pcbnew/dialogs/dialog_find_base.cpp:84
+ msgid "Search footprint &values"
+-msgstr "フットプリントの値を検索(&v)"
++msgstr "フットプリントの値を検索(&V)"
+ 
+ #: pcbnew/dialogs/dialog_find_base.cpp:98
+ msgid "Search &other text items"
+-msgstr "他のテキスト アイテムを検索(&o)"
++msgstr "他のテキスト アイテムを検索(&O)"
+ 
+ #: pcbnew/dialogs/dialog_find_base.cpp:119
+ msgid "Restart Search"
+@@ -43902,7 +43902,7 @@ msgstr "選択対象のみ(&S)"
+ 
+ #: pcbnew/dialogs/dialog_unused_pad_layers_base.cpp:36
+ msgid "Keep &outside layers"
+-msgstr "外側のレイヤーを維持(&o)"
++msgstr "外側のレイヤーを維持(&O)"
+ 
+ #: pcbnew/dialogs/dialog_unused_pad_layers_base.h:57
+ msgid "Unused Pads"
+@@ -50659,7 +50659,7 @@ msgstr "外部プラグイン"
+ 
+ #: pcbnew/menubar_pcb_editor.cpp:483
+ msgid "Ro&ute"
+-msgstr "配線 (&u)"
++msgstr "配線 (&U)"
+ 
+ #: pcbnew/microwave/microwave_footprint.cpp:57
+ msgid "Gap Size:"
+@@ -59935,7 +59935,7 @@ msgstr "説明用のコメント"
+ #: pcbnew/widgets/appearance_controls.cpp:1767
+ #: pcbnew/widgets/appearance_controls.cpp:1768
+ msgid "User defined meaning"
+-msgstr "ユーザー設計変更指示の意図"
++msgstr "使い道を自由に決められるレイヤー"
+ 
+ #: pcbnew/widgets/appearance_controls.cpp:1769
+ msgid "Board's perimeter definition"
+@@ -59943,7 +59943,7 @@ msgstr "基板外形の定義"
+ 
+ #: pcbnew/widgets/appearance_controls.cpp:1770
+ msgid "Board's edge setback outline"
+-msgstr "基板の辺をアウトライン内へ後退させる"
++msgstr "基板の外形から内側へ取る余白の線"
+ 
+ #: pcbnew/widgets/appearance_controls.cpp:1771
+ msgid "Footprint courtyards on board's front"
+@@ -60934,6 +60934,93 @@ msgstr "子プロセスを作成できませんでした"
+ msgid "Could not create user scripting path %s."
+ msgstr "ユーザー スクリプト パス %s を作成できませんでした。"
+ 
++msgid "Variant: default"
++msgstr "バリアント: 標準"
++
++msgid "copper, front"
++msgstr "銅箔（表）"
++
++msgid "copper, back"
++msgstr "銅箔（裏）"
++
++msgid "copper, inner"
++msgstr "銅箔（内層）"
++
++msgid "glue, front"
++msgstr "接着剤（表）"
++
++msgid "glue, back"
++msgstr "接着剤（裏）"
++
++msgid "solder paste, front"
++msgstr "クリームはんだ（表）"
++
++msgid "solder paste, back"
++msgstr "クリームはんだ（裏）"
++
++msgid "printed text, front"
++msgstr "文字の印刷（表）"
++
++msgid "printed text, back"
++msgstr "文字の印刷（裏）"
++
++msgid "solder mask, front"
++msgstr "レジスト（表）"
++
++msgid "solder mask, back"
++msgstr "レジスト（裏）"
++
++msgid "drawings"
++msgstr "説明の図"
++
++msgid "comments"
++msgstr "説明の文"
++
++msgid "free use"
++msgstr "自由に使う"
++
++msgid "board outline"
++msgstr "基板の外形"
++
++msgid "edge margin"
++msgstr "外形からの余白"
++
++msgid "room of parts, front"
++msgstr "部品の占有範囲（表）"
++
++msgid "room of parts, back"
++msgstr "部品の占有範囲（裏）"
++
++msgid "assembly drawing, front"
++msgstr "組立図（表）"
++
++msgid "assembly drawing, back"
++msgstr "組立図（裏）"
++
++msgid "Click an item on the canvas:\nits values are shown here\nand can be changed."
++msgstr "図の中の物をクリックすると、\nその値がここに出て、直せます。"
++
++msgid "Ask the AI"
++msgstr "AI に頼む"
++
++msgid "Ask the AI about this board, or to change it"
++msgstr "この基板について AI にたずねる・直してもらう"
++
++msgid "Show/hide the line at the foot where the AI is asked"
++msgstr "下の「AI に頼む」欄を出す・隠す"
++
++msgid "AI Chat"
++msgstr "AI に頼む欄"
++
++msgid "< &Back"
++msgstr "< 戻る(&B)"
++
++msgid "&Next >"
++msgstr "次へ(&N) >"
++
++msgid "&Finish"
++msgstr "完了(&F)"
++
+ #~ msgid "Library not found in library table"
+ #~ msgstr "ライブラリ テーブルにライブラリが見つかりません"
+ 

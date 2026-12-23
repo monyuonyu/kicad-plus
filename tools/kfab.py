@@ -37,7 +37,7 @@ kfab: 発注前の確認と、基板屋への入稿データ(kicad-plus fab。20
   4 = 書き出しに失敗した(kicad-cli の失敗・要る層が出ない・書けない場所)。zip は作らない
   3・4 で同じ名前の zip が前からあれば消さずに残し、「前に作った物」と標準エラーで知らせる(JSON は old_zip)
 """
-import argparse, concurrent.futures, csv, json, os, re, shutil, subprocess, sys, tempfile, zipfile
+import argparse, collections, concurrent.futures, csv, json, os, re, shutil, subprocess, sys, tempfile, zipfile
 try:
     import jaargs  # noqa: F401  argparse の誤り・見出しを日本語に(tools/jaargs.py)
 except ImportError:
@@ -45,10 +45,10 @@ except ImportError:
 from pathlib import Path
 
 import oserr
-import sx
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import kdrc  # noqa: E402
 import kinds  # noqa: E402
 import kwork  # noqa: E402
 
@@ -63,24 +63,21 @@ def plot_params(text):
     return m.group(1) if m else ""
 
 
-def checks(board, text):
+def checks(board, text, tree):
     """発注前の確認 → [{"kind", "message"}]"""
     found = []
     if not re.search(r'\(layers? "?Edge\.Cuts"?\)', text):
         found.append({"kind": "no_outline", "message": "基板の外形(Edge.Cuts)の線が無い(kicad-plus finish outline <基板> で引く)"})
     if not re.search(r"^\s*\((?:pad|segment|arc|via|zone)\s", text, re.M):
         found.append({"kind": "empty", "message": "基板に部品も配線もベタも無い(このまま頼むと、銅の無い板が届く)"})
-    r = subprocess.run([sys.executable, str(HERE / "kdrc.py"), str(board), "--stale", "--json"], capture_output=True, text=True)
     try:
-        d = json.loads(r.stdout)
-    except ValueError:
-        found.append({"kind": "drc_failed", "message": "DRC を実行できなかった: " + (r.stderr or r.stdout).strip()[-300:]})
+        d, stale, _, _ = kdrc.examine(board, stale=True, tree=tree)
+    except kdrc.DrcFailed as e:
+        found.append({"kind": "drc_failed", "message": f"DRC を実行できなかった: {str(e)[-300:]}"})
     else:
-        stale = d.get("strict", [])
         for s in stale:
             found.append({"kind": "stale_zone_fill", "message": s["description"].split("（", 1)[0]
                           + f"(kicad-plus finish fill {board} で塗り直してから)"})
-        d["problems"] = d.get("problems", 0) - len(stale)
         away = [v for v in d.get("violations", []) if v["type"] == "outside_board"]
         if away:
             for cut in (False, True):
@@ -92,23 +89,19 @@ def checks(board, text):
                                   + ("(外形の線が二重になっていないか確かめる。作り直すなら kicad-plus finish outline <基板> --replace)" if cut
                                      else "(kicad-plus route <基板> - で place <部品> x,y か auto)")})
         d["violations"] = [v for v in d.get("violations", []) if v["type"] != "outside_board"]
-        d["problems"] -= len(away)
-        if d["problems"] > 0:
-            count = {}
-            for v in d.get("violations", []) + d.get("schematic_parity", []):
-                if v["type"] not in d.get("noise_types", []):
-                    count[v["type"]] = count.get(v["type"], 0) + 1
+        bad = kdrc.troubles(d)
+        if bad:
+            count = collections.Counter(v["type"] for v in d["violations"] + d.get("schematic_parity", [])
+                                        if v["type"] not in kdrc.NOISE)
             if d.get("unconnected_items"):
                 count["未配線"] = len(d["unconnected_items"])
-            found.append({"kind": "drc", "message": f"DRC の要確認 {d['problems']} 件: "
+            found.append({"kind": "drc", "message": f"DRC の要確認 {len(bad)} 件: "
                           + "、".join(f"{kinds.heading(k)} {n} 件" for k, n in sorted(count.items())) + "(kicad-plus drc で場所を)"})
     return found
 
 
-def hints(board, text):
+def hints(board, tree):
     """発注を止めるほどではないが、知らせておくこと → [{"kind", "message"}]。端子の間を抜くために一部だけ細くするのは普通なので止めない"""
-    import kdrc
-    tree = kdrc.sx.parse(text, board)
     kdrc.load_net_names(tree)
     narrow, _ = kdrc.narrow_tracks(tree, board.with_suffix(".kicad_pro"))
     if not narrow:
@@ -282,10 +275,10 @@ def main():
         print(f"--name は英数字と _ . - だけ: {a.name}", file=sys.stderr)
         return EXIT_USAGE
     out, out_note = output_path(board, a.output, a.name)
-    kwork.need_board(board)  # (壊れていれば、確認を並べる前に終わる)
+    tree = kwork.need_board(board)  # (壊れていれば、確認を並べる前に終わる)
     text = board.read_text(encoding="utf-8")
-    found = checks(board, text)
-    hint = hints(board, text)
+    found = checks(board, text, tree)
+    hint = hints(board, tree)
     result = {"board": str(board), "checks": found, "hints": hint, "written": None, "error": None}
     error = None
     if not a.check_only and (not found or a.force):

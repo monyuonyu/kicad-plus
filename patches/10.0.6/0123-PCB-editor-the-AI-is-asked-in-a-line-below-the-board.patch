@@ -1,0 +1,3435 @@
+From d0f04af48547f69dffed69d943312b0dde73e3e3 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 23 Dec 2026 09:37:42 +0900
+Subject: [PATCH] PCB editor: the AI is asked in a line below the board, and
+ answers there
+
+The panel at the side is gone. One line below the canvas, always there; the
+conversation opens above it and folds away with Esc. Tables, code and lists are
+drawn as such, the answer appears as it is written, and code to be run is shown
+and approved in the conversation instead of a dialog.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ common/CMakeLists.txt                         |    1 +
+ common/bitmap_info.cpp                        |   10 +
+ common/widgets/ai_chat_view.cpp               | 1347 +++++++++++++++++
+ include/bitmaps/bitmaps_list.h                |    1 +
+ include/widgets/ai_chat_view.h                |  250 +++
+ pcbnew/pcb_edit_frame.cpp                     |   18 +-
+ pcbnew/pcb_edit_frame.h                       |    6 +-
+ pcbnew/pcbnew_settings.cpp                    |    6 +
+ pcbnew/pcbnew_settings.h                      |    2 +
+ pcbnew/toolbars_pcb_editor.cpp                |   43 +-
+ pcbnew/tools/board_editor_control.cpp         |    8 +
+ pcbnew/tools/board_editor_control.h           |    1 +
+ pcbnew/tools/pcb_actions.cpp                  |   11 +-
+ pcbnew/tools/pcb_actions.h                    |    1 +
+ pcbnew/widgets/panel_ai_chat.cpp              |  619 ++++----
+ pcbnew/widgets/panel_ai_chat.h                |   51 +-
+ resources/bitmaps_png/CMakeLists.txt          |    1 +
+ resources/bitmaps_png/png/ai_chat_16.png      |  Bin 0 -> 479 bytes
+ resources/bitmaps_png/png/ai_chat_24.png      |  Bin 0 -> 717 bytes
+ resources/bitmaps_png/png/ai_chat_32.png      |  Bin 0 -> 992 bytes
+ resources/bitmaps_png/png/ai_chat_48.png      |  Bin 0 -> 1440 bytes
+ resources/bitmaps_png/png/ai_chat_64.png      |  Bin 0 -> 2032 bytes
+ resources/bitmaps_png/png/ai_chat_dark_16.png |  Bin 0 -> 494 bytes
+ resources/bitmaps_png/png/ai_chat_dark_24.png |  Bin 0 -> 733 bytes
+ resources/bitmaps_png/png/ai_chat_dark_32.png |  Bin 0 -> 1004 bytes
+ resources/bitmaps_png/png/ai_chat_dark_48.png |  Bin 0 -> 1474 bytes
+ resources/bitmaps_png/png/ai_chat_dark_64.png |  Bin 0 -> 2067 bytes
+ .../bitmaps_png/sources/dark/ai_chat.svg      |    6 +
+ .../bitmaps_png/sources/light/ai_chat.svg     |    6 +
+ scripting/kicad_ai/bridge.py                  |   22 +-
+ 30 files changed, 2035 insertions(+), 375 deletions(-)
+ create mode 100644 common/widgets/ai_chat_view.cpp
+ create mode 100644 include/widgets/ai_chat_view.h
+ create mode 100644 resources/bitmaps_png/png/ai_chat_16.png
+ create mode 100644 resources/bitmaps_png/png/ai_chat_24.png
+ create mode 100644 resources/bitmaps_png/png/ai_chat_32.png
+ create mode 100644 resources/bitmaps_png/png/ai_chat_48.png
+ create mode 100644 resources/bitmaps_png/png/ai_chat_64.png
+ create mode 100644 resources/bitmaps_png/png/ai_chat_dark_16.png
+ create mode 100644 resources/bitmaps_png/png/ai_chat_dark_24.png
+ create mode 100644 resources/bitmaps_png/png/ai_chat_dark_32.png
+ create mode 100644 resources/bitmaps_png/png/ai_chat_dark_48.png
+ create mode 100644 resources/bitmaps_png/png/ai_chat_dark_64.png
+ create mode 100644 resources/bitmaps_png/sources/dark/ai_chat.svg
+ create mode 100644 resources/bitmaps_png/sources/light/ai_chat.svg
+
+diff --git a/common/CMakeLists.txt b/common/CMakeLists.txt
+index 64054c1e9..dedb63207 100644
+--- a/common/CMakeLists.txt
++++ b/common/CMakeLists.txt
+@@ -599,6 +599,7 @@ endif()
+ 
+ set( COMMON_WIDGET_SRCS
+     widgets/app_progress_dialog.cpp
++    widgets/ai_chat_view.cpp
+     widgets/wx_bitmap_combobox.cpp
+     widgets/bitmap_toggle.cpp
+     widgets/button_row_panel.cpp
+diff --git a/common/bitmap_info.cpp b/common/bitmap_info.cpp
+index 3db174af2..81a6e18a0 100644
+--- a/common/bitmap_info.cpp
++++ b/common/bitmap_info.cpp
+@@ -403,6 +403,7 @@ void BuildBitmapInfo( std::unordered_map<BITMAPS, std::vector<BITMAP_INFO>>& aBi
+     aBitmapInfoCache[BITMAPS::add_library].emplace_back( BITMAPS::add_library, wxT( "add_library_24.png" ), 24, wxT( "light" ) );
+     aBitmapInfoCache[BITMAPS::add_line2bus].emplace_back( BITMAPS::add_line2bus, wxT( "add_line2bus_24.png" ), 24, wxT( "light" ) );
+     aBitmapInfoCache[BITMAPS::add_line_label].emplace_back( BITMAPS::add_line_label, wxT( "add_line_label_24.png" ), 24, wxT( "light" ) );
++    aBitmapInfoCache[BITMAPS::ai_chat].emplace_back( BITMAPS::ai_chat, wxT( "ai_chat_24.png" ), 24, wxT( "light" ) );
+     aBitmapInfoCache[BITMAPS::add_line].emplace_back( BITMAPS::add_line, wxT( "add_line_24.png" ), 24, wxT( "light" ) );
+     aBitmapInfoCache[BITMAPS::add_orthogonal_dimension].emplace_back( BITMAPS::add_orthogonal_dimension, wxT( "add_orthogonal_dimension_24.png" ), 24, wxT( "light" ) );
+     aBitmapInfoCache[BITMAPS::add_pcb_target].emplace_back( BITMAPS::add_pcb_target, wxT( "add_pcb_target_24.png" ), 24, wxT( "light" ) );
+@@ -846,6 +847,7 @@ void BuildBitmapInfo( std::unordered_map<BITMAPS, std::vector<BITMAP_INFO>>& aBi
+     aBitmapInfoCache[BITMAPS::add_library].emplace_back( BITMAPS::add_library, wxT( "add_library_dark_24.png" ), 24, wxT( "dark" ) );
+     aBitmapInfoCache[BITMAPS::add_line2bus].emplace_back( BITMAPS::add_line2bus, wxT( "add_line2bus_dark_24.png" ), 24, wxT( "dark" ) );
+     aBitmapInfoCache[BITMAPS::add_line_label].emplace_back( BITMAPS::add_line_label, wxT( "add_line_label_dark_24.png" ), 24, wxT( "dark" ) );
++    aBitmapInfoCache[BITMAPS::ai_chat].emplace_back( BITMAPS::ai_chat, wxT( "ai_chat_dark_24.png" ), 24, wxT( "dark" ) );
+     aBitmapInfoCache[BITMAPS::add_line].emplace_back( BITMAPS::add_line, wxT( "add_line_dark_24.png" ), 24, wxT( "dark" ) );
+     aBitmapInfoCache[BITMAPS::add_orthogonal_dimension].emplace_back( BITMAPS::add_orthogonal_dimension, wxT( "add_orthogonal_dimension_dark_24.png" ), 24, wxT( "dark" ) );
+     aBitmapInfoCache[BITMAPS::add_pcb_target].emplace_back( BITMAPS::add_pcb_target, wxT( "add_pcb_target_dark_24.png" ), 24, wxT( "dark" ) );
+@@ -1289,6 +1291,7 @@ void BuildBitmapInfo( std::unordered_map<BITMAPS, std::vector<BITMAP_INFO>>& aBi
+     aBitmapInfoCache[BITMAPS::add_library].emplace_back( BITMAPS::add_library, wxT( "add_library_16.png" ), 16, wxT( "light" ) );
+     aBitmapInfoCache[BITMAPS::add_line2bus].emplace_back( BITMAPS::add_line2bus, wxT( "add_line2bus_16.png" ), 16, wxT( "light" ) );
+     aBitmapInfoCache[BITMAPS::add_line_label].emplace_back( BITMAPS::add_line_label, wxT( "add_line_label_16.png" ), 16, wxT( "light" ) );
++    aBitmapInfoCache[BITMAPS::ai_chat].emplace_back( BITMAPS::ai_chat, wxT( "ai_chat_16.png" ), 16, wxT( "light" ) );
+     aBitmapInfoCache[BITMAPS::add_line].emplace_back( BITMAPS::add_line, wxT( "add_line_16.png" ), 16, wxT( "light" ) );
+     aBitmapInfoCache[BITMAPS::add_orthogonal_dimension].emplace_back( BITMAPS::add_orthogonal_dimension, wxT( "add_orthogonal_dimension_16.png" ), 16, wxT( "light" ) );
+     aBitmapInfoCache[BITMAPS::add_pcb_target].emplace_back( BITMAPS::add_pcb_target, wxT( "add_pcb_target_16.png" ), 16, wxT( "light" ) );
+@@ -1732,6 +1735,7 @@ void BuildBitmapInfo( std::unordered_map<BITMAPS, std::vector<BITMAP_INFO>>& aBi
+     aBitmapInfoCache[BITMAPS::add_library].emplace_back( BITMAPS::add_library, wxT( "add_library_dark_16.png" ), 16, wxT( "dark" ) );
+     aBitmapInfoCache[BITMAPS::add_line2bus].emplace_back( BITMAPS::add_line2bus, wxT( "add_line2bus_dark_16.png" ), 16, wxT( "dark" ) );
+     aBitmapInfoCache[BITMAPS::add_line_label].emplace_back( BITMAPS::add_line_label, wxT( "add_line_label_dark_16.png" ), 16, wxT( "dark" ) );
++    aBitmapInfoCache[BITMAPS::ai_chat].emplace_back( BITMAPS::ai_chat, wxT( "ai_chat_dark_16.png" ), 16, wxT( "dark" ) );
+     aBitmapInfoCache[BITMAPS::add_line].emplace_back( BITMAPS::add_line, wxT( "add_line_dark_16.png" ), 16, wxT( "dark" ) );
+     aBitmapInfoCache[BITMAPS::add_orthogonal_dimension].emplace_back( BITMAPS::add_orthogonal_dimension, wxT( "add_orthogonal_dimension_dark_16.png" ), 16, wxT( "dark" ) );
+     aBitmapInfoCache[BITMAPS::add_pcb_target].emplace_back( BITMAPS::add_pcb_target, wxT( "add_pcb_target_dark_16.png" ), 16, wxT( "dark" ) );
+@@ -2175,6 +2179,7 @@ void BuildBitmapInfo( std::unordered_map<BITMAPS, std::vector<BITMAP_INFO>>& aBi
+     aBitmapInfoCache[BITMAPS::add_library].emplace_back( BITMAPS::add_library, wxT( "add_library_32.png" ), 32, wxT( "light" ) );
+     aBitmapInfoCache[BITMAPS::add_line2bus].emplace_back( BITMAPS::add_line2bus, wxT( "add_line2bus_32.png" ), 32, wxT( "light" ) );
+     aBitmapInfoCache[BITMAPS::add_line_label].emplace_back( BITMAPS::add_line_label, wxT( "add_line_label_32.png" ), 32, wxT( "light" ) );
++    aBitmapInfoCache[BITMAPS::ai_chat].emplace_back( BITMAPS::ai_chat, wxT( "ai_chat_32.png" ), 32, wxT( "light" ) );
+     aBitmapInfoCache[BITMAPS::add_line].emplace_back( BITMAPS::add_line, wxT( "add_line_32.png" ), 32, wxT( "light" ) );
+     aBitmapInfoCache[BITMAPS::add_orthogonal_dimension].emplace_back( BITMAPS::add_orthogonal_dimension, wxT( "add_orthogonal_dimension_32.png" ), 32, wxT( "light" ) );
+     aBitmapInfoCache[BITMAPS::add_pcb_target].emplace_back( BITMAPS::add_pcb_target, wxT( "add_pcb_target_32.png" ), 32, wxT( "light" ) );
+@@ -2618,6 +2623,7 @@ void BuildBitmapInfo( std::unordered_map<BITMAPS, std::vector<BITMAP_INFO>>& aBi
+     aBitmapInfoCache[BITMAPS::add_library].emplace_back( BITMAPS::add_library, wxT( "add_library_dark_32.png" ), 32, wxT( "dark" ) );
+     aBitmapInfoCache[BITMAPS::add_line2bus].emplace_back( BITMAPS::add_line2bus, wxT( "add_line2bus_dark_32.png" ), 32, wxT( "dark" ) );
+     aBitmapInfoCache[BITMAPS::add_line_label].emplace_back( BITMAPS::add_line_label, wxT( "add_line_label_dark_32.png" ), 32, wxT( "dark" ) );
++    aBitmapInfoCache[BITMAPS::ai_chat].emplace_back( BITMAPS::ai_chat, wxT( "ai_chat_dark_32.png" ), 32, wxT( "dark" ) );
+     aBitmapInfoCache[BITMAPS::add_line].emplace_back( BITMAPS::add_line, wxT( "add_line_dark_32.png" ), 32, wxT( "dark" ) );
+     aBitmapInfoCache[BITMAPS::add_orthogonal_dimension].emplace_back( BITMAPS::add_orthogonal_dimension, wxT( "add_orthogonal_dimension_dark_32.png" ), 32, wxT( "dark" ) );
+     aBitmapInfoCache[BITMAPS::add_pcb_target].emplace_back( BITMAPS::add_pcb_target, wxT( "add_pcb_target_dark_32.png" ), 32, wxT( "dark" ) );
+@@ -3061,6 +3067,7 @@ void BuildBitmapInfo( std::unordered_map<BITMAPS, std::vector<BITMAP_INFO>>& aBi
+     aBitmapInfoCache[BITMAPS::add_library].emplace_back( BITMAPS::add_library, wxT( "add_library_48.png" ), 48, wxT( "light" ) );
+     aBitmapInfoCache[BITMAPS::add_line2bus].emplace_back( BITMAPS::add_line2bus, wxT( "add_line2bus_48.png" ), 48, wxT( "light" ) );
+     aBitmapInfoCache[BITMAPS::add_line_label].emplace_back( BITMAPS::add_line_label, wxT( "add_line_label_48.png" ), 48, wxT( "light" ) );
++    aBitmapInfoCache[BITMAPS::ai_chat].emplace_back( BITMAPS::ai_chat, wxT( "ai_chat_48.png" ), 48, wxT( "light" ) );
+     aBitmapInfoCache[BITMAPS::add_line].emplace_back( BITMAPS::add_line, wxT( "add_line_48.png" ), 48, wxT( "light" ) );
+     aBitmapInfoCache[BITMAPS::add_orthogonal_dimension].emplace_back( BITMAPS::add_orthogonal_dimension, wxT( "add_orthogonal_dimension_48.png" ), 48, wxT( "light" ) );
+     aBitmapInfoCache[BITMAPS::add_pcb_target].emplace_back( BITMAPS::add_pcb_target, wxT( "add_pcb_target_48.png" ), 48, wxT( "light" ) );
+@@ -3504,6 +3511,7 @@ void BuildBitmapInfo( std::unordered_map<BITMAPS, std::vector<BITMAP_INFO>>& aBi
+     aBitmapInfoCache[BITMAPS::add_library].emplace_back( BITMAPS::add_library, wxT( "add_library_dark_48.png" ), 48, wxT( "dark" ) );
+     aBitmapInfoCache[BITMAPS::add_line2bus].emplace_back( BITMAPS::add_line2bus, wxT( "add_line2bus_dark_48.png" ), 48, wxT( "dark" ) );
+     aBitmapInfoCache[BITMAPS::add_line_label].emplace_back( BITMAPS::add_line_label, wxT( "add_line_label_dark_48.png" ), 48, wxT( "dark" ) );
++    aBitmapInfoCache[BITMAPS::ai_chat].emplace_back( BITMAPS::ai_chat, wxT( "ai_chat_dark_48.png" ), 48, wxT( "dark" ) );
+     aBitmapInfoCache[BITMAPS::add_line].emplace_back( BITMAPS::add_line, wxT( "add_line_dark_48.png" ), 48, wxT( "dark" ) );
+     aBitmapInfoCache[BITMAPS::add_orthogonal_dimension].emplace_back( BITMAPS::add_orthogonal_dimension, wxT( "add_orthogonal_dimension_dark_48.png" ), 48, wxT( "dark" ) );
+     aBitmapInfoCache[BITMAPS::add_pcb_target].emplace_back( BITMAPS::add_pcb_target, wxT( "add_pcb_target_dark_48.png" ), 48, wxT( "dark" ) );
+@@ -3947,6 +3955,7 @@ void BuildBitmapInfo( std::unordered_map<BITMAPS, std::vector<BITMAP_INFO>>& aBi
+     aBitmapInfoCache[BITMAPS::add_library].emplace_back( BITMAPS::add_library, wxT( "add_library_64.png" ), 64, wxT( "light" ) );
+     aBitmapInfoCache[BITMAPS::add_line2bus].emplace_back( BITMAPS::add_line2bus, wxT( "add_line2bus_64.png" ), 64, wxT( "light" ) );
+     aBitmapInfoCache[BITMAPS::add_line_label].emplace_back( BITMAPS::add_line_label, wxT( "add_line_label_64.png" ), 64, wxT( "light" ) );
++    aBitmapInfoCache[BITMAPS::ai_chat].emplace_back( BITMAPS::ai_chat, wxT( "ai_chat_64.png" ), 64, wxT( "light" ) );
+     aBitmapInfoCache[BITMAPS::add_line].emplace_back( BITMAPS::add_line, wxT( "add_line_64.png" ), 64, wxT( "light" ) );
+     aBitmapInfoCache[BITMAPS::add_orthogonal_dimension].emplace_back( BITMAPS::add_orthogonal_dimension, wxT( "add_orthogonal_dimension_64.png" ), 64, wxT( "light" ) );
+     aBitmapInfoCache[BITMAPS::add_pcb_target].emplace_back( BITMAPS::add_pcb_target, wxT( "add_pcb_target_64.png" ), 64, wxT( "light" ) );
+@@ -4390,6 +4399,7 @@ void BuildBitmapInfo( std::unordered_map<BITMAPS, std::vector<BITMAP_INFO>>& aBi
+     aBitmapInfoCache[BITMAPS::add_library].emplace_back( BITMAPS::add_library, wxT( "add_library_dark_64.png" ), 64, wxT( "dark" ) );
+     aBitmapInfoCache[BITMAPS::add_line2bus].emplace_back( BITMAPS::add_line2bus, wxT( "add_line2bus_dark_64.png" ), 64, wxT( "dark" ) );
+     aBitmapInfoCache[BITMAPS::add_line_label].emplace_back( BITMAPS::add_line_label, wxT( "add_line_label_dark_64.png" ), 64, wxT( "dark" ) );
++    aBitmapInfoCache[BITMAPS::ai_chat].emplace_back( BITMAPS::ai_chat, wxT( "ai_chat_dark_64.png" ), 64, wxT( "dark" ) );
+     aBitmapInfoCache[BITMAPS::add_line].emplace_back( BITMAPS::add_line, wxT( "add_line_dark_64.png" ), 64, wxT( "dark" ) );
+     aBitmapInfoCache[BITMAPS::add_orthogonal_dimension].emplace_back( BITMAPS::add_orthogonal_dimension, wxT( "add_orthogonal_dimension_dark_64.png" ), 64, wxT( "dark" ) );
+     aBitmapInfoCache[BITMAPS::add_pcb_target].emplace_back( BITMAPS::add_pcb_target, wxT( "add_pcb_target_dark_64.png" ), 64, wxT( "dark" ) );
+diff --git a/common/widgets/ai_chat_view.cpp b/common/widgets/ai_chat_view.cpp
+new file mode 100644
+index 000000000..6895a059d
+--- /dev/null
++++ b/common/widgets/ai_chat_view.cpp
+@@ -0,0 +1,1347 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <widgets/ai_chat_view.h>
++
++#include <algorithm>
++#include <cmath>
++#include <memory>
++
++#include <wx/clipbrd.h>
++#include <wx/dcbuffer.h>
++#include <wx/graphics.h>
++#include <wx/menu.h>
++#include <wx/settings.h>
++#include <wx/sizer.h>
++#include <wx/textctrl.h>
++
++#include <kiplatform/ui.h>
++
++
++/// The words of the chat are written in Japanese (this edition is for users of Japanese)
++static wxString J( const char* aText )
++{
++    return wxString::FromUTF8( aText );
++}
++
++
++static wxColour mixed( const wxColour& aFrom, const wxColour& aTo, double aAmount )
++{
++    auto part = [&]( unsigned char a, unsigned char b )
++    {
++        return (unsigned char) std::lround( a + ( b - a ) * aAmount );
++    };
++
++    return wxColour( part( aFrom.Red(), aTo.Red() ), part( aFrom.Green(), aTo.Green() ),
++                     part( aFrom.Blue(), aTo.Blue() ) );
++}
++
++
++AI_CHAT_COLOURS::AI_CHAT_COLOURS()
++{
++    const bool dark = KIPLATFORM::UI::IsDarkTheme();
++
++    face = wxSystemSettings::GetColour( wxSYS_COLOUR_BTNFACE );
++    page = wxSystemSettings::GetColour( wxSYS_COLOUR_WINDOW );
++    text = wxSystemSettings::GetColour( wxSYS_COLOUR_WINDOWTEXT );
++    accent = dark ? wxColour( 0x4F, 0xA3, 0xE8 ) : wxColour( 0x1A, 0x6F, 0xC4 );
++    fail = dark ? wxColour( 0xF0, 0x86, 0x7C ) : wxColour( 0xB9, 0x2D, 0x24 );
++    quiet = mixed( page, text, 0.62 );
++    line = mixed( page, text, 0.17 );
++    soft = mixed( page, text, 0.05 );
++    bubble = mixed( page, accent, dark ? 0.32 : 0.13 );
++}
++
++
++// ---------------------------------------------------------------- the conversation
++
++static const int    CODE_LINES = 9;         // of code shown before it is unfolded
++static const double WIDEST = 760;           // a line of text that is longer is hard to read
++
++
++AI_CHAT_VIEW::AI_CHAT_VIEW( wxWindow* aParent ) :
++        wxScrolledCanvas( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL | wxBORDER_NONE ),
++        m_width( -1 )
++{
++    SetBackgroundStyle( wxBG_STYLE_PAINT );
++    SetScrollRate( 0, FromDIP( 12 ) );
++    useSystemLook();
++    m_ideasShown.kind = KIND::INFO;
++
++    Bind( wxEVT_PAINT, &AI_CHAT_VIEW::onPaint, this );
++    Bind( wxEVT_SIZE, &AI_CHAT_VIEW::onSize, this );
++    Bind( wxEVT_MOTION, &AI_CHAT_VIEW::onMotion, this );
++    Bind( wxEVT_LEAVE_WINDOW, &AI_CHAT_VIEW::onLeave, this );
++    Bind( wxEVT_LEFT_UP, &AI_CHAT_VIEW::onClick, this );
++    Bind( wxEVT_CONTEXT_MENU, &AI_CHAT_VIEW::onMenu, this );
++    Bind( wxEVT_SYS_COLOUR_CHANGED,
++          [this]( wxSysColourChangedEvent& aEvent )
++          {
++              useSystemLook();
++              refresh( false );
++              aEvent.Skip();
++          } );
++}
++
++
++void AI_CHAT_VIEW::useSystemLook()
++{
++    m_colours = AI_CHAT_COLOURS();
++
++    wxFont base = wxSystemSettings::GetFont( wxSYS_DEFAULT_GUI_FONT );
++
++    m_fonts[NORMAL] = base;
++    m_fonts[BOLD] = base.Bold();
++    m_fonts[HEADING] = base.Bold().Scaled( 1.12f );
++    m_fonts[SMALL] = base.Scaled( 0.92f );
++    m_fonts[CODE] = wxFont( wxFontInfo( base.GetFractionalPointSize() * 0.95 ).Family( wxFONTFAMILY_TELETYPE ) );
++}
++
++
++AI_CHAT_VIEW::ENTRY& AI_CHAT_VIEW::push( KIND aKind )
++{
++    m_entries.emplace_back();
++    m_entries.back().kind = aKind;
++    return m_entries.back();
++}
++
++
++void AI_CHAT_VIEW::Add( KIND aKind, const wxString& aText, const wxString& aCode )
++{
++    if( aKind == KIND::WORK )
++    {
++        if( m_entries.empty() || m_entries.back().kind != KIND::WORK )
++            push( aKind );
++
++        m_entries.back().steps.push_back( aText );
++    }
++    else if( aKind == KIND::AI && !m_entries.empty() && m_entries.back().kind == KIND::AI && m_entries.back().open )
++    {
++        m_entries.back().text = aText;
++        m_entries.back().open = false;
++    }
++    else
++    {
++        ENTRY& entry = push( aKind );
++        entry.text = aText;
++        entry.code = aCode;
++    }
++
++    refresh( true );
++}
++
++
++void AI_CHAT_VIEW::Stream( const wxString& aText )
++{
++    if( m_entries.empty() || m_entries.back().kind != KIND::AI || !m_entries.back().open )
++        push( KIND::AI ).open = true;
++
++    m_entries.back().text += aText;
++    refresh( true );
++}
++
++
++void AI_CHAT_VIEW::Ask( const wxString& aTitle, const wxString& aText, const wxString& aCode,
++                        std::vector<CHOICE> aChoices )
++{
++    WithdrawQuestion();
++
++    ENTRY& entry = push( KIND::ASK );
++    entry.title = aTitle;
++    entry.text = aText;
++    entry.code = aCode;
++    entry.choices = std::move( aChoices );
++    refresh( true );
++}
++
++
++void AI_CHAT_VIEW::WithdrawQuestion()
++{
++    std::erase_if( m_entries,
++                   []( const ENTRY& aEntry )
++                   {
++                       return aEntry.kind == KIND::ASK;
++                   } );
++    refresh( true );
++}
++
++
++void AI_CHAT_VIEW::SetIdeas( const std::vector<wxString>& aIdeas, std::function<void( const wxString& )> aChosen )
++{
++    m_ideas = aIdeas;
++    m_ideaChosen = std::move( aChosen );
++    refresh( false );
++}
++
++
++void AI_CHAT_VIEW::Clear()
++{
++    m_entries.clear();
++    refresh( false );
++}
++
++
++void AI_CHAT_VIEW::refresh( bool aToEnd )
++{
++    layout();
++
++    if( aToEnd )
++        Scroll( 0, GetVirtualSize().y );
++
++    Refresh();
++}
++
++
++void AI_CHAT_VIEW::layout()
++{
++    std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( this ) );
++
++    if( !gc || GetClientSize().x < 60 )
++        return;
++
++    for( int font = 0; font < FONT_COUNT; font++ )
++    {
++        double width, height, descent, leading;
++        gc->SetFont( m_fonts[font], *wxBLACK );
++        gc->GetTextExtent( J( "国Ag" ), &width, &height, &descent, &leading );
++        m_lineHeight[font] = std::ceil( height * ( font == CODE ? 1.12 : 1.22 ) );
++    }
++
++    double y = FromDIP( 10 );
++
++    m_width = GetClientSize().x;
++
++    if( m_entries.empty() )
++    {
++        m_ideasShown.top = y;
++        layoutIdeas( *gc );
++        y += m_ideasShown.height;
++    }
++
++    for( ENTRY& entry : m_entries )
++    {
++        entry.top = y;
++        layoutEntry( *gc, entry );
++        y += entry.height + FromDIP( 10 );
++    }
++
++    SetVirtualSize( m_width, (int) std::ceil( y ) );
++}
++
++
++/// May a line end between these two characters? (Japanese: anywhere but before 、。」 and after 「)
++static bool breaksBetween( wxUniChar aLeft, wxUniChar aRight )
++{
++    static const wxString notFirst = J( "、。，．）」』】〕〉》！？ー々ぁぃぅぇぉっゃゅょァィゥェォッャュョ：；・…,.!?)]}:;%" );
++    static const wxString notLast = J( "（「『【〔〈《([{" );
++
++    if( aLeft == ' ' )
++        return true;
++
++    if( aLeft.GetValue() >= 0xD800 && aLeft.GetValue() < 0xDC00 )
++        return false;  // (half of a character)
++
++    const bool wide = aLeft.GetValue() >= 0x2E80 || aRight.GetValue() >= 0x2E80;
++
++    return wide && notFirst.Find( aRight ) == wxNOT_FOUND && notLast.Find( aLeft ) == wxNOT_FOUND;
++}
++
++
++double AI_CHAT_VIEW::flow( wxGraphicsContext& aGc, ENTRY& aEntry, const std::vector<SPAN>& aSpans, double aX,
++                           double aY, double aWidth, double* aUsed )
++{
++    struct LETTER
++    {
++        wxUniChar letter;
++        size_t    span;
++        double    width;
++    };
++
++    std::vector<LETTER> letters;
++    double              height = 0;
++    double              used = 0;
++
++    for( size_t ii = 0; ii < aSpans.size(); ii++ )
++    {
++        wxArrayDouble ends;
++
++        aGc.SetFont( m_fonts[aSpans[ii].font], *wxBLACK );
++        aGc.GetPartialTextExtents( aSpans[ii].text, ends );
++        height = std::max( height, lineHeight( aSpans[ii].font ) );
++
++        for( size_t k = 0; k < aSpans[ii].text.length() && k < ends.size(); k++ )
++            letters.push_back( { aSpans[ii].text[k], ii, ends[k] - ( k ? ends[k - 1] : 0.0 ) } );
++    }
++
++    size_t from = 0;
++
++    while( from < letters.size() )
++    {
++        double width = 0;
++        size_t to = from;
++        size_t lastBreak = from;
++
++        while( to < letters.size() && letters[to].letter != '\n' )
++        {
++            if( to > from && breaksBetween( letters[to - 1].letter, letters[to].letter ) )
++                lastBreak = to;
++
++            if( width + letters[to].width > aWidth && to > from && letters[to].letter != ' ' )
++            {
++                to = lastBreak > from ? lastBreak : to;
++                break;
++            }
++
++            width += letters[to].width;
++            to++;
++        }
++
++        // the pieces of this line, one for each span
++        double x = aX;
++
++        for( size_t k = from; k < to; )
++        {
++            const SPAN& span = aSpans[letters[k].span];
++            wxString    text;
++            double      pieceWidth = 0;
++            size_t      first = k;
++
++            for( ; k < to && letters[k].span == letters[first].span; k++ )
++            {
++                text += letters[k].letter;
++                pieceWidth += letters[k].width;
++            }
++
++            const double shift = ( height - lineHeight( span.font ) ) / 2;
++
++            if( span.boxed )
++            {
++                aEntry.boxes.push_back( { wxRect2DDouble( x - FromDIP( 2 ), aY + shift, pieceWidth + FromDIP( 4 ),
++                                                          lineHeight( span.font ) ),
++                                          mixed( m_colours.page, m_colours.text, 0.08 ), wxNullColour,
++                                          (double) FromDIP( 3 ) } );
++            }
++
++            aEntry.pieces.push_back( { text, x, aY + shift, span.font, span.colour } );
++            x += pieceWidth;
++        }
++
++        used = std::max( used, x - aX );
++        aY += height;
++        from = to < letters.size() && letters[to].letter == '\n' ? to + 1 : to;
++    }
++
++    if( letters.empty() )
++        aY += height;
++
++    if( aUsed )
++        *aUsed = used;
++
++    return aY;
++}
++
++
++/// **bold** and `code`; an underscore is only an underscore (lib_footprint_issues)
++std::vector<AI_CHAT_VIEW::SPAN> AI_CHAT_VIEW::inlineSpans( const wxString& aText, FONT aFont,
++                                                         const wxColour& aColour ) const
++{
++    std::vector<SPAN> spans;
++    wxString          run;
++    bool              bold = false;
++
++    auto end = [&]( FONT aRunFont, bool aBoxed )
++    {
++        if( !run.IsEmpty() )
++            spans.push_back( { run, aRunFont, aColour, aBoxed } );
++
++        run.Clear();
++    };
++
++    for( size_t k = 0; k < aText.length(); k++ )
++    {
++        if( aText.Mid( k, 2 ) == wxS( "**" ) )
++        {
++            end( bold ? BOLD : aFont, false );
++            bold = !bold && aText.Mid( k + 2 ).Contains( wxS( "**" ) );
++            k++;
++        }
++        else if( aText[k] == '`' && aText.Mid( k + 1 ).Contains( wxS( "`" ) ) )
++        {
++            end( bold ? BOLD : aFont, false );
++            run = aText.Mid( k + 1 ).BeforeFirst( '`' );
++            k += run.length() + 1;
++            end( CODE, true );
++        }
++        else
++        {
++            run += aText[k];
++        }
++    }
++
++    end( bold ? BOLD : aFont, false );
++
++    if( spans.empty() )
++        spans.push_back( { wxS( " " ), aFont, aColour, false } );
++
++    return spans;
++}
++
++
++static std::vector<wxString> cellsOf( const wxString& aLine )
++{
++    wxString              inner = wxString( aLine ).Trim().Trim( false );
++    std::vector<wxString> cells;
++
++    if( inner.StartsWith( wxS( "|" ) ) )
++        inner = inner.Mid( 1 );
++
++    if( inner.EndsWith( wxS( "|" ) ) )
++        inner.RemoveLast();
++
++    for( const wxString& cell : wxSplit( inner, '|', '\\' ) )
++        cells.push_back( wxString( cell ).Trim().Trim( false ) );
++
++    return cells;
++}
++
++
++/// Is this the line below the heads of a table: |---|:--:|
++static bool isTableRule( const wxString& aLine )
++{
++    return aLine.Contains( wxS( "|" ) ) && aLine.Contains( wxS( "--" ) )
++           && aLine.find_first_not_of( wxS( "|-: \t" ) ) == wxString::npos;
++}
++
++
++double AI_CHAT_VIEW::markdown( wxGraphicsContext& aGc, ENTRY& aEntry, const wxString& aText, double aX, double aY,
++                               double aWidth )
++{
++    wxArrayString lines = wxSplit( aText, '\n', '\0' );
++    const double  gap = FromDIP( 6 );
++    bool          first = true;
++
++    for( size_t ii = 0; ii < lines.size(); ii++ )
++    {
++        wxString line = wxString( lines[ii] ).Trim();
++        wxString bare = wxString( line ).Trim( false );
++
++        if( bare.IsEmpty() || bare == wxS( "---" ) || bare == wxS( "***" ) )
++        {
++            if( !first )
++                aY += gap;
++
++            continue;
++        }
++
++        first = false;
++
++        if( bare.StartsWith( wxS( "```" ) ) )
++        {
++            wxString code;
++
++            for( ii++; ii < lines.size() && !wxString( lines[ii] ).Trim( false ).StartsWith( wxS( "```" ) ); ii++ )
++                code += ( code.IsEmpty() ? wxString() : wxString( wxS( "\n" ) ) ) + lines[ii];
++
++            aY = codeBox( aGc, aEntry, code, aX, aY, aWidth );
++        }
++        else if( bare.StartsWith( wxS( "|" ) ) && ii + 1 < lines.size() && isTableRule( lines[ii + 1] ) )
++        {
++            std::vector<std::vector<wxString>> rows = { cellsOf( bare ) };
++
++            for( ii += 2; ii < lines.size() && wxString( lines[ii] ).Trim( false ).StartsWith( wxS( "|" ) ); ii++ )
++                rows.push_back( cellsOf( lines[ii] ) );
++
++            ii--;
++            aY = table( aGc, aEntry, rows, aX, aY, aWidth );
++        }
++        else if( bare.StartsWith( wxS( "#" ) ) )
++        {
++            aY = flow( aGc, aEntry, inlineSpans( bare.AfterFirst( ' ' ), HEADING, m_colours.text ), aX, aY, aWidth );
++            aY += gap / 2;
++        }
++        else
++        {
++            // a sign before the text: a point, or the number of a list
++            wxString sign;
++            wxString rest = bare;
++            size_t   digits = bare.find_first_not_of( wxS( "0123456789" ) );
++
++            if( bare.StartsWith( wxS( "- " ), &rest ) || bare.StartsWith( wxS( "* " ), &rest ) )
++                sign = J( "•" );
++            else if( digits > 0 && digits < 3 && bare.Mid( digits, 2 ) == wxS( ". " ) )
++                sign = bare.Left( digits + 1 ), rest = bare.Mid( digits + 2 );
++
++            if( sign.IsEmpty() )
++            {
++                aY = flow( aGc, aEntry, inlineSpans( rest, NORMAL, m_colours.text ), aX, aY, aWidth );
++            }
++            else
++            {
++                const double depth = ( line.length() - bare.length() ) / 2 * FromDIP( 14 );
++                const double hang = FromDIP( 18 );
++
++                aEntry.pieces.push_back( { sign, aX + depth + FromDIP( 4 ), aY, NORMAL, m_colours.quiet } );
++                aY = flow( aGc, aEntry, inlineSpans( rest, NORMAL, m_colours.text ), aX + depth + hang, aY,
++                           aWidth - depth - hang );
++                aY += gap / 3;
++            }
++        }
++    }
++
++    return aY;
++}
++
++
++double AI_CHAT_VIEW::table( wxGraphicsContext& aGc, ENTRY& aEntry, const std::vector<std::vector<wxString>>& aRows,
++                            double aX, double aY, double aWidth )
++{
++    const double        pad = FromDIP( 8 );
++    const size_t        columns = aRows[0].size();
++    std::vector<double> widths( columns, 0 );
++    double              total = 0;
++
++    // as wide as the longest text, made narrower together when that is too much
++    for( const std::vector<wxString>& row : aRows )
++    {
++        for( size_t c = 0; c < columns && c < row.size(); c++ )
++        {
++            double width = 0;
++
++            for( const SPAN& span : inlineSpans( row[c], &row == &aRows[0] ? BOLD : NORMAL, m_colours.text ) )
++            {
++                double w, h, d, e;
++                aGc.SetFont( m_fonts[span.font], *wxBLACK );
++                aGc.GetTextExtent( span.text, &w, &h, &d, &e );
++                width += w;
++            }
++
++            widths[c] = std::max( widths[c], std::ceil( width ) + 1 + 2 * pad );
++        }
++    }
++
++    for( double width : widths )
++        total += width;
++
++    if( total > aWidth )
++    {
++        // the narrow columns keep their width, the wide ones share what is left
++        double left = aWidth;
++        size_t wide = columns;
++
++        for( bool found = true; found && wide > 0; )
++        {
++            found = false;
++
++            for( double& width : widths )
++            {
++                if( width > 0 && width <= left / wide )
++                {
++                    left -= width;
++                    width = -width;
++                    wide--;
++                    found = true;
++                    break;
++                }
++            }
++        }
++
++        for( double& width : widths )
++            width = width < 0 ? -width : left / std::max<size_t>( 1, wide );
++
++        total = aWidth;
++    }
++
++    const double top = aY;
++    const size_t frame = aEntry.boxes.size();
++    aEntry.boxes.push_back( {} );  // (filled in below, when the height is known)
++
++    for( size_t r = 0; r < aRows.size(); r++ )
++    {
++        double x = aX;
++        double bottom = aY + lineHeight( NORMAL ) + pad;
++        size_t head = aEntry.boxes.size();
++
++        if( r == 0 )
++            aEntry.boxes.push_back( {} );
++
++        for( size_t c = 0; c < columns; c++ )
++        {
++            if( c < aRows[r].size() )
++            {
++                bottom = std::max( bottom, flow( aGc, aEntry, inlineSpans( aRows[r][c], r ? NORMAL : BOLD,
++                                                                           m_colours.text ),
++                                                 x + pad, aY + pad / 2, widths[c] - 2 * pad ) + pad / 2 );
++            }
++
++            x += widths[c];
++        }
++
++        if( r == 0 )
++        {
++            aEntry.boxes[head] = { wxRect2DDouble( aX, aY, total, bottom - aY ), m_colours.soft, wxNullColour,
++                                   (double) FromDIP( 5 ) };
++        }
++        else
++        {
++            aEntry.boxes.push_back( { wxRect2DDouble( aX, aY, total, 1 ), m_colours.line, wxNullColour, 0 } );
++        }
++
++        aY = bottom;
++    }
++
++    aEntry.boxes[frame] = { wxRect2DDouble( aX, top, total, aY - top ), wxNullColour, m_colours.line,
++                            (double) FromDIP( 5 ) };
++    return aY + FromDIP( 4 );
++}
++
++
++double AI_CHAT_VIEW::codeBox( wxGraphicsContext& aGc, ENTRY& aEntry, const wxString& aCode, double aX, double aY,
++                              double aWidth )
++{
++    const double pad = FromDIP( 8 );
++    const size_t frame = aEntry.boxes.size();
++
++    aEntry.boxes.push_back( {} );
++
++    wxString text = aCode;
++    text.Replace( wxS( "\t" ), wxS( "    " ) );
++
++    double bottom = flow( aGc, aEntry, { { text, CODE, m_colours.text } }, aX + pad, aY + pad, aWidth - 2 * pad ) + pad;
++
++    aEntry.boxes[frame] = { wxRect2DDouble( aX, aY, aWidth, bottom - aY ), m_colours.soft, m_colours.line,
++                            (double) FromDIP( 6 ) };
++    return bottom + FromDIP( 4 );
++}
++
++
++double AI_CHAT_VIEW::button( wxGraphicsContext& aGc, ENTRY& aEntry, const wxString& aLabel, bool aPrimary, double aX,
++                             double aY, std::function<void()> aAct )
++{
++    double         width, height, descent, leading;
++    const double   pad = FromDIP( 14 );
++    const double   tall = lineHeight( NORMAL ) + FromDIP( 10 );
++    const FONT     font = aPrimary ? BOLD : NORMAL;
++
++    aGc.SetFont( m_fonts[font], *wxBLACK );
++    aGc.GetTextExtent( aLabel, &width, &height, &descent, &leading );
++
++    wxRect2DDouble rect( aX, aY, std::ceil( width ) + 2 * pad, tall );
++
++    aEntry.boxes.push_back( { rect, aPrimary ? m_colours.accent : m_colours.page,
++                              aPrimary ? wxNullColour : m_colours.line, (double) FromDIP( 6 ) } );
++    aEntry.pieces.push_back( { aLabel, aX + pad, aY + ( tall - height ) / 2, font,
++                               aPrimary ? ( m_colours.accent.GetLuminance() > 0.55 ? *wxBLACK : *wxWHITE )
++                                        : m_colours.text } );
++    aEntry.hots.push_back( { rect, std::move( aAct ) } );
++    return rect.m_x + rect.m_width;
++}
++
++
++void AI_CHAT_VIEW::layoutEntry( wxGraphicsContext& aGc, ENTRY& aEntry )
++{
++    const double margin = FromDIP( 14 );
++    const double width = std::min( m_width - 2 * margin, (double) FromDIP( WIDEST ) );
++    const double x = std::floor( ( m_width - width ) / 2 );
++    const double pad = FromDIP( 10 );
++    double       y = 0;
++
++    // Entries move when others come and go, so an action finds its own by its place
++    const size_t index = &aEntry - m_entries.data();
++    auto         fold = [this, index]()
++    {
++        m_entries[index].open = !m_entries[index].open;
++        refresh( false );
++    };
++
++    aEntry.boxes.clear();
++    aEntry.pieces.clear();
++    aEntry.hots.clear();
++
++    switch( aEntry.kind )
++    {
++    case KIND::USER:
++    {
++        double used = 0;
++        size_t box = aEntry.boxes.size();
++        double inner = width * 0.8 - 2 * pad;
++
++        aEntry.boxes.push_back( {} );
++        y = flow( aGc, aEntry, { { aEntry.text, NORMAL, m_colours.text } }, 0, pad * 0.7, inner, &used ) + pad * 0.7;
++
++        const double left = x + width - used - 2 * pad;
++
++        for( PIECE& piece : aEntry.pieces )
++            piece.x += left + pad;
++
++        aEntry.boxes[box] = { wxRect2DDouble( left, 0, used + 2 * pad, y ), m_colours.bubble, wxNullColour,
++                              (double) FromDIP( 10 ) };
++        break;
++    }
++
++    case KIND::AI:
++        y = markdown( aGc, aEntry, aEntry.text, x, 0, width );
++        break;
++
++    case KIND::INFO:
++    case KIND::FAIL:
++        y = flow( aGc, aEntry, { { aEntry.text, NORMAL, aEntry.kind == KIND::FAIL ? m_colours.fail : m_colours.quiet } },
++                  x, 0, width );
++        break;
++
++    case KIND::WORK:
++    {
++        const bool last = &aEntry == &m_entries.back();
++        wxString   head = last || aEntry.steps.size() == 1
++                                  ? aEntry.steps.back()
++                                  : wxString::Format( J( "%zu つの作業をしました" ), aEntry.steps.size() );
++
++        y = flow( aGc, aEntry, { { ( aEntry.open ? J( "▾ " ) : J( "▸ " ) ) + head.BeforeFirst( '\n' ), SMALL,
++                                   m_colours.quiet } }, x, 0, width );
++        aEntry.hots.push_back( { wxRect2DDouble( x, 0, width, y ), fold } );
++
++        if( aEntry.open )
++        {
++            for( const wxString& step : aEntry.steps )
++                y = flow( aGc, aEntry, { { step, SMALL, m_colours.quiet } }, x + 2 * pad, y, width - 2 * pad );
++        }
++
++        break;
++    }
++
++    case KIND::CODE:
++        y = flow( aGc, aEntry, { { ( aEntry.open ? J( "▾ " ) : J( "▸ " ) ) + aEntry.text, SMALL, m_colours.quiet } },
++                  x, 0, width );
++        aEntry.hots.push_back( { wxRect2DDouble( x, 0, width, y ), fold } );
++
++        if( aEntry.open )
++            y = codeBox( aGc, aEntry, aEntry.code, x, y + pad / 2, width );
++
++        break;
++
++    case KIND::ASK:
++    {
++        size_t card = aEntry.boxes.size();
++        double inner = width - 2 * pad;
++
++        aEntry.boxes.push_back( {} );
++        y = flow( aGc, aEntry, { { aEntry.title, BOLD, m_colours.text } }, x + pad, pad, inner ) + pad / 2;
++
++        if( !aEntry.code.IsEmpty() )
++        {
++            wxArrayString lines = wxSplit( aEntry.code, '\n', '\0' );
++            int           hidden = (int) lines.size() - CODE_LINES;
++            wxString      shown = aEntry.code;
++
++            if( hidden > 2 && !aEntry.open )
++            {
++                lines.resize( CODE_LINES );
++                shown = wxJoin( lines, '\n', '\0' );
++            }
++
++            y = codeBox( aGc, aEntry, shown, x + pad, y, inner );
++
++            if( hidden > 2 )
++            {
++                double from = y;
++                y = flow( aGc, aEntry, { { aEntry.open ? J( "▴ 短くする" )
++                                                       : wxString::Format( J( "▾ 残り %d 行も見る" ), hidden ),
++                                           SMALL, m_colours.accent } }, x + pad, y, inner );
++                aEntry.hots.push_back( { wxRect2DDouble( x + pad, from, inner, y - from ), fold } );
++                y += pad / 2;
++            }
++        }
++
++        y = flow( aGc, aEntry, { { aEntry.text, SMALL, m_colours.quiet } }, x + pad, y, inner ) + pad * 0.8;
++
++        double at = x + pad;
++
++        for( const CHOICE& choice : aEntry.choices )
++        {
++            // (a row that is full goes on below)
++            double w, h, d, e;
++            aGc.SetFont( m_fonts[BOLD], *wxBLACK );
++            aGc.GetTextExtent( choice.label, &w, &h, &d, &e );
++
++            if( at > x + pad && at + w + FromDIP( 28 ) > x + width - pad )
++            {
++                at = x + pad;
++                y += lineHeight( NORMAL ) + FromDIP( 16 );
++            }
++
++            std::function<void()> chosen = choice.chosen;
++            at = button( aGc, aEntry, choice.label, choice.primary, at, y,
++                         [this, chosen]()
++                         {
++                             WithdrawQuestion();
++                             chosen();
++                         } ) + FromDIP( 8 );
++        }
++
++        y += lineHeight( NORMAL ) + FromDIP( 10 ) + pad;
++        aEntry.boxes[card] = { wxRect2DDouble( x, 0, width, y ), mixed( m_colours.page, m_colours.accent, 0.05 ),
++                               mixed( m_colours.page, m_colours.accent, 0.45 ), (double) FromDIP( 10 ) };
++        break;
++    }
++    }
++
++    aEntry.height = y;
++}
++
++
++void AI_CHAT_VIEW::layoutIdeas( wxGraphicsContext& aGc )
++{
++    const double margin = FromDIP( 14 );
++    const double width = std::min( m_width - 2 * margin, (double) FromDIP( WIDEST ) );
++    const double left = std::floor( ( m_width - width ) / 2 );
++    const double row = lineHeight( NORMAL ) + FromDIP( 18 );
++    double       x = left;
++    double       y = 0;
++
++    m_ideasShown.boxes.clear();
++    m_ideasShown.pieces.clear();
++    m_ideasShown.hots.clear();
++
++    if( !m_ideas.empty() )
++        y = flow( aGc, m_ideasShown, { { J( "たとえば" ), SMALL, m_colours.quiet } }, x, y, width ) + FromDIP( 6 );
++
++    for( const wxString& idea : m_ideas )
++    {
++        double w, h, d, e;
++        aGc.SetFont( m_fonts[NORMAL], *wxBLACK );
++        aGc.GetTextExtent( idea, &w, &h, &d, &e );
++
++        if( x > left && x + w + FromDIP( 28 ) > left + width )
++        {
++            x = left;
++            y += row;
++        }
++
++        x = button( aGc, m_ideasShown, idea, false, x, y,
++                    [this, idea]()
++                    {
++                        m_ideaChosen( idea );
++                    } ) + FromDIP( 8 );
++    }
++
++    m_ideasShown.height = m_ideas.empty() ? 0 : y + row;
++}
++
++
++void AI_CHAT_VIEW::draw( wxGraphicsContext& aGc, const ENTRY& aEntry, double aOffset )
++{
++    for( const BOX& box : aEntry.boxes )
++    {
++        wxRect2DDouble rect = box.rect;
++        rect.m_y += aOffset;
++
++        const bool hovered = aEntry.hots.size() && m_hover.m_width > 0 && std::abs( rect.m_x - m_hover.m_x ) < 0.5
++                             && std::abs( rect.m_y - m_hover.m_y ) < 0.5
++                             && std::abs( rect.m_width - m_hover.m_width ) < 0.5;
++
++        if( box.fill.IsOk() )
++        {
++            aGc.SetPen( *wxTRANSPARENT_PEN );
++            aGc.SetBrush( wxBrush( hovered ? mixed( box.fill, m_colours.text, 0.08 ) : box.fill ) );
++            aGc.DrawRoundedRectangle( rect.m_x, rect.m_y, rect.m_width, rect.m_height, box.radius );
++        }
++
++        if( box.line.IsOk() )
++        {
++            aGc.SetPen( wxPen( box.line, 1 ) );
++            aGc.SetBrush( *wxTRANSPARENT_BRUSH );
++            aGc.DrawRoundedRectangle( rect.m_x + 0.5, rect.m_y + 0.5, rect.m_width - 1, rect.m_height - 1,
++                                      box.radius );
++        }
++    }
++
++    for( const PIECE& piece : aEntry.pieces )
++    {
++        aGc.SetFont( m_fonts[piece.font], piece.colour );
++        aGc.DrawText( piece.text, piece.x, piece.y + aOffset );
++    }
++}
++
++
++void AI_CHAT_VIEW::onPaint( wxPaintEvent& aEvent )
++{
++    wxAutoBufferedPaintDC dc( this );
++
++    dc.SetBackground( wxBrush( m_colours.page ) );
++    dc.Clear();
++
++    std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) );
++
++    if( !gc )
++        return;
++
++    const double shift = -CalcUnscrolledPosition( wxPoint( 0, 0 ) ).y;
++    const double tall = GetClientSize().y;
++
++    if( m_entries.empty() )
++        draw( *gc, m_ideasShown, m_ideasShown.top + shift );
++
++    for( const ENTRY& entry : m_entries )
++    {
++        if( entry.top + entry.height + shift >= 0 && entry.top + shift <= tall )
++            draw( *gc, entry, entry.top + shift );
++    }
++}
++
++
++void AI_CHAT_VIEW::onSize( wxSizeEvent& aEvent )
++{
++    if( GetClientSize().x != m_width )
++        layout();
++
++    Refresh();
++    aEvent.Skip();
++}
++
++
++AI_CHAT_VIEW::ENTRY* AI_CHAT_VIEW::entryAt( const wxPoint& aPoint )
++{
++    const double y = CalcUnscrolledPosition( aPoint ).y;
++
++    if( m_entries.empty() )
++        return &m_ideasShown;
++
++    for( ENTRY& entry : m_entries )
++    {
++        if( y >= entry.top && y < entry.top + entry.height )
++            return &entry;
++    }
++
++    return nullptr;
++}
++
++
++const AI_CHAT_VIEW::HOT* AI_CHAT_VIEW::hotAt( const wxPoint& aPoint, wxRect2DDouble* aWhere )
++{
++    const ENTRY* entry = entryAt( aPoint );
++
++    if( !entry )
++        return nullptr;
++
++    const double shift = entry->top - CalcUnscrolledPosition( wxPoint( 0, 0 ) ).y;
++
++    for( const HOT& hot : entry->hots )
++    {
++        if( hot.rect.Contains( wxPoint2DDouble( aPoint.x, aPoint.y - shift ) ) )
++        {
++            if( aWhere )
++            {
++                *aWhere = hot.rect;
++                aWhere->m_y += shift;
++            }
++
++            return &hot;
++        }
++    }
++
++    return nullptr;
++}
++
++
++void AI_CHAT_VIEW::onMotion( wxMouseEvent& aEvent )
++{
++    wxRect2DDouble where;
++
++    SetCursor( hotAt( aEvent.GetPosition(), &where ) ? wxCursor( wxCURSOR_HAND ) : wxNullCursor );
++
++    if( where != m_hover )
++    {
++        m_hover = where;
++        Refresh();
++    }
++
++    aEvent.Skip();
++}
++
++
++void AI_CHAT_VIEW::onLeave( wxMouseEvent& aEvent )
++{
++    m_hover = wxRect2DDouble();
++    Refresh();
++    aEvent.Skip();
++}
++
++
++void AI_CHAT_VIEW::onClick( wxMouseEvent& aEvent )
++{
++    if( const HOT* hot = hotAt( aEvent.GetPosition() ) )
++    {
++        // What it does may lay everything out again: not while an event of this window is handled
++        CallAfter( hot->act );
++        m_hover = wxRect2DDouble();
++    }
++
++    aEvent.Skip();
++}
++
++
++void AI_CHAT_VIEW::onMenu( wxContextMenuEvent& aEvent )
++{
++    const ENTRY* entry = m_entries.empty() ? nullptr : entryAt( ScreenToClient( wxGetMousePosition() ) );
++
++    if( !entry )
++        return;
++
++    wxString text = entry->code.IsEmpty() ? entry->text : entry->code;
++
++    for( const wxString& step : entry->steps )
++        text += step + wxS( "\n" );
++
++    wxMenu menu;
++    menu.Append( wxID_COPY, entry->code.IsEmpty() ? J( "この文をコピー" ) : J( "このコードをコピー" ) );
++
++    if( GetPopupMenuSelectionFromUser( menu ) == wxID_COPY && wxTheClipboard->Open() )
++    {
++        wxTheClipboard->SetData( new wxTextDataObject( text ) );
++        wxTheClipboard->Close();
++    }
++}
++
++
++// ---------------------------------------------------------------- the small buttons
++
++AI_CHAT_BUTTON::AI_CHAT_BUTTON( wxWindow* aParent, SIGN aSign, const wxString& aTip,
++                                std::function<void()> aPressed ) :
++        wxControl( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE ),
++        m_sign( aSign ),
++        m_hover( false ),
++        m_pressed( std::move( aPressed ) )
++{
++    SetBackgroundStyle( wxBG_STYLE_PAINT );
++    SetToolTip( aTip );
++    SetMinSize( DoGetBestSize() );
++
++    auto hover = [this]( bool aHover )
++    {
++        m_hover = aHover;
++        Refresh();
++    };
++
++    Bind( wxEVT_PAINT, &AI_CHAT_BUTTON::onPaint, this );
++    Bind( wxEVT_ENTER_WINDOW, [hover]( wxMouseEvent& ) { hover( true ); } );
++    Bind( wxEVT_LEAVE_WINDOW, [hover]( wxMouseEvent& ) { hover( false ); } );
++    Bind( wxEVT_LEFT_UP,
++          [this]( wxMouseEvent& )
++          {
++              if( IsEnabled() )
++                  CallAfter( m_pressed );
++          } );
++}
++
++
++void AI_CHAT_BUTTON::SetSign( SIGN aSign, const wxString& aTip )
++{
++    m_sign = aSign;
++    SetToolTip( aTip );
++    Refresh();
++}
++
++
++wxSize AI_CHAT_BUTTON::DoGetBestSize() const
++{
++    return FromDIP( wxSize( 28, 28 ) );
++}
++
++
++void AI_CHAT_BUTTON::onPaint( wxPaintEvent& aEvent )
++{
++    wxAutoBufferedPaintDC dc( this );
++    AI_CHAT_COLOURS       colours;
++    const wxColour        behind = GetParent()->GetBackgroundColour();
++
++    dc.SetBackground( wxBrush( behind ) );
++    dc.Clear();
++
++    std::unique_ptr<wxGraphicsContext> gc( wxGraphicsContext::Create( dc ) );
++
++    if( !gc )
++        return;
++
++    const wxSize size = GetClientSize();
++    const double unit = FromDIP( 100 ) / 100.0;
++    const double x = size.x / 2.0;
++    const double y = size.y / 2.0;
++    const bool   filled = m_sign == SIGN::SEND || m_sign == SIGN::STOP;
++    wxColour     sign = colours.quiet;
++
++    gc->SetPen( *wxTRANSPARENT_PEN );
++
++    if( filled )
++    {
++        wxColour round = IsEnabled() ? colours.accent : mixed( behind, colours.text, 0.18 );
++        gc->SetBrush( wxBrush( m_hover && IsEnabled() ? mixed( round, *wxBLACK, 0.12 ) : round ) );
++        gc->DrawEllipse( x - 13 * unit, y - 13 * unit, 26 * unit, 26 * unit );
++        sign = *wxWHITE;
++    }
++    else if( m_hover )
++    {
++        gc->SetBrush( wxBrush( mixed( behind, colours.text, 0.1 ) ) );
++        gc->DrawRoundedRectangle( x - 13 * unit, y - 13 * unit, 26 * unit, 26 * unit, 6 * unit );
++    }
++
++    wxPen pen( sign, std::max( 1, (int) std::lround( 1.7 * unit ) ) );
++    pen.SetCap( wxCAP_ROUND );
++    pen.SetJoin( wxJOIN_ROUND );
++    gc->SetPen( pen );
++    gc->SetBrush( *wxTRANSPARENT_BRUSH );
++
++    auto stroke = [&]( std::initializer_list<wxPoint2DDouble> aPoints )
++    {
++        wxGraphicsPath path = gc->CreatePath();
++        bool           first = true;
++
++        for( const wxPoint2DDouble& point : aPoints )
++        {
++            if( first )
++                path.MoveToPoint( x + point.m_x * unit, y + point.m_y * unit );
++            else
++                path.AddLineToPoint( x + point.m_x * unit, y + point.m_y * unit );
++
++            first = false;
++        }
++
++        gc->StrokePath( path );
++    };
++
++    switch( m_sign )
++    {
++    case SIGN::SEND:
++        stroke( { { 0, 5.5 }, { 0, -5.5 } } );
++        stroke( { { -4.5, -1 }, { 0, -5.5 }, { 4.5, -1 } } );
++        break;
++
++    case SIGN::STOP:
++        gc->SetPen( *wxTRANSPARENT_PEN );
++        gc->SetBrush( wxBrush( sign ) );
++        gc->DrawRoundedRectangle( x - 4.5 * unit, y - 4.5 * unit, 9 * unit, 9 * unit, 1.5 * unit );
++        break;
++
++    case SIGN::NEW:
++        stroke( { { -5.5, 0 }, { 5.5, 0 } } );
++        stroke( { { 0, -5.5 }, { 0, 5.5 } } );
++        break;
++
++    case SIGN::MORE:
++        gc->SetPen( *wxTRANSPARENT_PEN );
++        gc->SetBrush( wxBrush( sign ) );
++
++        for( int k = -1; k <= 1; k++ )
++            gc->DrawEllipse( x + ( 5.5 * k - 1.4 ) * unit, y - 1.4 * unit, 2.8 * unit, 2.8 * unit );
++
++        break;
++
++    case SIGN::FOLD:
++        stroke( { { -5, -2 }, { 0, 3 }, { 5, -2 } } );
++        break;
++
++    case SIGN::CLOSE:
++        stroke( { { -4.5, -4.5 }, { 4.5, 4.5 } } );
++        stroke( { { -4.5, 4.5 }, { 4.5, -4.5 } } );
++        break;
++
++    case SIGN::SPARK:
++    {
++        // a star of four points, and a small one
++        auto star = [&]( double aX, double aY, double aSize )
++        {
++            wxGraphicsPath path = gc->CreatePath();
++            const double   cx = x + aX * unit, cy = y + aY * unit, r = aSize * unit;
++
++            path.MoveToPoint( cx, cy - r );
++            path.AddQuadCurveToPoint( cx, cy, cx + r, cy );
++            path.AddQuadCurveToPoint( cx, cy, cx, cy + r );
++            path.AddQuadCurveToPoint( cx, cy, cx - r, cy );
++            path.AddQuadCurveToPoint( cx, cy, cx, cy - r );
++            gc->FillPath( path );
++        };
++
++        gc->SetBrush( wxBrush( colours.accent ) );
++        star( -1.5, 1.5, 8 );
++        star( 6, -6, 3.5 );
++        break;
++    }
++    }
++}
++
++
++// ---------------------------------------------------------------- where the user writes
++
++static const int MOST_LINES = 6;
++
++
++AI_CHAT_COMPOSER::AI_CHAT_COMPOSER( wxWindow* aParent, std::function<void()> aSend, std::function<void()> aStop,
++                                    std::function<void()> aGrown ) :
++        wxPanel( aParent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE ),
++        m_send( std::move( aSend ) ),
++        m_stop( std::move( aStop ) ),
++        m_grown( std::move( aGrown ) ),
++        m_busy( false ),
++        m_lines( 1 )
++{
++    AI_CHAT_COLOURS colours;
++
++    SetBackgroundStyle( wxBG_STYLE_PAINT );
++    SetBackgroundColour( colours.page );  // (what the buttons on it are drawn over)
++
++    AI_CHAT_BUTTON* spark = new AI_CHAT_BUTTON( this, AI_CHAT_BUTTON::SIGN::SPARK, J( "AI に頼む" ),
++                                                [this]() { FocusText(); } );
++
++    m_text = new wxTextCtrl( this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize,
++                             wxTE_MULTILINE | wxTE_NO_VSCROLL | wxBORDER_NONE );
++    m_text->SetBackgroundColour( colours.page );
++    m_text->SetMinSize( wxSize( FromDIP( 60 ), m_text->GetCharHeight() + FromDIP( 6 ) ) );
++
++    m_button = new AI_CHAT_BUTTON( this, AI_CHAT_BUTTON::SIGN::SEND, J( "送る（Enter）" ),
++                                   [this]() { m_busy ? m_stop() : m_send(); } );
++    m_button->Enable( false );
++
++    wxBoxSizer* row = new wxBoxSizer( wxHORIZONTAL );
++    row->Add( spark, 0, wxALIGN_BOTTOM | wxALL, FromDIP( 5 ) );
++    row->Add( m_text, 1, wxALIGN_CENTRE_VERTICAL | wxTOP | wxBOTTOM, FromDIP( 6 ) );
++    row->Add( m_button, 0, wxALIGN_BOTTOM | wxALL, FromDIP( 5 ) );
++    SetSizer( row );
++
++    Bind( wxEVT_PAINT, &AI_CHAT_COMPOSER::onPaint, this );
++    Bind( wxEVT_SIZE,
++          [this]( wxSizeEvent& aEvent )
++          {
++              Refresh();
++              aEvent.Skip();
++          } );
++    m_text->Bind( wxEVT_TEXT, &AI_CHAT_COMPOSER::onText, this );
++    m_text->Bind( wxEVT_KEY_DOWN, &AI_CHAT_COMPOSER::onKey, this );
++
++    // the frame shows where the keys go
++    auto look = [this]( wxFocusEvent& aEvent )
++    {
++        Refresh();
++        aEvent.Skip();
++    };
++
++    m_text->Bind( wxEVT_SET_FOCUS, look );
++    m_text->Bind( wxEVT_KILL_FOCUS, look );
++}
++
++
++wxString AI_CHAT_COMPOSER::TakeText()
++{
++    wxString text = m_text->GetValue().Trim().Trim( false );
++    m_text->Clear();
++    return text;
++}
++
++
++void AI_CHAT_COMPOSER::SetText( const wxString& aText )
++{
++    m_text->SetValue( aText );
++    m_text->SetInsertionPointEnd();
++}
++
++
++void AI_CHAT_COMPOSER::SetHint( const wxString& aHint )
++{
++    m_text->SetHint( aHint );
++}
++
++
++void AI_CHAT_COMPOSER::SetBusy( bool aBusy )
++{
++    m_busy = aBusy;
++    m_button->SetSign( aBusy ? AI_CHAT_BUTTON::SIGN::STOP : AI_CHAT_BUTTON::SIGN::SEND,
++                       aBusy ? J( "止める" ) : J( "送る（Enter）" ) );
++    m_button->Enable( aBusy || !m_text->IsEmpty() );
++}
++
++
++void AI_CHAT_COMPOSER::FocusText()
++{
++    m_text->SetFocus();
++}
++
++
++bool AI_CHAT_COMPOSER::HasTextFocus() const
++{
++    return m_text->HasFocus();
++}
++
++
++void AI_CHAT_COMPOSER::onPaint( wxPaintEvent& aEvent )
++{
++    wxAutoBufferedPaintDC dc( this );
++    AI_CHAT_COLOURS       colours;
++
++    dc.SetBackground( wxBrush( GetParent()->GetBackgroundColour() ) );
++    dc.Clear();
++
++    if( std::unique_ptr<wxGraphicsContext> gc{ wxGraphicsContext::Create( dc ) } )
++    {
++        const wxSize size = GetClientSize();
++        const bool   focused = m_text->HasFocus();
++
++        gc->SetPen( wxPen( focused ? colours.accent : colours.line, 1 ) );
++        gc->SetBrush( wxBrush( colours.page ) );
++        gc->DrawRoundedRectangle( 0.5, 0.5, size.x - 1, size.y - 1, FromDIP( 12 ) );
++    }
++}
++
++
++void AI_CHAT_COMPOSER::onText( wxCommandEvent& aEvent )
++{
++    m_button->Enable( m_busy || !m_text->IsEmpty() );
++    fit();
++    aEvent.Skip();
++}
++
++
++void AI_CHAT_COMPOSER::fit()
++{
++    // The control counts lines as written; those that are too long for it take more
++    int width = std::max( 40, m_text->GetClientSize().x - FromDIP( 8 ) );
++    int lines = 0;
++
++    for( const wxString& line : wxSplit( m_text->GetValue(), '\n', '\0' ) )
++        lines += 1 + m_text->GetTextExtent( line ).x / width;
++
++    lines = std::clamp( lines, 1, MOST_LINES );
++
++    if( lines != m_lines )
++    {
++        m_lines = lines;
++        m_text->SetMinSize( wxSize( FromDIP( 60 ), lines * m_text->GetCharHeight() + FromDIP( 6 ) ) );
++        m_grown();
++    }
++}
++
++
++void AI_CHAT_COMPOSER::onKey( wxKeyEvent& aEvent )
++{
++    const int key = aEvent.GetKeyCode();
++
++    if( ( key == WXK_RETURN || key == WXK_NUMPAD_ENTER ) && !aEvent.ShiftDown() )
++    {
++        m_send();
++        return;
++    }
++
++    aEvent.Skip();
++}
+diff --git a/include/bitmaps/bitmaps_list.h b/include/bitmaps/bitmaps_list.h
+index b37bef4cb..95cdf7580 100644
+--- a/include/bitmaps/bitmaps_list.h
++++ b/include/bitmaps/bitmaps_list.h
+@@ -65,6 +65,7 @@ enum class BITMAPS : unsigned int
+     add_label,
+     add_leader,
+     add_library,
++    ai_chat,
+     add_line,
+     add_line2bus,
+     add_line_label,
+diff --git a/include/widgets/ai_chat_view.h b/include/widgets/ai_chat_view.h
+new file mode 100644
+index 000000000..a8800ca80
+--- /dev/null
++++ b/include/widgets/ai_chat_view.h
+@@ -0,0 +1,250 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef AI_CHAT_VIEW_H
++#define AI_CHAT_VIEW_H
++
++#include <functional>
++#include <vector>
++
++#include <wx/control.h>
++#include <wx/scrolwin.h>
++
++class wxGraphicsContext;
++class wxTextCtrl;
++
++/**
++ * The colours of the AI chat, from those of the desktop (light or dark).
++ */
++struct AI_CHAT_COLOURS
++{
++    AI_CHAT_COLOURS();
++
++    wxColour face;    ///< around everything
++    wxColour page;    ///< behind the text
++    wxColour text;
++    wxColour quiet;   ///< text of less weight
++    wxColour line;
++    wxColour soft;    ///< a box that is only a little darker than the page
++    wxColour accent;
++    wxColour bubble;  ///< behind what the user wrote
++    wxColour fail;
++};
++
++
++/**
++ * A conversation with the AI: what was asked, the answers (Markdown), the work done and the questions to the
++ * user, which are answered in place. Everything is drawn here, as the HTML window does not wrap Japanese.
++ */
++class AI_CHAT_VIEW : public wxScrolledCanvas
++{
++public:
++    enum class KIND
++    {
++        USER,
++        AI,
++        WORK,  ///< steps; those in a row are kept together and folded
++        CODE,  ///< code that was run or refused, folded
++        INFO,
++        FAIL,
++        ASK
++    };
++
++    struct CHOICE
++    {
++        wxString              label;
++        bool                  primary;
++        std::function<void()> chosen;
++    };
++
++    AI_CHAT_VIEW( wxWindow* aParent );
++
++    void Add( KIND aKind, const wxString& aText, const wxString& aCode = wxEmptyString );
++
++    /// More of an answer that is being written; Add( KIND::AI ) puts the whole in its place
++    void Stream( const wxString& aText );
++
++    /// A question with its choices. It goes away when one is chosen or it is withdrawn
++    void Ask( const wxString& aTitle, const wxString& aText, const wxString& aCode, std::vector<CHOICE> aChoices );
++    void WithdrawQuestion();
++
++    /// What can be asked, shown while there is no conversation
++    void SetIdeas( const std::vector<wxString>& aIdeas, std::function<void( const wxString& )> aChosen );
++
++    void Clear();
++    /// Scroll to the last thing said
++    void ShowLast() { Scroll( 0, GetVirtualSize().y ); }
++
++    bool IsEmpty() const { return m_entries.empty(); }
++
++    bool AcceptsFocus() const override { return false; }
++
++private:
++    enum FONT { NORMAL, BOLD, HEADING, CODE, SMALL, FONT_COUNT };
++
++    struct SPAN
++    {
++        wxString text;
++        FONT     font;
++        wxColour colour;
++        bool     boxed = false;  ///< `code` in a sentence
++    };
++
++    struct PIECE
++    {
++        wxString text;
++        double   x, y;
++        FONT     font;
++        wxColour colour;
++    };
++
++    struct BOX
++    {
++        wxRect2DDouble rect;
++        wxColour       fill;
++        wxColour       line;
++        double         radius;
++    };
++
++    struct HOT
++    {
++        wxRect2DDouble        rect;
++        std::function<void()> act;
++    };
++
++    struct ENTRY
++    {
++        KIND                  kind;
++        wxString              text;
++        wxString              title;
++        wxString              code;
++        std::vector<wxString> steps;
++        std::vector<CHOICE>   choices;
++        bool                  open = false;  ///< unfolded; of an answer: still being written
++
++        // laid out for the present width, from the top of the entry
++        double             top = 0;
++        double             height = 0;
++        std::vector<BOX>   boxes;
++        std::vector<PIECE> pieces;
++        std::vector<HOT>   hots;
++    };
++
++    ENTRY& push( KIND aKind );
++    void   refresh( bool aToEnd );
++    void   layout();
++    void   layoutEntry( wxGraphicsContext& aGc, ENTRY& aEntry );
++    void   layoutIdeas( wxGraphicsContext& aGc );
++    double flow( wxGraphicsContext& aGc, ENTRY& aEntry, const std::vector<SPAN>& aSpans, double aX, double aY,
++                 double aWidth, double* aUsed = nullptr );
++    double markdown( wxGraphicsContext& aGc, ENTRY& aEntry, const wxString& aText, double aX, double aY,
++                     double aWidth );
++    double table( wxGraphicsContext& aGc, ENTRY& aEntry, const std::vector<std::vector<wxString>>& aRows, double aX,
++                  double aY, double aWidth );
++    double codeBox( wxGraphicsContext& aGc, ENTRY& aEntry, const wxString& aCode, double aX, double aY,
++                    double aWidth );
++    double button( wxGraphicsContext& aGc, ENTRY& aEntry, const wxString& aLabel, bool aPrimary, double aX, double aY,
++                   std::function<void()> aAct );
++
++    std::vector<SPAN> inlineSpans( const wxString& aText, FONT aFont, const wxColour& aColour ) const;
++    double            lineHeight( FONT aFont ) const { return m_lineHeight[aFont]; }
++    void              useSystemLook();
++    void              draw( wxGraphicsContext& aGc, const ENTRY& aEntry, double aOffset );
++    const HOT*        hotAt( const wxPoint& aPoint, wxRect2DDouble* aWhere = nullptr );
++    ENTRY*            entryAt( const wxPoint& aPoint );
++
++    void onPaint( wxPaintEvent& aEvent );
++    void onSize( wxSizeEvent& aEvent );
++    void onMotion( wxMouseEvent& aEvent );
++    void onLeave( wxMouseEvent& aEvent );
++    void onClick( wxMouseEvent& aEvent );
++    void onMenu( wxContextMenuEvent& aEvent );
++
++    std::vector<ENTRY>                     m_entries;
++    ENTRY                                  m_ideasShown;
++    std::vector<wxString>                  m_ideas;
++    std::function<void( const wxString& )> m_ideaChosen;
++
++    AI_CHAT_COLOURS m_colours;
++    wxFont          m_fonts[FONT_COUNT];
++    double          m_lineHeight[FONT_COUNT];
++    wxRect2DDouble  m_hover;
++    int             m_width;  ///< that it is laid out for
++};
++
++
++/**
++ * A small button with a drawn sign and no frame.
++ */
++class AI_CHAT_BUTTON : public wxControl
++{
++public:
++    enum class SIGN { SEND, STOP, NEW, MORE, FOLD, CLOSE, SPARK };
++
++    AI_CHAT_BUTTON( wxWindow* aParent, SIGN aSign, const wxString& aTip, std::function<void()> aPressed );
++
++    void SetSign( SIGN aSign, const wxString& aTip );
++    bool AcceptsFocus() const override { return false; }
++
++protected:
++    wxSize DoGetBestSize() const override;
++
++private:
++    void onPaint( wxPaintEvent& aEvent );
++
++    SIGN                  m_sign;
++    bool                  m_hover;
++    std::function<void()> m_pressed;
++};
++
++
++/**
++ * The line at the foot where the user writes to the AI: grows with the text up to a few lines.
++ */
++class AI_CHAT_COMPOSER : public wxPanel
++{
++public:
++    AI_CHAT_COMPOSER( wxWindow* aParent, std::function<void()> aSend, std::function<void()> aStop,
++                      std::function<void()> aGrown );
++
++    wxString TakeText();
++    void     SetText( const wxString& aText );
++    void     SetHint( const wxString& aHint );
++    void     SetBusy( bool aBusy );
++    void     FocusText();
++    bool     HasTextFocus() const;
++
++    wxTextCtrl* Text() const { return m_text; }
++
++private:
++    void onPaint( wxPaintEvent& aEvent );
++    void onText( wxCommandEvent& aEvent );
++    void onKey( wxKeyEvent& aEvent );
++    void fit();
++
++    wxTextCtrl*           m_text;
++    AI_CHAT_BUTTON*       m_button;
++    std::function<void()> m_send;
++    std::function<void()> m_stop;
++    std::function<void()> m_grown;
++    bool                  m_busy;
++    int                   m_lines;
++};
++
++#endif // AI_CHAT_VIEW_H
+diff --git a/pcbnew/pcb_edit_frame.cpp b/pcbnew/pcb_edit_frame.cpp
+index a43e4c956..14e69ed17 100644
+--- a/pcbnew/pcb_edit_frame.cpp
++++ b/pcbnew/pcb_edit_frame.cpp
+@@ -405,14 +405,13 @@ PCB_EDIT_FRAME::PCB_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
+                       .FloatingSize( wxSize( 300, 200 ) )
+                       .CloseButton( true ) );
+ 
++    // Below the canvas, as wide as it is: one line, and higher while there is a conversation
+     m_auimgr.AddPane( m_aiChatPanel, EDA_PANE().Name( AIChatPaneName() )
+-                      .Right().Layer( 5 )
+-                      .Caption( wxString::FromUTF8( "AI チャット" ) ).PaneBorder( false )
+-                      .MinSize( FromDIP( wxSize( 240, 200 ) ) )
+-                      .BestSize( FromDIP( wxSize( 380, 600 ) ) )
+-                      .FloatingSize( FromDIP( wxSize( 420, 600 ) ) )
++                      .Bottom().Layer( 1 )
++                      .CaptionVisible( false ).PaneBorder( false )
++                      .Floatable( false ).Movable( false )
+                       .DestroyOnClose( false )
+-                      .CloseButton( true ) );
++                      .CloseButton( false ) );
+ 
+     m_auimgr.AddPane( m_searchPane, EDA_PANE().Name( SearchPaneName() )
+                       .Bottom()
+@@ -430,7 +429,7 @@ PCB_EDIT_FRAME::PCB_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
+     m_auimgr.GetPane( PropertiesPaneName() ).Show( GetPcbNewSettings()->m_AuiPanels.show_properties );
+     m_auimgr.GetPane( NetInspectorPanelName() ).Show( m_ShowNetInspector );
+     m_auimgr.GetPane( SearchPaneName() ).Show( m_ShowSearch );
+-    m_auimgr.GetPane( AIChatPaneName() ).Show( false );
++    m_auimgr.GetPane( AIChatPaneName() ).Show( GetPcbNewSettings()->m_AuiPanels.show_ai_chat );
+     m_auimgr.GetPane( DesignBlocksPaneName() ).Show( GetPcbNewSettings()->m_AuiPanels.design_blocks_show );
+ 
+     // The selection filter doesn't need to grow in the vertical direction when docked
+@@ -447,6 +446,8 @@ PCB_EDIT_FRAME::PCB_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
+     }
+ #endif
+ 
++    m_aiChatPanel->RestoreHeight( aui_cfg.ai_chat_height );
++
+     if( aui_cfg.right_panel_width > 0 )
+     {
+         wxAuiPaneInfo& layersManager = m_auimgr.GetPane( wxS( "LayersManager" ) );
+@@ -1781,6 +1782,9 @@ void PCB_EDIT_FRAME::SaveSettings( APP_SETTINGS_BASE* aCfg )
+             cfg->m_AuiPanels.properties_splitter    = m_propertiesPanel->SplitterProportion();
+         }
+ 
++        cfg->m_AuiPanels.show_ai_chat = AIChatShown();
++        cfg->m_AuiPanels.ai_chat_height = m_aiChatPanel->OpenHeight();
++
+         // ensure m_ShowSearch is up to date (the pane can be closed)
+         wxAuiPaneInfo& searchPaneInfo = m_auimgr.GetPane( SearchPaneName() );
+         m_ShowSearch = searchPaneInfo.IsShown();
+diff --git a/pcbnew/pcb_edit_frame.h b/pcbnew/pcb_edit_frame.h
+index fbd2a0256..ef2e66265 100644
+--- a/pcbnew/pcb_edit_frame.h
++++ b/pcbnew/pcb_edit_frame.h
+@@ -163,7 +163,7 @@ public:
+     bool NetInspectorShown();
+     bool AIChatShown();
+ 
+-    static const wxString AIChatPaneName() { return wxT( "AIChat" ); }
++    static const wxString AIChatPaneName() { return wxT( "AIBar" ); }
+ 
+     void OnUpdateSelectViaSize( wxUpdateUIEvent& aEvent );
+     void OnUpdateSelectTrackWidth( wxUpdateUIEvent& aEvent );
+@@ -334,6 +334,10 @@ public:
+     void ToggleNetInspector();
+     void ToggleAIChat();
+ 
++    /// Open the conversation with the AI, or fold it
++    void AskAI();
++    void SetAIChatHeight( int aHeight, bool aResizable );
++
+     void ToggleSearch();
+ 
+     bool IsSearchPaneShown() { return m_auimgr.GetPane( SearchPaneName() ).IsShown(); }
+diff --git a/pcbnew/pcbnew_settings.cpp b/pcbnew/pcbnew_settings.cpp
+index 1a812adbc..14933fa1d 100644
+--- a/pcbnew/pcbnew_settings.cpp
++++ b/pcbnew/pcbnew_settings.cpp
+@@ -111,6 +111,12 @@ PCBNEW_SETTINGS::PCBNEW_SETTINGS()
+     m_params.emplace_back( new PARAM<bool>( "aui.show_properties",
+             &m_AuiPanels.show_properties, true ) );
+ 
++    m_params.emplace_back( new PARAM<bool>( "aui.show_ai_chat",
++            &m_AuiPanels.show_ai_chat, true ) );
++
++    m_params.emplace_back( new PARAM<int>( "aui.ai_chat_height",
++            &m_AuiPanels.ai_chat_height, 0 ) );
++
+     m_params.emplace_back( new PARAM<bool>( "aui.show_search",
+             &m_AuiPanels.show_search, false ) );
+ 
+diff --git a/pcbnew/pcbnew_settings.h b/pcbnew/pcbnew_settings.h
+index 0b4f112a6..98d4c9454 100644
+--- a/pcbnew/pcbnew_settings.h
++++ b/pcbnew/pcbnew_settings.h
+@@ -155,6 +155,8 @@ public:
+         bool  show_layer_manager;
+         bool  show_properties;
+         bool  show_search;
++        bool  show_ai_chat;
++        int   ai_chat_height;
+         bool  show_net_inspector;
+         bool  design_blocks_show;
+         int   design_blocks_panel_docked_width;
+diff --git a/pcbnew/toolbars_pcb_editor.cpp b/pcbnew/toolbars_pcb_editor.cpp
+index 6c1ad8b84..0434a811c 100644
+--- a/pcbnew/toolbars_pcb_editor.cpp
++++ b/pcbnew/toolbars_pcb_editor.cpp
+@@ -361,6 +361,9 @@ std::optional<TOOLBAR_CONFIGURATION> PCB_EDIT_TOOLBAR_SETTINGS::DefaultToolbarCo
+         config.AppendControl( PCB_ACTION_TOOLBAR_CONTROLS::currentVariant );
+         config.AppendControl( ACTION_TOOLBAR_CONTROLS::ipcScripting );
+ 
++        config.AppendSeparator();
++        config.AppendAction( PCB_ACTIONS::askAI );
++
+         break;
+ 
+     case TOOLBAR_LOC::TOP_AUX:
+@@ -780,9 +783,45 @@ void PCB_EDIT_FRAME::ToggleAIChat()
+ 
+     pane.Show( !pane.IsShown() );
+     m_auimgr.Update();
++}
++
++
++void PCB_EDIT_FRAME::AskAI()
++{
++    if( !AIChatShown() )
++        ToggleAIChat();
++
++    m_aiChatPanel->Toggle();
++}
++
++
++void PCB_EDIT_FRAME::SetAIChatHeight( int aHeight, bool aResizable )
++{
++    wxAuiPaneInfo& pane = m_auimgr.GetPane( AIChatPaneName() );
++
++    if( !pane.IsOk() )
++        return;
++
++    wxWindowUpdateLocker noFlicker( this );
++
++    // The dock keeps the height it had: it is lower again only when it is made anew
++    if( pane.IsShown() && pane.window && aHeight < pane.window->GetSize().y )
++    {
++        pane.Hide();
++        m_auimgr.Update();
++        pane.Show();
++    }
++
++    // A pane takes a new size only while it is fixed (see SetAuiPaneSize), and is never lower than its best size
++    pane.BestSize( -1, aHeight ).MinSize( -1, aHeight ).Fixed();
++    m_auimgr.Update();
+ 
+-    if( pane.IsShown() )
+-        m_aiChatPanel->OnShowPanel();
++    if( aResizable )
++    {
++        pane.Resizable();
++        m_auimgr.Update();
++        pane.MinSize( -1, FromDIP( 160 ) );
++    }
+ }
+ 
+ 
+diff --git a/pcbnew/tools/board_editor_control.cpp b/pcbnew/tools/board_editor_control.cpp
+index dd158ed0b..b470a7c9f 100644
+--- a/pcbnew/tools/board_editor_control.cpp
++++ b/pcbnew/tools/board_editor_control.cpp
+@@ -983,6 +983,13 @@ int BOARD_EDITOR_CONTROL::ToggleAIChat( const TOOL_EVENT& aEvent )
+ }
+ 
+ 
++int BOARD_EDITOR_CONTROL::AskAI( const TOOL_EVENT& aEvent )
++{
++    getEditFrame<PCB_EDIT_FRAME>()->AskAI();
++    return 0;
++}
++
++
+ int BOARD_EDITOR_CONTROL::ToggleNetInspector( const TOOL_EVENT& aEvent )
+ {
+     getEditFrame<PCB_EDIT_FRAME>()->ToggleNetInspector();
+@@ -2375,6 +2382,7 @@ void BOARD_EDITOR_CONTROL::setTransitions()
+     Go( &BOARD_EDITOR_CONTROL::ToggleProperties,       ACTIONS::showProperties.MakeEvent() );
+     Go( &BOARD_EDITOR_CONTROL::ToggleNetInspector,     PCB_ACTIONS::showNetInspector.MakeEvent() );
+     Go( &BOARD_EDITOR_CONTROL::ToggleAIChat,           PCB_ACTIONS::showAIChat.MakeEvent() );
++    Go( &BOARD_EDITOR_CONTROL::AskAI,                  PCB_ACTIONS::askAI.MakeEvent() );
+     Go( &BOARD_EDITOR_CONTROL::ToggleLibraryTree,      PCB_ACTIONS::showDesignBlockPanel.MakeEvent() );
+     Go( &BOARD_EDITOR_CONTROL::ToggleSearch,           PCB_ACTIONS::showSearch.MakeEvent() );
+     Go( &BOARD_EDITOR_CONTROL::TogglePythonConsole,    PCB_ACTIONS::showPythonConsole.MakeEvent() );
+diff --git a/pcbnew/tools/board_editor_control.h b/pcbnew/tools/board_editor_control.h
+index 606ec77d6..b77cfc723 100644
+--- a/pcbnew/tools/board_editor_control.h
++++ b/pcbnew/tools/board_editor_control.h
+@@ -95,6 +95,7 @@ public:
+     int ToggleProperties( const TOOL_EVENT& aEvent );
+     int ToggleNetInspector( const TOOL_EVENT& aEvent );
+     int ToggleAIChat( const TOOL_EVENT& aEvent );
++    int AskAI( const TOOL_EVENT& aEvent );
+     int ToggleSearch( const TOOL_EVENT& aEvent );
+     int TogglePythonConsole( const TOOL_EVENT& aEvent );
+     int ToggleLibraryTree( const TOOL_EVENT& aEvent );
+diff --git a/pcbnew/tools/pcb_actions.cpp b/pcbnew/tools/pcb_actions.cpp
+index 033c830a5..395252d35 100644
+--- a/pcbnew/tools/pcb_actions.cpp
++++ b/pcbnew/tools/pcb_actions.cpp
+@@ -1675,9 +1675,16 @@ TOOL_ACTION PCB_ACTIONS::showAIChat( TOOL_ACTION_ARGS()
+         .Name( "pcbnew.Control.showAIChat" )
+         .Scope( AS_GLOBAL )
+         .FriendlyName( _( "AI Chat" ) )
+-        .Tooltip( _( "Show/hide the AI chat panel" ) )
++        .Tooltip( _( "Show/hide the line at the foot where the AI is asked" ) )
+         .ToolbarState( TOOLBAR_STATE::TOGGLE )
+-        .Icon( BITMAPS::tools ) );
++        .Icon( BITMAPS::ai_chat ) );
++
++TOOL_ACTION PCB_ACTIONS::askAI( TOOL_ACTION_ARGS()
++        .Name( "pcbnew.Control.askAI" )
++        .Scope( AS_GLOBAL )
++        .FriendlyName( _( "Ask the AI" ) )
++        .Tooltip( _( "Ask the AI about this board, or to change it" ) )
++        .Icon( BITMAPS::ai_chat ) );
+ 
+ TOOL_ACTION PCB_ACTIONS::zonesManager( TOOL_ACTION_ARGS()
+         .Name( "pcbnew.Control.zonesManager" )
+diff --git a/pcbnew/tools/pcb_actions.h b/pcbnew/tools/pcb_actions.h
+index 000dcad6a..d08a6dae3 100644
+--- a/pcbnew/tools/pcb_actions.h
++++ b/pcbnew/tools/pcb_actions.h
+@@ -478,6 +478,7 @@ public:
+     static TOOL_ACTION showLayersManager;
+     static TOOL_ACTION showNetInspector;
+     static TOOL_ACTION showAIChat;
++    static TOOL_ACTION askAI;
+     static TOOL_ACTION showPythonConsole;
+     static TOOL_ACTION zonesManager;
+ 
+diff --git a/pcbnew/widgets/panel_ai_chat.cpp b/pcbnew/widgets/panel_ai_chat.cpp
+index a8f92455f..a457fd3ea 100644
+--- a/pcbnew/widgets/panel_ai_chat.cpp
++++ b/pcbnew/widgets/panel_ai_chat.cpp
+@@ -24,6 +24,7 @@
+ #include <paths.h>
+ #include <settings/common_settings.h>
+ #include <settings/settings_manager.h>
++#include <widgets/ai_chat_view.h>
+ 
+ #ifdef KICAD_IPC_API
+ #include <api/api_server.h>
+@@ -31,11 +32,9 @@
+ 
+ #include <nlohmann/json.hpp>
+ 
+-#include <wx/button.h>
+-#include <wx/checkbox.h>
+-#include <wx/dialog.h>
+ #include <wx/filename.h>
+ #include <wx/stdpaths.h>
++#include <wx/menu.h>
+ #include <wx/msgdlg.h>
+ #include <wx/process.h>
+ #include <wx/sizer.h>
+@@ -46,6 +45,9 @@
+ #include <wx/utils.h>
+ 
+ 
++using KIND = AI_CHAT_VIEW::KIND;
++
++
+ // この枠の文言は日本語で書く（このフォークは日本語の利用者向け。本家の翻訳の仕組みは通さない）
+ static wxString J( const char* aText )
+ {
+@@ -101,328 +103,237 @@ static wxString bundledPython()
+ }
+ 
+ 
+-/**
+- * AI のコードを実行してよいかを、毎回たずねる。
+- * 確認を省く設定は作らない（AI が基板を変えるのは、利用者が中身を見て許したときだけ）。
+- */
+-class DIALOG_AI_APPROVE : public wxDialog
+-{
+-public:
+-    DIALOG_AI_APPROVE( wxWindow* aParent, const wxString& aDescription, const wxString& aCode ) :
+-            wxDialog( aParent, wxID_ANY, J( "AI のコードを実行しますか" ), wxDefaultPosition,
+-                      wxDefaultSize, wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER )
+-    {
+-        wxBoxSizer* sizer = new wxBoxSizer( wxVERTICAL );
+-
+-        wxStaticText* desc = new wxStaticText( this, wxID_ANY, aDescription );
+-        desc->SetFont( desc->GetFont().Bold() );
+-        sizer->Add( desc, 0, wxALL | wxEXPAND, 8 );
+-
+-        sizer->Add( new wxStaticText( this, wxID_ANY,
+-                                      J( "開いている基板に、次の Python を実行します。"
+-                                         "実行した変更は「元に戻す」1 回で戻せます。" ) ),
+-                    0, wxLEFT | wxRIGHT | wxEXPAND, 8 );
+-
+-        wxTextCtrl* code = new wxTextCtrl( this, wxID_ANY, aCode, wxDefaultPosition,
+-                                           FromDIP( wxSize( 640, 360 ) ),
+-                                           wxTE_MULTILINE | wxTE_READONLY | wxTE_DONTWRAP );
+-        code->SetFont( wxFont( wxFontInfo( code->GetFont().GetPointSize() ).Family( wxFONTFAMILY_TELETYPE ) ) );
+-        sizer->Add( code, 1, wxALL | wxEXPAND, 8 );
+-
+-        wxBoxSizer* buttons = new wxBoxSizer( wxHORIZONTAL );
+-        buttons->AddStretchSpacer();
+-        wxButton* no = new wxButton( this, wxID_CANCEL, J( "やめる" ) );
+-        wxButton* always = new wxButton( this, wxID_APPLY, J( "実行して、以後はたずねない" ) );
+-        wxButton* yes = new wxButton( this, wxID_OK, J( "実行する" ) );
+-        buttons->Add( no, 0, wxRIGHT, 8 );
+-        buttons->Add( always, 0, wxRIGHT, 8 );
+-        buttons->Add( yes, 0 );
+-        always->Bind( wxEVT_BUTTON, [this]( wxCommandEvent& ) { EndModal( wxID_APPLY ); } );
+-        sizer->Add( buttons, 0, wxALL | wxEXPAND, 8 );
+-
+-        // 既定のボタンは「やめる」（Enter の押し間違いで実行しない）
+-        no->SetDefault();
+-        no->SetFocus();
+-
+-        SetSizerAndFit( sizer );
+-        CentreOnParent();
+-    }
+-};
+-
+-
+ PANEL_AI_CHAT::PANEL_AI_CHAT( wxWindow* aParent, PCB_EDIT_FRAME* aFrame ) :
+         wxPanel( aParent ),
+         m_frame( aFrame ),
++        m_open( false ),
++        m_openHeight( FromDIP( 300 ) ),
++        m_autoApprove( false ),
+         m_process( nullptr ),
+         m_pid( 0 ),
+         m_timer( this ),
+         m_ready( false ),
+         m_busy( false ),
++        m_stopping( false ),
+         m_setupProcess( nullptr )
+ {
+-    wxBoxSizer* sizer = new wxBoxSizer( wxVERTICAL );
+-
+-    m_log = new wxTextCtrl( this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize,
+-                            wxTE_MULTILINE | wxTE_READONLY | wxTE_RICH2 | wxTE_AUTO_URL );
+-    sizer->Add( m_log, 1, wxEXPAND | wxALL, 2 );
+-
+-    m_status = new wxStaticText( this, wxID_ANY, wxEmptyString );
+-    sizer->Add( m_status, 0, wxEXPAND | wxLEFT | wxRIGHT, 4 );
+-
+-    m_input = new wxTextCtrl( this, wxID_ANY, wxEmptyString, wxDefaultPosition,
+-                              FromDIP( wxSize( -1, 64 ) ), wxTE_MULTILINE );
+-    m_input->SetHint( J( "AI への依頼（Enter で送信、Shift+Enter で改行）" ) );
+-    sizer->Add( m_input, 0, wxEXPAND | wxALL, 2 );
+-
+-    wxBoxSizer* buttons = new wxBoxSizer( wxHORIZONTAL );
+-    m_resetButton = new wxButton( this, wxID_ANY, J( "新しい会話" ) );
+-    m_stopButton = new wxButton( this, wxID_ANY, J( "止める" ) );
+-    m_sendButton = new wxButton( this, wxID_ANY, J( "送信" ) );
+-    buttons->Add( m_resetButton, 0, wxRIGHT, 4 );
+-    buttons->AddStretchSpacer();
+-    buttons->Add( m_stopButton, 0, wxRIGHT, 4 );
+-    buttons->Add( m_sendButton, 0 );
+-    sizer->Add( buttons, 0, wxEXPAND | wxALL, 2 );
+-
+-    // 自動で実行（承認を省く）。保存しない: KiCad を開き直すと、毎回たずねる形に戻る
+-    m_autoApprove = new wxCheckBox( this, wxID_ANY, J( "AI のコードをたずねずに実行する（KiCad を閉じるまで）" ) );
+-    sizer->Add( m_autoApprove, 0, wxEXPAND | wxALL, 4 );
++    // 会話の上の細い行: 今していることと、小さなボタン
++    m_header = new wxPanel( this );
++    m_status = new wxStaticText( m_header, wxID_ANY, J( "AI" ), wxDefaultPosition, wxDefaultSize,
++                                 wxST_ELLIPSIZE_END );
++    m_status->SetFont( m_status->GetFont().Bold() );
++
++    using SIGN = AI_CHAT_BUTTON::SIGN;
++    wxBoxSizer* top = new wxBoxSizer( wxHORIZONTAL );
++    top->Add( m_status, 1, wxALIGN_CENTRE_VERTICAL | wxLEFT, FromDIP( 8 ) );
++    top->Add( new AI_CHAT_BUTTON( m_header, SIGN::NEW, J( "新しい会話" ), [this]() { newTalk(); } ) );
++    top->Add( new AI_CHAT_BUTTON( m_header, SIGN::MORE, J( "設定" ), [this]() { showMenu(); } ) );
++    top->Add( new AI_CHAT_BUTTON( m_header, SIGN::FOLD, J( "たたむ（Esc）" ), [this]() { setOpen( false ); } ) );
++    m_header->SetSizer( top );
++
++    m_view = new AI_CHAT_VIEW( this );
++    m_view->SetIdeas( { J( "この基板の気になる点を教えて" ), J( "DRC の違反を、直しやすい順に説明して" ),
++                        J( "シルクの文字の重なりを直して" ), J( "選んでいる物は何？" ) },
++                      [this]( const wxString& aIdea )
++                      {
++                          m_composer->SetText( aIdea );
++                          send();
++                      } );
++
++    m_composer = new AI_CHAT_COMPOSER( this, [this]() { send(); }, [this]() { stop(); },
++                                       [this]() { applyHeight(); } );
+ 
++    wxBoxSizer* sizer = new wxBoxSizer( wxVERTICAL );
++    sizer->Add( m_header, 0, wxEXPAND | wxTOP | wxLEFT | wxRIGHT, FromDIP( 4 ) );
++    sizer->Add( m_view, 1, wxEXPAND | wxTOP, FromDIP( 4 ) );
++    sizer->Add( m_composer, 0, wxEXPAND | wxALL, FromDIP( 6 ) );
+     SetSizer( sizer );
+ 
+-    m_sendButton->Bind( wxEVT_BUTTON, &PANEL_AI_CHAT::onSend, this );
+-    m_stopButton->Bind( wxEVT_BUTTON, &PANEL_AI_CHAT::onStop, this );
+-    m_resetButton->Bind( wxEVT_BUTTON, &PANEL_AI_CHAT::onReset, this );
+-    m_autoApprove->Bind( wxEVT_CHECKBOX, &PANEL_AI_CHAT::onAutoApprove, this );
+-    m_input->Bind( wxEVT_KEY_DOWN, &PANEL_AI_CHAT::onInputKey, this );
++    m_header->Hide();
++    m_view->Hide();
++
++    // 書き始めたら、例と会話を見せる
++    m_composer->Text()->Bind( wxEVT_LEFT_UP,
++                              [this]( wxMouseEvent& aEvent )
++                              {
++                                  setOpen( true );
++                                  aEvent.Skip();
++                              } );
++    m_composer->Text()->Bind( wxEVT_CHAR_HOOK,
++                              [this]( wxKeyEvent& aEvent )
++                              {
++                                  if( aEvent.GetKeyCode() == WXK_ESCAPE && m_open )
++                                      setOpen( false );
++                                  else
++                                      aEvent.Skip();
++                              } );
+     Bind( wxEVT_TIMER, &PANEL_AI_CHAT::onTimer, this );
+ 
+     setBusy( false );
+-    append( ROLE::INFO, J( "開いている基板について、AI に調べものや修正を頼めます。"
+-                           "AI が基板を変えるコードは、実行する前に毎回確認します。" ) );
+ }
+ 
+ 
+-bool PANEL_AI_CHAT::confirmAutoApprove()
++void PANEL_AI_CHAT::setOpen( bool aOpen )
+ {
+-    wxMessageDialog dlg( m_frame, J( "AI のコードを、あなたに見せずに実行します。基板の変更は「元に戻す」で戻せますが、"
+-                                     "コードは KiCad の外のこと（ファイルを消すなど）もできます。"
+-                                     "実行したコードは、このチャットに残します。\n\n"
+-                                     "KiCad を閉じるまで続きます。有効にしますか？" ),
+-                         J( "たずねずに実行" ), wxYES_NO | wxNO_DEFAULT | wxICON_WARNING );
+-    // ボタンの文字は、動かす環境の言葉に左右されないように自分で決める
+-    dlg.SetYesNoLabels( J( "有効にする" ), J( "やめる" ) );
+-    return dlg.ShowModal() == wxID_YES;
+-}
++    if( aOpen == m_open )
++        return;
+ 
++    if( m_open )
++        m_openHeight = GetSize().y;  // 利用者が引っ張って決めた高さを覚えておく
+ 
+-void PANEL_AI_CHAT::onAutoApprove( wxCommandEvent& aEvent )
+-{
+-    if( !m_autoApprove->GetValue() )
+-    {
+-        append( ROLE::INFO, J( "AI のコードは、また実行の前に見せてたずねます。" ) );
+-        return;
+-    }
++    m_open = aOpen;
++    m_header->Show( aOpen );
++    m_view->Show( aOpen );
++    applyHeight();
+ 
+-    if( !confirmAutoApprove() )
+-    {
+-        m_autoApprove->SetValue( false );
+-        return;
+-    }
++    if( aOpen )
++        m_view->ShowLast();
+ 
+-    append( ROLE::INFO, J( "AI のコードを、たずねずに実行します。またたずねるようにするには、チェックを外してください。" ) );
++    if( !aOpen )
++        m_frame->GetCanvas()->SetFocus();
+ }
+ 
+ 
+-PANEL_AI_CHAT::~PANEL_AI_CHAT()
++void PANEL_AI_CHAT::applyHeight()
+ {
+-    // 準備が走っていたら、通知だけ外す（準備そのものは最後まで走らせ、wx が後片付けする）
+-    if( m_setupProcess )
+-        m_setupProcess->Unbind( wxEVT_END_PROCESS, &PANEL_AI_CHAT::onSetupEnd, this );
++    Layout();
+ 
+-    stopBridge();
++    const int foot = m_composer->GetSizer()->CalcMin().y + 2 * FromDIP( 6 );
++
++    m_frame->SetAIChatHeight( m_open ? std::max( m_openHeight, foot + FromDIP( 120 ) ) : foot, m_open );
+ }
+ 
+ 
+-void PANEL_AI_CHAT::OnShowPanel()
++void PANEL_AI_CHAT::RestoreHeight( int aOpenHeight )
+ {
+-    if( !m_process && checkPrerequisites() )
+-        startBridge();
++    if( aOpenHeight > 0 )
++        m_openHeight = aOpenHeight;
+ 
+-    m_input->SetFocus();
++    applyHeight();
+ }
+ 
+ 
+-void PANEL_AI_CHAT::append( ROLE aRole, const wxString& aText )
++int PANEL_AI_CHAT::OpenHeight() const
+ {
+-    wxTextAttr attr;
+-    wxString   prefix;
++    return m_open ? GetSize().y : m_openHeight;
++}
++
+ 
+-    switch( aRole )
++void PANEL_AI_CHAT::Toggle()
++{
++    if( m_open )
+     {
+-    case ROLE::USER:
+-        attr.SetTextColour( wxColour( 0x1f, 0x5f, 0xbf ) );
+-        attr.SetFontWeight( wxFONTWEIGHT_BOLD );
+-        prefix = J( "あなた: " );
+-        break;
+-    case ROLE::AI:
+-        appendMarkdown( aText );
++        setOpen( false );
+         return;
+-    case ROLE::TOOL:
+-        attr.SetTextColour( wxColour( 0x80, 0x80, 0x80 ) );
+-        prefix = wxS( "… " );
+-        break;
+-    case ROLE::INFO:
+-        attr.SetTextColour( wxColour( 0x40, 0x80, 0x40 ) );
+-        break;
+-    case ROLE::FAIL:
+-        attr.SetTextColour( wxColour( 0xc0, 0x30, 0x30 ) );
+-        break;
+     }
+ 
+-    m_log->SetDefaultStyle( attr );
+-    m_log->AppendText( prefix + aText + wxS( "\n\n" ) );
+-    m_log->ShowPosition( m_log->GetLastPosition() );
++    setOpen( true );
++    m_composer->FocusText();
+ }
+ 
+ 
+-/**
+- * AI の返事（Markdown）を、読みやすい程度に整えて足す。
+- * HTML の窓は日本語を折り返さないので使わず、見出しと **太字** は太字、箇条書きは「・」にする。
+- * 下線（_）は強調として扱わない（lib_footprint_issues のような名前を崩さない）。
+- */
+-void PANEL_AI_CHAT::appendMarkdown( const wxString& aText )
++void PANEL_AI_CHAT::showMenu()
+ {
+-    wxTextAttr normal;
+-    normal.SetTextColour( GetForegroundColour() );
+-    normal.SetFontWeight( wxFONTWEIGHT_NORMAL );
+-
+-    wxTextAttr bold = normal;
+-    bold.SetFontWeight( wxFONTWEIGHT_BOLD );
++    enum { AUTO = wxID_HIGHEST + 1, KEY, HIDE };
++    wxMenu menu;
+ 
+-    wxArrayString lines = wxSplit( aText, '\n', '\0' );
+-    bool          inCode = false;
++    menu.AppendCheckItem( AUTO, J( "AI のコードをたずねずに実行する（KiCad を閉じるまで）" ) )->Check( m_autoApprove );
++    menu.Append( KEY, J( "API キーを入れ直す…" ) );
++    menu.AppendSeparator();
++    menu.Append( HIDE, J( "この欄を隠す（表示 → パネル でまた出せます）" ) );
+ 
+-    for( wxString line : lines )
++    switch( GetPopupMenuSelectionFromUser( menu ) )
+     {
+-        wxString trimmed = wxString( line ).Trim( false );
+-
+-        if( trimmed.StartsWith( wxS( "```" ) ) )
+-        {
+-            inCode = !inCode;
+-            continue;
+-        }
+-
+-        bool heading = false;
++    case AUTO: setAutoApprove( !m_autoApprove ); break;
++    case KEY:  stopBridge(); askApiKey();        break;
++    case HIDE: m_frame->ToggleAIChat();          break;
++    default:                                     break;
++    }
++}
+ 
+-        if( !inCode )
+-        {
+-            if( trimmed == wxS( "---" ) || trimmed == wxS( "***" ) )
+-                continue;
+ 
+-            if( trimmed.StartsWith( wxS( "#" ) ) )
+-            {
+-                line = trimmed.AfterFirst( ' ' );
+-                heading = true;
+-            }
+-            else if( trimmed.StartsWith( wxS( "- " ) ) || trimmed.StartsWith( wxS( "* " ) ) )
+-            {
+-                wxString indent = line.Left( line.length() - trimmed.length() );
+-                line = indent + J( "・" ) + trimmed.Mid( 2 );
+-            }
++bool PANEL_AI_CHAT::confirmAutoApprove()
++{
++    // たずねずに実行する設定は保存しない: KiCad を開き直すと、毎回たずねる形に戻る
++    wxMessageDialog dlg( m_frame, J( "AI のコードを、あなたに見せずに実行します。基板の変更は「元に戻す」で戻せますが、"
++                                     "コードは KiCad の外のこと（ファイルを消すなど）もできます。"
++                                     "実行したコードは、このチャットに残します。\n\n"
++                                     "KiCad を閉じるまで続きます。有効にしますか？" ),
++                         J( "たずねずに実行" ), wxYES_NO | wxNO_DEFAULT | wxICON_WARNING );
++    // ボタンの文字は、動かす環境の言葉に左右されないように自分で決める
++    dlg.SetYesNoLabels( J( "有効にする" ), J( "やめる" ) );
++    return dlg.ShowModal() == wxID_YES;
++}
+ 
+-            line.Replace( wxS( "`" ), wxEmptyString );
+-        }
+ 
+-        // **太字** の区切りで、普通と太字を交互に書く（見出しは全部太字）
+-        wxString rest = line;
+-        bool     isBold = heading;
++void PANEL_AI_CHAT::setAutoApprove( bool aOn )
++{
++    if( aOn && !confirmAutoApprove() )
++        return;
+ 
+-        auto write = [&]( const wxString& aPart )
+-        {
+-            m_log->SetDefaultStyle( isBold ? bold : normal );
+-            m_log->AppendText( aPart );
+-        };
++    m_autoApprove = aOn;
++    m_view->Add( KIND::INFO, aOn ? J( "AI のコードを、たずねずに実行します。右上の「…」からいつでも戻せます。" )
++                                 : J( "AI のコードは、また実行の前に見せてたずねます。" ) );
++}
+ 
+-        for( int pos; !inCode && ( pos = rest.Find( wxS( "**" ) ) ) != wxNOT_FOUND; )
+-        {
+-            write( rest.Left( pos ) );
+-            rest = rest.Mid( pos + 2 );
+-            isBold = heading || !isBold;
+-        }
+ 
+-        write( rest );
+-        m_log->AppendText( wxS( "\n" ) );
+-    }
++PANEL_AI_CHAT::~PANEL_AI_CHAT()
++{
++    // 準備が走っていたら、通知だけ外す（準備そのものは最後まで走らせ、wx が後片付けする）
++    if( m_setupProcess )
++        m_setupProcess->Unbind( wxEVT_END_PROCESS, &PANEL_AI_CHAT::onSetupEnd, this );
+ 
+-    m_log->AppendText( wxS( "\n" ) );
+-    m_log->ShowPosition( m_log->GetLastPosition() );
++    stopBridge();
+ }
+ 
+ 
+ void PANEL_AI_CHAT::setBusy( bool aBusy )
+ {
+     m_busy = aBusy;
+-    m_sendButton->Enable( !aBusy );
+-    m_stopButton->Enable( aBusy );
+-    m_status->SetLabel( aBusy ? J( "AI が考えています…" ) : wxString() );
++    m_composer->SetBusy( aBusy );
++    setStatus( aBusy ? J( "考えています…" ) : wxString() );
++}
++
++
++void PANEL_AI_CHAT::setStatus( const wxString& aText )
++{
++    m_status->SetLabel( aText.IsEmpty() ? J( "AI" ) : aText );
++
++    // たたんでいる間は、入力欄の薄い文字で知らせる
++    m_composer->SetHint( aText.IsEmpty() ? J( "AI に頼む（例: この基板の気になる点を教えて）" ) : aText );
+ }
+ 
+ 
+ bool PANEL_AI_CHAT::checkPrerequisites()
+ {
+ #ifndef KICAD_IPC_API
+-    append( ROLE::FAIL, J( "この KiCad は IPC API なしでビルドされているので、AI チャットは使えません。" ) );
++    m_view->Add( KIND::FAIL, J( "この KiCad は IPC API なしでビルドされているので、AI チャットは使えません。" ) );
+     return false;
+ #else
+     if( !Pgm().GetApiServer().Running() )
+     {
+-        int answer = wxMessageBox( J( "AI が基板を読んだり直したりするには、KiCad の API サーバー"
+-                                      "（設定 → プラグイン → KiCad API を有効にする）が要ります。\n\n"
+-                                      "有効にしますか？" ),
+-                                   J( "AI チャット" ), wxYES_NO | wxICON_QUESTION, m_frame );
+-
+-        if( answer != wxYES )
+-        {
+-            append( ROLE::FAIL, J( "API サーバーが止まっているので、AI は基板に触れません。" ) );
+-            return false;
+-        }
+-
+-        COMMON_SETTINGS* settings = Pgm().GetCommonSettings();
+-        settings->m_Api.enable_server = true;
+-        settings->SaveToFile( Pgm().GetSettingsManager().GetPathForSettingsFile( settings ) );
+-        Pgm().GetApiServer().Start();
+-
+-        if( !Pgm().GetApiServer().Running() )
+-        {
+-            append( ROLE::FAIL, J( "API サーバーを起動できませんでした。" ) );
+-            return false;
+-        }
++        m_view->Ask( J( "KiCad の API サーバーを有効にしますか？" ),
++                     J( "AI が基板を読んだり直したりするのに使います（設定 → プラグイン の「KiCad API を有効にする」と同じ物）。" ),
++                     wxEmptyString,
++                     { { J( "有効にする" ), true, [this]() { enableApi(); } },
++                       { J( "やめる" ), false, [this]() { giveUp(); } } } );
++        return false;
+     }
+ 
+     if( !wxFileName::FileExists( bridgePath() ) )
+     {
+-        append( ROLE::FAIL, wxString::Format( J( "AI の仲介役が見つかりません: %s" ), bridgePath() ) );
++        m_view->Add( KIND::FAIL, wxString::Format( J( "AI の仲介役が見つかりません: %s" ), bridgePath() ) );
+         return false;
+     }
+ 
+     if( !wxFileName::FileExists( pythonPath() ) )
+     {
+-        int answer = wxMessageBox( wxString::Format(
+-                                           J( "AI チャットの準備ができていません。\n\n"
+-                                              "専用の Python の環境を作り、要るもの（Claude Agent SDK と "
+-                                              "kicad-python）をインターネットから入れます。数分かかります。\n\n"
+-                                              "場所: %s\n\n準備しますか？" ),
+-                                           venvDir() ),
+-                                   J( "AI チャット" ), wxYES_NO | wxICON_QUESTION, m_frame );
+-
+-        if( answer == wxYES )
+-            runSetup();
+-        else
+-            append( ROLE::FAIL, wxString::Format( J( "準備するには、次を実行してください:\n"
+-                                                      "python3 \"%s\"" ),
+-                                                   wxFileName( bridgePath() ).GetPathWithSep()
+-                                                           + wxS( "setup_ai.py" ) ) );
++        m_view->Ask( J( "AI の準備をしますか？" ),
++                     wxString::Format( J( "専用の Python の環境を作り、要るもの（Claude Agent SDK と kicad-python）を"
++                                          "インターネットから入れます。数分かかります。\n場所: %s" ), venvDir() ),
++                     wxEmptyString,
++                     { { J( "準備する" ), true, [this]() { runSetup(); } },
++                       { J( "やめる" ), false, [this]() { giveUp(); } } } );
+         return false;
+     }
+ 
+@@ -431,6 +342,36 @@ bool PANEL_AI_CHAT::checkPrerequisites()
+ }
+ 
+ 
++void PANEL_AI_CHAT::enableApi()
++{
++#ifdef KICAD_IPC_API
++    COMMON_SETTINGS* settings = Pgm().GetCommonSettings();
++    settings->m_Api.enable_server = true;
++    settings->SaveToFile( Pgm().GetSettingsManager().GetPathForSettingsFile( settings ) );
++    Pgm().GetApiServer().Start();
++
++    if( !Pgm().GetApiServer().Running() )
++    {
++        m_view->Add( KIND::FAIL, J( "API サーバーを起動できませんでした。" ) );
++        giveUp();
++    }
++    else if( checkPrerequisites() )
++    {
++        startBridge();
++    }
++#endif
++}
++
++
++void PANEL_AI_CHAT::giveUp()
++{
++    // 送ろうとした文は、入力欄に戻す
++    m_composer->SetText( m_pending );
++    m_pending.Clear();
++    setBusy( false );
++}
++
++
+ wxString PANEL_AI_CHAT::pythonPath() const
+ {
+     // 指定 → 同梱の AI 用の Python → 自分で準備した環境 の順
+@@ -498,17 +439,17 @@ void PANEL_AI_CHAT::runSetup()
+ 
+     if( py.IsEmpty() )
+     {
+-        append( ROLE::FAIL, J( "Python 3.10 以降が見つかりません。python.org から入れてから、"
+-                                "もう一度この枠を開いてください。" ) );
++        m_view->Add( KIND::FAIL, J( "Python 3.10 以降が見つかりません。python.org から入れてから、"
++                                "もう一度頼んでください。" ) );
++        giveUp();
+         return;
+     }
+ 
+     wxString cmd = wxString::Format( wxS( "%s \"%s\"" ), py, setup );
+ 
+     // 数分かかるので、裏で走らせて出力をこの枠に流す（画面は止めない）
+-    append( ROLE::INFO, J( "準備しています（数分かかります）…" ) );
+-    m_status->SetLabel( J( "準備しています…" ) );
+-    m_sendButton->Enable( false );
++    m_view->Add( KIND::INFO, J( "準備しています（数分かかります）…" ) );
++    setStatus( J( "準備しています…" ) );
+ 
+     wxExecuteEnv env;
+     wxGetEnvMap( &env.env );
+@@ -524,8 +465,8 @@ void PANEL_AI_CHAT::runSetup()
+     {
+         delete m_setupProcess;
+         m_setupProcess = nullptr;
+-        m_sendButton->Enable( true );
+-        append( ROLE::FAIL, wxString::Format( J( "準備を始められませんでした（%s）。" ), cmd ) );
++        giveUp();
++        m_view->Add( KIND::FAIL, wxString::Format( J( "準備を始められませんでした（%s）。" ), cmd ) );
+         return;
+     }
+ 
+@@ -542,17 +483,15 @@ void PANEL_AI_CHAT::onSetupEnd( wxProcessEvent& aEvent )
+     if( !m_process )
+         m_timer.Stop();
+ 
+-    m_status->SetLabel( wxEmptyString );
+-    m_sendButton->Enable( true );
+-
+     if( aEvent.GetExitCode() != 0 || !wxFileName::FileExists( pythonPath() ) )
+     {
+-        append( ROLE::FAIL, wxString::Format( J( "準備に失敗しました（終了コード %d）。上の出力を見てください。" ),
++        m_view->Add( KIND::FAIL, wxString::Format( J( "準備に失敗しました（終了コード %d）。上の出力を見てください。" ),
+                                                aEvent.GetExitCode() ) );
++        giveUp();
+         return;
+     }
+ 
+-    append( ROLE::INFO, J( "準備ができました。" ) );
++    m_view->Add( KIND::INFO, J( "準備ができました。" ) );
+     startBridge();
+ }
+ 
+@@ -593,16 +532,17 @@ void PANEL_AI_CHAT::startBridge()
+ 
+     if( m_pid <= 0 )
+     {
+-        append( ROLE::FAIL, wxString::Format( J( "AI の仲介役を起動できませんでした: %s" ), cmd ) );
++        m_view->Add( KIND::FAIL, wxString::Format( J( "AI の仲介役を起動できませんでした: %s" ), cmd ) );
+         delete m_process;
+         m_process = nullptr;
++        giveUp();
+         return;
+     }
+ 
+     m_ready = false;
+     m_outBuf.clear();
+     m_errBuf.clear();
+-    m_status->SetLabel( J( "AI に接続しています…" ) );
++    setStatus( J( "AI に接続しています…" ) );
+     m_timer.Start( 100 );
+ #endif
+ }
+@@ -693,7 +633,7 @@ void PANEL_AI_CHAT::readOutput()
+ 
+             // pip の細かい進み具合は出さない
+             if( !line.IsEmpty() && !line.StartsWith( wxS( "  " ) ) )
+-                append( ROLE::TOOL, line );
++                m_view->Add( KIND::WORK, line );
+         }
+     }
+ 
+@@ -752,7 +692,7 @@ void PANEL_AI_CHAT::handleLine( const std::string& aLine )
+     if( type == "ready" )
+     {
+         m_ready = true;
+-        m_status->SetLabel( wxEmptyString );
++        setStatus( wxEmptyString );
+ 
+         if( !m_pending.IsEmpty() )
+         {
+@@ -764,11 +704,20 @@ void PANEL_AI_CHAT::handleLine( const std::string& aLine )
+     }
+     else if( type == "text" )
+     {
+-        append( ROLE::AI, str( "text" ) );
++        m_view->Add( KIND::AI, str( "text" ) );
++    }
++    else if( type == "delta" )
++    {
++        m_view->Stream( str( "text" ) );
++    }
++    else if( type == "status" )
++    {
++        setStatus( str( "text" ) );
+     }
+     else if( type == "tool" )
+     {
+-        append( ROLE::TOOL, str( "text" ) );
++        m_view->Add( KIND::WORK, str( "text" ) );
++        setStatus( str( "text" ) );
+     }
+     else if( type == "approve" )
+     {
+@@ -776,14 +725,17 @@ void PANEL_AI_CHAT::handleLine( const std::string& aLine )
+     }
+     else if( type == "done" )
+     {
++        m_view->WithdrawQuestion();
+         setBusy( false );
+ 
+-        if( msg.contains( "error" ) && msg["error"].is_string() )
+-            append( ROLE::FAIL, wxString::Format( J( "エラー: %s" ), str( "error" ) ) );
++        if( std::exchange( m_stopping, false ) )
++            m_view->Add( KIND::INFO, J( "止めました。" ) );
++        else if( msg.contains( "error" ) && msg["error"].is_string() )
++            m_view->Add( KIND::FAIL, wxString::Format( J( "エラー: %s" ), str( "error" ) ) );
+     }
+     else if( type == "bad_key" )
+     {
+-        append( ROLE::FAIL, J( "API キーが正しくありません。入れ直してください。" ) );
++        m_view->Add( KIND::FAIL, J( "API キーが正しくありません。入れ直してください。" ) );
+         setBusy( false );
+         stopBridge();
+         askApiKey();
+@@ -795,7 +747,7 @@ void PANEL_AI_CHAT::handleLine( const std::string& aLine )
+     }
+     else if( type == "fatal" )
+     {
+-        append( ROLE::FAIL, str( "text" ) );
++        m_view->Add( KIND::FAIL, str( "text" ) );
+         setBusy( false );
+     }
+ }
+@@ -803,41 +755,44 @@ void PANEL_AI_CHAT::handleLine( const std::string& aLine )
+ 
+ void PANEL_AI_CHAT::askApproval( int aId, const wxString& aDescription, const wxString& aCode )
+ {
+-    // たずねている間は読むのを止める（ダイアログの中で次の行を処理して入れ子にならないように）
+-    m_timer.Stop();
+-
+-    bool ok = false;
+-
+-    if( m_autoApprove->GetValue() )
++    auto answer = [this, aId]( bool aOk )
+     {
+-        // たずねずに実行する。何を実行したかは、チャットに残す
+-        ok = true;
+-        append( ROLE::TOOL, wxString::Format( J( "たずねずに実行: %s\n%s" ), aDescription, aCode ) );
+-    }
+-    else
++        sendJson( nlohmann::json( { { "type", "approval" }, { "id", aId }, { "ok", aOk } } ).dump() );
++        setStatus( J( "考えています…" ) );
++    };
++
++    // 何を実行したかは、いつも会話に残す（たたんであり、押すとコードが見える）
++    auto run = [this, answer, aDescription, aCode]()
+     {
+-        DIALOG_AI_APPROVE dlg( m_frame, aDescription, aCode );
+-        int               ret = dlg.ShowModal();
++        m_view->Add( KIND::CODE, wxString::Format( J( "実行: %s" ), aDescription ), aCode );
++        answer( true );
++    };
+ 
+-        ok = ret == wxID_OK || ret == wxID_APPLY;
++    auto refuse = [this, answer, aDescription, aCode]()
++    {
++        m_view->Add( KIND::CODE, wxString::Format( J( "実行しなかった: %s" ), aDescription ), aCode );
++        answer( false );
++    };
+ 
+-        if( ret == wxID_APPLY )
+-        {
+-            if( confirmAutoApprove() )
+-            {
+-                m_autoApprove->SetValue( true );
+-                append( ROLE::INFO, J( "AI のコードを、たずねずに実行します。またたずねるようにするには、チェックを外してください。" ) );
+-            }
+-        }
++    if( m_autoApprove )
++    {
++        run();
++        return;
+     }
+ 
+-    if( m_process )
+-        m_timer.Start( 100 );
+-
+-    if( !ok )
+-        append( ROLE::TOOL, wxString::Format( J( "実行しませんでした: %s" ), aDescription ) );
+-
+-    sendJson( nlohmann::json( { { "type", "approval" }, { "id", aId }, { "ok", ok } } ).dump() );
++    setOpen( true );
++    setStatus( J( "返事を待っています" ) );
++    m_view->Ask( wxString::Format( J( "これを実行してよいですか？　%s" ), aDescription ),
++                 J( "基板の変更は「元に戻す」1 回で戻せます。コードは KiCad の外のこともできるので、読んでから決めてください。" ),
++                 aCode,
++                 { { J( "実行する" ), true, run },
++                   { J( "実行しない" ), false, refuse },
++                   { J( "実行して、以後はたずねない" ), false,
++                     [this, run]()
++                     {
++                         setAutoApprove( true );
++                         run();
++                     } } } );
+ }
+ 
+ 
+@@ -851,7 +806,8 @@ void PANEL_AI_CHAT::askApiKey()
+ 
+     if( dlg.ShowModal() != wxID_OK || dlg.GetValue().Trim().Trim( false ).IsEmpty() )
+     {
+-        append( ROLE::FAIL, J( "API キーが無いので、AI を使えません。" ) );
++        m_view->Add( KIND::FAIL, J( "API キーが無いので、AI を使えません。" ) );
++        giveUp();
+         return;
+     }
+ 
+@@ -871,80 +827,73 @@ void PANEL_AI_CHAT::askApiKey()
+ 
+     if( code != 0 )
+     {
+-        append( ROLE::FAIL, wxString::Format( J( "API キーを保存できませんでした。\n%s" ),
++        m_view->Add( KIND::FAIL, wxString::Format( J( "API キーを保存できませんでした。\n%s" ),
+                                                wxJoin( err, '\n', '\0' ) ) );
++        giveUp();
+         return;
+     }
+ 
+-    append( ROLE::INFO, J( "API キーを保存しました。" ) );
++    m_view->Add( KIND::INFO, J( "API キーを保存しました。" ) );
+     startBridge();
+ }
+ 
+ 
+-void PANEL_AI_CHAT::onSend( wxCommandEvent& aEvent )
++void PANEL_AI_CHAT::send()
+ {
+-    wxString text = m_input->GetValue().Trim().Trim( false );
+-
+-    if( text.IsEmpty() || m_busy )
++    if( m_busy || m_setupProcess )
+         return;
+ 
+-    m_input->Clear();
+-    append( ROLE::USER, text );
++    wxString text = m_composer->TakeText();
+ 
+-    if( !m_process )
+-    {
+-        if( !checkPrerequisites() )
+-            return;
++    if( text.IsEmpty() )
++        return;
+ 
+-        startBridge();
+-    }
++    setOpen( true );
++    m_view->Add( KIND::USER, text );
++    setBusy( true );
+ 
+-    if( !m_ready )
++    if( m_ready )
+     {
+-        m_pending = text;
+-        setBusy( true );
++        sendJson( nlohmann::json( { { "type", "user" }, { "text", text.ToStdString( wxConvUTF8 ) } } ).dump() );
+         return;
+     }
+ 
+-    sendJson( nlohmann::json( { { "type", "user" }, { "text", text.ToStdString( wxConvUTF8 ) } } ).dump() );
+-    setBusy( true );
++    m_pending = text;  // つながったら送る
++
++    if( !m_process && checkPrerequisites() )
++        startBridge();
+ }
+ 
+ 
+-void PANEL_AI_CHAT::onStop( wxCommandEvent& aEvent )
++void PANEL_AI_CHAT::stop()
+ {
++    m_view->WithdrawQuestion();
++
++    if( !m_ready )  // まだ送っていない
++    {
++        giveUp();
++        return;
++    }
++
++    m_stopping = true;
+     sendJson( R"({"type": "interrupt"})" );
+-    m_status->SetLabel( J( "止めています…" ) );
++    setStatus( J( "止めています…" ) );
+ }
+ 
+ 
+-void PANEL_AI_CHAT::onReset( wxCommandEvent& aEvent )
++void PANEL_AI_CHAT::newTalk()
+ {
+-    m_log->Clear();
++    m_view->Clear();
+     m_pending.Clear();
++    m_stopping = false;
++    setBusy( false );
+ 
+     if( m_process )
+     {
+         sendJson( R"({"type": "reset"})" );
+         m_ready = false;
+-        m_status->SetLabel( J( "新しい会話を始めています…" ) );
++        setStatus( J( "新しい会話を始めています…" ) );
+     }
+-
+-    setBusy( false );
+-}
+-
+-
+-void PANEL_AI_CHAT::onInputKey( wxKeyEvent& aEvent )
+-{
+-    if( ( aEvent.GetKeyCode() == WXK_RETURN || aEvent.GetKeyCode() == WXK_NUMPAD_ENTER )
+-        && !aEvent.ShiftDown() )
+-    {
+-        wxCommandEvent dummy;
+-        onSend( dummy );
+-        return;
+-    }
+-
+-    aEvent.Skip();
+ }
+ 
+ 
+@@ -971,6 +920,6 @@ void PANEL_AI_CHAT::onProcessEnd( wxProcessEvent& aEvent )
+         if( err.length() > 1500 )
+             err = wxS( "…" ) + err.Right( 1500 );
+ 
+-        append( ROLE::FAIL, wxString::Format( J( "AI の仲介役が終了しました（%d）。\n%s" ), code, err ) );
++        m_view->Add( KIND::FAIL, wxString::Format( J( "AI の仲介役が終了しました（%d）。\n%s" ), code, err ) );
+     }
+ }
+diff --git a/pcbnew/widgets/panel_ai_chat.h b/pcbnew/widgets/panel_ai_chat.h
+index edebdcf2a..216d4e081 100644
+--- a/pcbnew/widgets/panel_ai_chat.h
++++ b/pcbnew/widgets/panel_ai_chat.h
+@@ -27,13 +27,12 @@
+ class PCB_EDIT_FRAME;
+ class wxProcess;
+ class wxProcessEvent;
+-class wxTextCtrl;
+-class wxButton;
+-class wxCheckBox;
+ class wxStaticText;
++class AI_CHAT_COMPOSER;
++class AI_CHAT_VIEW;
+ 
+ /**
+- * 基板エディタの AI チャットの枠。
++ * 基板エディタの AI チャットの枠。基板の下の細い 1 行で、会話をしている間だけ上に広がる。
+  *
+  * AI とのやり取りは別プロセスの仲介役（scripting/kicad_ai/bridge.py、Claude Agent SDK）が行い、
+  * ここは会話の表示と、AI が基板を変えるコードの承認（毎回）だけを受け持つ。
+@@ -45,17 +44,23 @@ public:
+     PANEL_AI_CHAT( wxWindow* aParent, PCB_EDIT_FRAME* aFrame );
+     ~PANEL_AI_CHAT() override;
+ 
+-    /// 枠が表示されたとき（まだなら仲介役を起動する）
+-    void OnShowPanel();
++    /// 会話を広げて入力欄へ。広がっていればたたむ
++    void Toggle();
+ 
+-private:
+-    enum class ROLE { USER, AI, TOOL, INFO, FAIL };  // ERROR は Windows のヘッダーで数の 0 に置き換わるので使わない
++    /// 枠の高さを決める。aOpenHeight は前の回に広げていた高さ（0 なら既定）
++    void RestoreHeight( int aOpenHeight );
++    int  OpenHeight() const;
+ 
+-    void append( ROLE aRole, const wxString& aText );
+-    void appendMarkdown( const wxString& aText );
++private:
++    void setOpen( bool aOpen );
++    void applyHeight();
+     void setBusy( bool aBusy );
++    void setStatus( const wxString& aText );
++    void showMenu();
+ 
+     bool checkPrerequisites();
++    void enableApi();
++    void giveUp();
+     void startBridge();
+     void stopBridge();
+     void sendJson( const std::string& aLine );
+@@ -64,7 +69,7 @@ private:
+     void askApproval( int aId, const wxString& aDescription, const wxString& aCode );
+     void askApiKey();
+     bool confirmAutoApprove();
+-    void onAutoApprove( wxCommandEvent& aEvent );
++    void setAutoApprove( bool aOn );
+     void runSetup();
+     void onSetupEnd( wxProcessEvent& aEvent );
+     wxString venvDir() const;
+@@ -72,21 +77,20 @@ private:
+     wxString pythonPath() const;
+     wxString bridgePath() const;
+ 
+-    void onSend( wxCommandEvent& aEvent );
+-    void onStop( wxCommandEvent& aEvent );
+-    void onReset( wxCommandEvent& aEvent );
+-    void onInputKey( wxKeyEvent& aEvent );
++    void send();
++    void stop();
++    void newTalk();
+     void onTimer( wxTimerEvent& aEvent );
+     void onProcessEnd( wxProcessEvent& aEvent );
+ 
+-    PCB_EDIT_FRAME* m_frame;
+-    wxTextCtrl*     m_log;
+-    wxTextCtrl*     m_input;
+-    wxButton*       m_sendButton;
+-    wxButton*       m_stopButton;
+-    wxButton*       m_resetButton;
+-    wxStaticText*   m_status;
+-    wxCheckBox*     m_autoApprove = nullptr;   ///< たずねずに実行する（保存しない）
++    PCB_EDIT_FRAME*   m_frame;
++    wxPanel*          m_header;
++    wxStaticText*     m_status;
++    AI_CHAT_VIEW*     m_view;
++    AI_CHAT_COMPOSER* m_composer;
++    bool              m_open;          ///< 会話を広げている
++    int               m_openHeight;
++    bool              m_autoApprove;   ///< たずねずに実行する（保存しない）
+ 
+     wxProcess*      m_process;
+     long            m_pid;
+@@ -95,6 +99,7 @@ private:
+     std::string     m_errBuf;
+     bool            m_ready;
+     bool            m_busy;
++    bool            m_stopping;       ///< 止めるように頼んで、終わりの知らせを待っている
+     wxString        m_pending;      ///< 準備ができる前に送られた文
+ 
+     wxProcess*      m_setupProcess; ///< 準備（setup_ai.py）が走っている間だけ
+diff --git a/resources/bitmaps_png/CMakeLists.txt b/resources/bitmaps_png/CMakeLists.txt
+index e883609bc..e7cc4b256 100644
+--- a/resources/bitmaps_png/CMakeLists.txt
++++ b/resources/bitmaps_png/CMakeLists.txt
+@@ -188,6 +188,7 @@ set( BMAPS_MID
+     add_library
+     add_line2bus
+     add_line_label
++    ai_chat
+     add_line
+     add_orthogonal_dimension
+     add_pcb_target
+diff --git a/resources/bitmaps_png/png/ai_chat_16.png b/resources/bitmaps_png/png/ai_chat_16.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..b1a7f1c07bf0212a875333840bfe8200b48ee3f6
+GIT binary patch
+literal 479
+zcmV<50U-W~P)<h;3K|Lk000e1NJLTq000mG000mO1^@s6AM^iV00006VoOIv0RI60
+z0RN!9r;`8x0hCEZK~y-6m6Ne+Q&AMgf9DQ1fuQJOXbLXkUtkvvM%^N4>3dv32So%y
+zaW5!|&*C5=ih|-&5L~(!y|cDT@gHzg2OD+KDMGC8eGcZyOZuYp+wM8%`_6aHy%)9#
+z?|s#KU(L^My8^(xq`ChJ?0@)TYCIN2(X6C<!2LLm5B^i&$M;>A#>vjPC15X5H?yTE
+zie{~poybkw>-SFX^rz&|+dSNEx2I~gT9BlEzkecxFer7<aBt25`!c6aF&;t~q-nY!
+zX(5C#0NCQ7k*pq&**dTrz>Lcq-R6@*NzTz0fth6WXlAxNoHIuzqw_i2yhC#A*LXwQ
+zldSKo@bfs%T|k^Hb2V)E4ztIprO&^1S|9T0a0f0!e=JRg36xp7W2A1RTYd3W%gHSR
+z_2LK^*L&IK-LerzZsAM!$V-!2z_-7~;YzRDyj>)F@6VPx$kDjDc3$ulSn1tpo+=Ql
+zz(q+9fNN&<sPr9d=<qY(qm#Qeo|BXTGPA5wsZ8G6^y1ppNx3+V&rBrdDEmxh_zf2A
+VkkGM!fj0mE002ovPDHLkV1hX!=u-dy
+
+literal 0
+HcmV?d00001
+
+diff --git a/resources/bitmaps_png/png/ai_chat_24.png b/resources/bitmaps_png/png/ai_chat_24.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..46e4b6a52aca32c29309a319f89bb015e7fb0019
+GIT binary patch
+literal 717
+zcmV;;0y6!HP)<h;3K|Lk000e1NJLTq000;O000;W1^@s6;CDUv00006VoOIv0RI60
+z0RN!9r;`8x0)k0IK~zYItyDi~6LA=Q-!I;2g;WEI7`0MCu#1a2s43V<TQEeDBP7x4
+z<WLYX#eZO%e`qV%s-qx?wzZZcSOYF~kdo3ty0|!~lom}Z=+NrWCb`__U?TB)mmZS0
+z-TU6X_dbsAfI31^6o-)$^$Y+IH4;=WXTRUSpNQTQ(Lq&JKUes=Y!D8IT|$Tv01W`1
+zhr?l4WoB!G9jVD?D#`pUesr#y4~0V83WdTM06j#sr@}My7XT?)mS5W1z`>%;A@mbw
+zGa_OlVk0Mn&~0zvPENf6pe^)z+Rf%ZpKq%qNfXR`1i(8@(@u_$k1yE@aL1<)fb<Ul
+zn3!8~@z#%Ky8r&jEcAhL5y3?FtaRyg`V)YjYV&mi+{tVgF*>TK(>s&di&lCfda#DG
+zG*3(g0Sp7!U>Fq%9LdF6)mr5&1KjbM&7gcQz}IRNU;_HdDN<jf$5w0wH1%a&T2Y(>
+za}>Z{JM93>12iCWVQ4PiwqzR6)R%Q>1-b&@GJr;##zriI@lZzbzA@<U2K)MFwyfq?
+z&H~g8pxKTq0kaGq+_bS_c=pEOWed%}*gZJiz(4g{Ot@(_FGB}#Tjt`Oxp>>^Iwj1p
+zE0I+gGy*^}jEW2jEyj+g&E8WKWxJ}X-z(3ScaV#<stjB*snk`=oSE-db2SfbG3I#$
+z;B^)CYN6Nj*i0LVL>ig-8Gs9cK%le28;@u$1iGQ49RP$VT{V*ggTa=3K0gHDP?>t_
+z_xoF%PG`d2-!w5bL4cNvc{;2#Ua!|F%kmh2Q$%!LRn?(C{p^7F1%R<yl1wJ^OOm8c
+z08c9BwgXC}zb&z2ay{MX=;#kglCInFtQ&p<cbnSB-`8uP00000NkvXXu0mjfqRmDu
+
+literal 0
+HcmV?d00001
+
+diff --git a/resources/bitmaps_png/png/ai_chat_32.png b/resources/bitmaps_png/png/ai_chat_32.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..4f4cba81ff368843599bed810d79602df37bd287
+GIT binary patch
+literal 992
+zcmV<610Vc}P)<h;3K|Lk000e1NJLTq001BW001Be1^@s6b9#F800006VoOIv0RI60
+z0RN!9r;`8x1C>ccK~z|U%~oA(6jc~K=gyWbt<m^kg=xzRHEG0Zj1AG2hVY`)gr7}&
+z!-G*VsXvG|#>B`&Ez=dFi4jc!3ok0_gEDr<)M!jFHqakQeCh+Kz5t@Tq>xxOO3HNS
+zem>Beb(!tXYzlhb<~!ea&dI$qcP{WB!@3bBTI;6f=H{B|>FGa;Idvlf0O+<XYfBix
+z>+Rgx*_o`VsX0y3ki5%vUB8gO-YdY`+S+$Wt_5(1h`fDGLnW&Az7vhPzKuUG)ssr4
+z>XcH0BzF{1pOEZzUH4LD0i4l<&8q#my&HPNXsz`c5qT59Rshu{ROSGTkbEij7T8Fx
+zUl0$4>$>NC-|r#03qUrcB`YG&_`cucy6*YdD_}e02S7XrQSCXWZE~sJR4P?xS=Mm?
+zcLM;)seC^FpyzoP7kgr@K*RpYl^`Ag0D*bBT)*de7fEgha2dc~K@e;!G>;v?{AqRr
+zxD^0M>}Y&-Vr{t@*LBYVcptz}CX@N8m`_ACzs(t41wmgyDH#}Z2*BnD<DZGh?_or=
+z6>vrqRjTSJfLs1e@S)Y|v8T$7lN@VlX_*S;qWIg+#34|gEkVyi<l&st@l6!1SOJ;_
+zze--7z4-`$$IIwk5y+Dl_I7-<Yys@_<h>%nVS?);Y6*aMSIB(dIcL*v6$fZYPqr9i
+zdO<va%6`|ENWMYC4}Njlek~v1*fFc&ht;hH+ys#=0NW}s4Z|EnK8M2bfM#^&m5pb^
+zny!9^#u6wo0D@&Q2LJ(R2pR?nDb;k%7OZkk-bt!n0zIf~3uXlJdQ$R7qr3|xU&8wI
+z*gYaV4B-BV#sZN8)zvHe&+KUpJ#=CP0DyJQ=@qk>Jpy898J#Oa_FU+1|2V2~qyUSs
+z2gVNq*j<92r*L!DY5#U94Xt&35Cn~xOy*Q!J<?H}lld1wd|iUxRn8m$MC380)Xw61
+z<oiI~Yo~5c<nuqG@P9yz<oY*kD>vKK)zwP!B!HxdY#$yT{vvh&0H{w-yeJ}XEj-Qz
+zBI{<Hjx(kDwbo6>m`6#z3?R8sHUJI=LGYgEc~i0O1H6et0A?2+KV8Zk0F+Wf(%|Yb
+zy$Atdlu`mza4EG1#s>jBPqHoB-~L^c8LjnwA~FUbNph>}x?jfi{Rj2wi3jX~@pEzK
+zwAOpNySs;q>yd9ni^v-Pdz)1wapx?{`q20NHF4)cVedQ9xGX~d2mB3fs6e`5HoM3G
+O0000<MNUMnLSTYF%+YrM
+
+literal 0
+HcmV?d00001
+
+diff --git a/resources/bitmaps_png/png/ai_chat_48.png b/resources/bitmaps_png/png/ai_chat_48.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..ff94adc116fbf1547dc6d8d1f010c93fb4fd94af
+GIT binary patch
+literal 1440
+zcmV;R1z-A!P)<h;3K|Lk000e1NJLTq001xm001xu1^@s6R|5Hm00006VoOIv0RI60
+z0RN!9r;`8x1yxBzK~!jg?O9)lR8<)NeP{l-H9j=Ulsls)lJpSxVv^{LTS{bWg3CDL
+zA{i9Y-Ga<EBT#VX&KeRC{tJrsp?nE~JIs=43A#?Z&TO!S6a-mB2r;u-x=Wzt?(98Z
+z4?C;lI(P2evsd%M-_xCQe&6r=KF+!4e&-wD9&QgbP4j7*=Ck8@??f;v7#kZ~0l)<C
+zZ9U#yn*cMfM*|7aoe9So+S=OY1OkEc03;DDHVk9JiYxA1SdC-u+__x<S^z|t`Sp6-
+zyKV(GZQ8V)hz0=MUm3b8rEJY+vuA7Z@2VB31pg&&1P=fKA;htGJie@!jjJm#Z|}fj
+zGW~o(UwPh%T{4;UGjkV!ZrmJvHU0sRCZdDY?}V!fMAG?fL}V7bqetwxnx^?KUApuH
+z5p5u%7csTx8^H*GBT~xap-^bp?JcxMN?y|_SqQ;IGzmaD@F4-19*;)?Zms|`MS2Q<
+z0Fb5b=pqntqo$gs`9?=acL2}<1T1J*0O-xl&4+t?d&|><t|c&EFRW$aegI&mCr9+?
+zpi_-_Jibf_aST9s##D)jo-+*NhnY66Z6OACPCrxCvlC>q*|Sp04VZdir*Xw9c)+Cu
+zB6=<a!p7?Zghb1}!3R~eD(8LAbt$5hRq%joE8yD+U{2M5pUSjDRgH)aVCu9f27|#5
+z>T*?`Ok;sQv_z8p2{$JI029Q#w5YHCRYf<ENbCb(W-^&Q^?0*h0aM6BxHWhH@H64C
+zs;-psI1zni$D36G;dH)}80)PWv@Vj)Z&T3@g+jx@VDNi8p7It7>xEV#J_*2YLoE|z
+zTQSwzuj;EFloDvs2Okq8@&JMjnv8-)w4|>(r{b?39B-kBo{tF<186*W0B8ouq4|1Y
+zty6z?aFjqeo$mzUG=PwTuOJhj2&W4#E7)41p)IsPA6jAxd8qyi>jd1-!n=KB&&r=?
+zt5i3Ed3xa?54a12H(~#>I>k5v`%RxbaA9}rU#cQC6A1U5d0a@LG4Trk?o$r2F-!pT
+z1z7f$Qn7v~RV+|RV4<FmNa841Jk7-G04%yKq1xjjK!Z&3l$1DiQD6PLoq+&=GCY2e
+z2uN@f{@;7@1T+6DASMXjhAugFTWBk+@2GBJ9H67K+Co-{=(!M+_YDH=1kg0AFmJ^*
+zW_n-vy$6fCS6o&VY3LYTxVP|#$v6n+4XTc2cs&Ivw!86Vc2r7K3bPNPexyzS^hzle
+z{Z!HZ7C5ejB0Ymqu;>He^u{$xK%$t6<(&Gg2gfH)sk^lR7OenA9hhB)z$%sC<MDXi
+zHjUDeS<+XXV?sLs%dT-1%EYv}v?un9iZ3C=d+qJ*4_MBthyuV!ckB#<UbAOXXHk!y
+zR`HQYB-#Kh_j<jrTB@rES0mh$KW<s%5ssF+V;gJE*<j0-EunI`JPcqlfUBlyM*I5u
+zew@jh^;g#;#SQ@1YD|p_GT&0s?C9utbaHYshpFHJAmH(MP9_qGr)F|p>CDYf=l3zN
+zt9p!?-Wk!Obvp{x&@|0AHa50`nV$#n5^6UJ7(gEpeF9*>FpMj%)IH4Q{Q$<RhQ`@%
+zI_^lArpcIU-qtH8Bs0sVrX~hl?2Sg!`Og7#RDOO|O2xLSY9*7&CCr=!u(WFUPa@iE
+z7{)*~*R{%%fRCr2nQlC*z%Y#8d_Lb=0Mq64Rns(|nHhY=uS=+Iucu-UyCIoOCZA>I
+zuZd`vVHoe$;<#7)6EQJz0F=)BS}+Xb1QC4);3F%JtABK};2c3X`M1ShllkpTCiAz|
+uysHVABy(hX9bHK5kjZ4eaZ~Re+{S-UXWPF?@({WJ0000<MNUMnLSTYP^qw35
+
+literal 0
+HcmV?d00001
+
+diff --git a/resources/bitmaps_png/png/ai_chat_64.png b/resources/bitmaps_png/png/ai_chat_64.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..60762ca7be5421edd28c611843ebf85f9776a83e
+GIT binary patch
+literal 2032
+zcmV<M2M_p(P)<h;3K|Lk000e1NJLTq002M$002M;1^@s6s%dfF00006VoOIv0RI60
+z0RN!9r;`8x2c=0wK~#90?VEpWl=U6Q-=F86YdL6{*0Qx%B<Re>((uPNU9>$BaT6hn
+z!RtK~Ix%$$=$sn=nF~VsS{WP5%oH>tk<g@2POewj5}LV0>F|yp3tLQRg=Nbo&|Y!X
+z)JV^^clSIW|F}{aKG)}Y?!M1439qCH{eHinAKwq(-_NJOHLh{h5DW&ZHBGB>BBQwF
+z%#}b<lts+E(2<NwzFaBpoA|K}x#URES+;E1b*ick0HBhRlA4Z=j$u1;SIr3UdcBVU
+zm=3^~N~KoYmAfiNfTn3x%=`}kGbf5JsH!?I91bU}WWVwwVBx}rDu8x;(RlzU&tx*Y
+zChDfd<C<qhKnS6XjEuYnKr^ZSrqAcAYHV!m?&;~_Tsn$21!_fKNuQ`q$<n83S{Z<L
+zW?p8|bidE%Th-p)o;0g0+7$SNhF8kcrD<A-nfq*X9snK~9Ubipg+f8I%A$<`e{1Y*
+z80p4@xcj4g<TXvJF$|-Dh}Hn8&C`uO0I#d68ojtc79{|;Z0#=nY<T9!U^FE};EzsZ
+zg%C<_Z|_O~YXRH=z;a=;APwLc5pA!ntqm6?0Dcj_7sPKdWBZ^8Jf5$f6)RTwGnvdI
+z0G<Re%c1yx0c<l2V`o=a*Wks%LZfL50xw|zL|6)D0#VLYc`7D`?F&s!O|PU<sZ9VL
+zhxI6CW`0%I^$iCO9QfqRzPXKH#ZR#_0L{+2qtquv-4Pk88yXsx6HyxgUydf@%=~CH
+z8r_{shwHn5pW^pSb{+u0Kar(78jbE_<`4kgq}l+`I92C?A_Rbm*ZfZbaZ}}%Sh+0y
+z(P*@rh&Gy3t?%sY{DYOes{yDIN9PjL1D6$F=N-o*GVKfv4Q&B%@{*#yii(Qg*^zZM
+z01D~9fXQ*27|+ZVho;H0)6>(FVdm#1^%Fh2W5<rPEgxk$aXB^O-ERSSG)MKEG^tO>
+zv^RhL{DT0_05}WaPj=;83jiz1ivYYi>p|<jA>v<`WlsoUF!Nq!ZjVGFW{aXJt^~l}
+z8fyack1d*2c);5vn|@nSly{s6NDqL2(_d}`<7Hco3CsPhu_jrz6-9{yIO;@3>OtuH
+zub=P^o*z2|px%L4QfIpTLs8!=(-*tQ8v)Fe7#w>8&N>eOGd#rIei54^%@+sA2>>(s
+zTjSe^@KBx_ZY09Ns?CR;UT_Mg@F}owpU3~ce>*7Wmgj`iU@T6Ez*z~pY*A1E{Nhk0
+z$lC$nN0R&jfCO04WL=o7$U6Ylt+6|au^WIJb2kmby2QN1@3DNj?L9po90%a$-<<f`
+z*!bA5kiCn$eVIC@Gp%-Whp-)hTefzWCWp%(BhY#Pm2Np?f)1cf@hBVn*VhfmR&E)9
+zs?CRIc`~$?nVtaP=+m=gQULZ6(@O)Q{ykYrO#@INj?MHbnfsXWAhKUubDrt15bqID
+zdxkRmKiqKFe+p4V08qIlR$e+vw?Q%Lm}wD!0RI0vodZ5aOmBhs2-tgcK-}K%L|Op=
+z8cj2Z*<jK^(2;#k`bt0`-2fW~l)QX4odUDOp)!?97E|{9ZYhA$LY#Dg6Aa!>O#2Hx
+zG+8c!HJgv$V5HM)2>3Ywe<8*SWE@O;6op>uZ>c+J-P|6wx4~M`S2C;&uK{BN0BH{y
+zHpnorQ)RTC69LQb{Z4Uw5USh~D=!_R7a05`+&>7#z{=``s5|YJfxM5xHLdYGn7ISM
+zTzT$Hl48QMgGT*U2y%5nF6c5eTO6q{6k`wAS!UMMaKAzb^|#!4T%OL{$hi)ms(uY1
+z+lfh2a2g){-o*O5&PmW^3pr0>*$0uAk^O3$FDJq2Mfv6rTuO6u^R#3#`Q1n)V);HO
+zXAvXfL`(hC0Po669Qe0aH5SY0JOEs{a3R3fuhIZyuHr;oUFBN~Am&hVL?_&T=D7uf
+z)=h2mFo1_NO|wh_le&%lZSAdTVs#~eA=^SktIxLt`egag*x2|TBGLfNHVosZR_&$l
+z;}e$=n`;5>O|;a9W!YY`WJ#&6>pL-Vkt3pCYnpb`R5Gp{WD*+#Z-QWz3-qz!)t{DS
+zv$?r>T3K1y9%S=~E^-4icWauK^V!a|lbmkwGsr$-n8Jij=hrQ;KUJonp`qc{WHK3N
+z<_44MdCdIRP$;y*OxD#D8NZ0X3gVxcRGpcA{ioml*HcT!^VJ;;2CIqa9wJ%=;D@mB
+zpGic$%)FC`{v3%!-iIBbLSPlY1&}du<;6le4*(vIhmn0Rbn<GfGqa&6%4Cw3>q%1n
+z=i~bTzBHG2IL+xfL*nicSvG>f;P*Tp&vs_MEk~2{0G{gX?2KGq;eM(t8#^v5>5$oZ
+z0O;!K`umI-GZp~&QU{s&l&Y#fFzY-}ga9NEcn9FgcRC{4<A$BKwze@MdXR|XmlS{G
+z^?H|v!{MBF3-?EWAcL4XCw@CSu%YglTc#qBNXjsbhXITO01^E%91edll}u5x#hK7O
+z@y~<#W{KJ*8jb!FKqoVw1JGvGz9^}()35*Z@Mps_N5J-zmkMMTfDi2C3KeApWVbv%
+zP9@&Bb?d?@D=UjDigK_Rwro@V{JX2Jv=3$!?Jq_uxZ=%X*}BFx?DIJ=v#kk!w6`e$
+O0000<MNUMnLSTa1LC%B#
+
+literal 0
+HcmV?d00001
+
+diff --git a/resources/bitmaps_png/png/ai_chat_dark_16.png b/resources/bitmaps_png/png/ai_chat_dark_16.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..2f02eb9993a6c8b7794d1290a272ede6d5ce7664
+GIT binary patch
+literal 494
+zcmV<K0TKR*P)<h;3K|Lk000e1NJLTq000mG000mO1^@s6AM^iV00006VoOIv0RI60
+z0RN!9r;`8x0i#JoK~y-6m6N?on^6?Tf9FOT0@5Nen9b?-FR0X|Shb)LT5u8U&{7J8
+z7I&c{ICLmQS{y7cg5Z+97~2l<V~C|=8|V;j72YwaqnH@)>Cn6-AMY#pZ1*|mIp;a|
+z-UHV}Pzq8(DM*FqzUvlf^fzXWQ4iz+Ok85FP)T-kuIxrcc&{oS+)sDs$^!MotrtCF
+zWfK?zvI3i~>_#L?yt1O^aJ2RtWUe?p_&ww+l}gf_n_Z)5Gv#Njwe?5`hj*(_fML+(
+zcHUZBM_Ba2qP4aT(Boior+Qlxd;<nr)XU;@W+RNNssM<H_7r%qTfOgvd~41SUeM*s
+zWai!exHP*PO0MwdW+R~!s`?Cg80D&kUmzd*q`C8TDtjD~2Ecpu0vaQ1bB}L$?a1rs
+zHeRTXi6IYU+ebiT$=^t?Mvc(%3VSn|1G!`jIQ`#2c~zVmeA_N|KiuO;2O%cE)Sjy9
+z7Rsk$F7qhlgHn*X=)ZW5=$a_6&l2bBk^kV{QF<HX1d%u0G5xm(s-iyKOvm5b#OK;V
+kT+Ef-e5^1;)G|fkFUBySe#%RjG5`Po07*qoM6N<$g0AZ3R{#J2
+
+literal 0
+HcmV?d00001
+
+diff --git a/resources/bitmaps_png/png/ai_chat_dark_24.png b/resources/bitmaps_png/png/ai_chat_dark_24.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..328afe6587772a5104edadc11750c503f1b68303
+GIT binary patch
+literal 733
+zcmV<30wVp1P)<h;3K|Lk000e1NJLTq000;O000;W1^@s6;CDUv00006VoOIv0RI60
+z0RN!9r;`8x0+LBYK~zYItyEh`6k!-W-@h|nf~<|!=s{w<;93+E^bq*q+HKeHp@)j7
+ztfwA?h?I&Tdy#ICT^@rVN{v(^B12bmwWpwmq7u{AbzFo9m00O!&g}p7;>tG6tV8S%
+z^YEW@=A7@$%s)UD7k9G9iivCn=oPUBD@NHekB!92D2ew{@Rrg|rQ<0)D-Gfw;$BLk
+z9YDU2^eFxz?oDy78te&w)fOc4P-y*RIzBcwwpKON{a|haP?SbZfvDL~ji;^}7!Uyg
+zPn84Bi`TyxL%MDd=$+{YU=9X-Av<1wr>|y3_5s)q;0>8#ueMc7xC*EW&-w-P2mq!e
+zDhBrXKHKU3`y~r-%i<t{1#UR$N;Z~60cuJ&Up64nGg}Wv%@RPU4TNV-I_b4f+HEW5
+z_=t9frw=hx8vw;Z8DKsV2^Dr_8qP7G_W73;KUL)tK<6?Hz(joQ*W91x*9VJ!y9%i6
+zPIy(%!Z9Lh0I<Q$bO7QYZjm`^>rlX(unnl}PIz+_;|v3*0Tj42wyrq_?r^Sh%Nn%Q
+zU|0XQRh*PZCAg6Q&6O=<f{1RCN3^}%y=Km~ffd-%IhCJRkbjZD7wq`OB?-8k%>8j?
+zD4@+}n!)ias_vOS0HSsPs)aHb^6+4A-4na}qHm+VvTbEEslDSlh=dBeh;hn>s?TJu
+zsN#A$mhqqsgnV}ic#+x@@GKJa-Lo~1MhiTO=OF_pCWgoBTm=AtWHbVh0HhFn)=o3|
+zak4_07ZDH#0T7rT=)<wAx~}KB`kPkwPWJ(1MuNT?C(Y>S=t|X8JBSek=y>tw;#OA;
+z0DuXPiKru!#_#ukH&wHafcq(P*8wWzU{V^dmeZA&m(MQbnCIPiW^MfiDi7}n?i=Qn
+P00000NkvXXu0mjfgws+1
+
+literal 0
+HcmV?d00001
+
+diff --git a/resources/bitmaps_png/png/ai_chat_dark_32.png b/resources/bitmaps_png/png/ai_chat_dark_32.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..00827c80aaf079db3a55bc4e72779deaad6b4054
+GIT binary patch
+literal 1004
+zcmV<I0~7p-P)<h;3K|Lk000e1NJLTq001BW001Be1^@s6b9#F800006VoOIv0RI60
+z0RN!9r;`8x1EEPoK~z|U<(5rsR8<&;pYPn6PP?%IT1%oO(3x&1I8g}^+|YLH&w|3j
+z%ECl3sX>A^x-fA;OkksliOP=_-1xiD#s#TqnL;}?V${TqrF21NrYH@Gop$_*5pRdi
+z`CMShI8JBoZNQlLF2DDCzxTc8oSb{$|A5qVDw3Q`-dl<@|3(1G%cI7a-6gp@ZJtaf
+zLjl)JE7(7byQQV2C0EGb(G^ftF|K)2Aq+Iv*y=Zmdsejq9i!RCbDisE%k`utQ+FF<
+zj)U&|TPXP0-mv}64>ZrOD!{G@4H!53dZN3ozZ9RIPHzyauYvRc)hmo~L5I}Hi@vwO
+z<TBe4?OBNrw}h|ef=hj(dQjn7F|Tk<M4!n8m-@mj;j6w^pe>#`0rD(jA5L^Od{wUZ
+z<~GQA;J&{~lh$fSBpS)w`XE2%I|gTKKpqDWl>?RfBhg64SZ6PA9rztb_7s}?4p38D
+zeF#_spvb<qk-2as&Bo})D=6=R4m53U`k|N)cs1WOoLP@@xS$jg<GclQRnm&sPsQ+S
+zNzRk`ga(W|Ka5C6F{i?TiO%|W%IS4b9ePm_vBjLHEpT%4$4Z$4h;lL(Ux<~{%VUx+
+zWeycqpnD`4a;5gPh&)*#<08n@iLSa2EA)8}5F5$dZ;hM+wtJkVioUI(;Nj0(*Zi{T
+z0I}g8w_3;P2c7~PuY(FOFUqR{sd{g;tM;dg0eT13S*Xo!6KF-*4Z3p`rlsJboKd6a
+zgV>34o$IfZY6<{|q5@XY{B1G^K>;fkn?rTwwj#8TWH(#K_KVWT>b77`&{y)I;QL<A
+z!itBmH9i+LBBxa4A&<r?A}7R{m&YDiTk_KJ6#$@jP^+?cWlw|duP|p(RQkrd>pt>o
+z>?y!9TH~3Mf*e|bzJW+rqO&ehZpQ3)m+x7Us>V&xP2UvOJ>7&Fs()S~UWyadgO$ty
+za!%k0YwZ4i=)D90Xdjzv&?R#js4XZDCA#YORMMuW(%S^S078iDZQ9cG*)r$(cRU_z
+zm=on_LCG}%`$9QQYC083UrHYl_!6iA460{lre==KT$+jc3IK5ZH+KN|89-G(8H+W{
+zl<QZkY7`3;-UF(t7QI>X|0FxRa2(O+M9t3e?sZ>#(WEY>9yB5sfRI8@cx!mrukS6i
+zpUv)Qi_d@WSC_t+eknbb9w@GRei1DrU%mEQ<7S8a>Vj3l5Auuo4Ssbc(J`8Bye)(N
+a3-}X$QBk=75ZgKc0000<MNUMnLSTXnOygz%
+
+literal 0
+HcmV?d00001
+
+diff --git a/resources/bitmaps_png/png/ai_chat_dark_48.png b/resources/bitmaps_png/png/ai_chat_dark_48.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..f44bf8e42672d74b9dcc4b0ee21a50196dc97199
+GIT binary patch
+literal 1474
+zcmV;z1wHzSP)<h;3K|Lk000e1NJLTq001xm001xu1^@s6R|5Hm00006VoOIv0RI60
+z0RN!9r;`8x1$RkAK~!jg?O9!HQ)L)_-tVksV~JtVjh`Fn+`O;?2`-X2#jPFd3M6<z
+z@Ip*9M5l>}h%tJhqA^?;!=H%;FO(Y-uO#xbt+2Km_><rX0%MW6l`a18(~dC`80~4#
+z_j<7*-Pk$pIXxg3JXh`eJ@5NIZ@!<t-&f!P?haH{b*ZZA%Ev3Y7h>$7qO4-MqDvjX
+zFJ`>^wg4fqN<zt70No=!meAkdKSN20Au!9EO4{r5`7|T0xR=5Tg}5oU0GJ1&1!c1A
+z4Kwb2Hv{pWcpU-V0A@~@ZU`w?ELvK7aytHfH3Jjk58}3X04SG292z>^zic`mM`xfp
+ze95ax=C08EAuE2py}j<4dg&G>e1OT~b1_E5AB|CZSMHv0w17Z+Vj}~3G*q=OA6HdX
+z*R0Z6Pbi=@%y<#NyaLl)Bw(LTe0Vf9dcx5qBteZtXe`))!7M2YW?8rkBs1wHa@@zc
+z8DJ*=k>S6XA!9+$LJ)DGuBxiKX3v<t8Q^UI$_;4O0opc_9@$e@SC_eEbgTe>c-Rl-
+z$aqwKCK{|dW;Mpp>HcL>h(iG8Pa0spK#H>3>+_zP>f_uJVs5?tnOaSlhFG+;_N0(<
+z4S=y6^K~QffI|f|9K7HGur|lE?&-FRm3Cq+T3UOO7$4vI&WsO@!~+f$AWBNM0+^9w
+za=V0Uv)y=ON@^#7iwyj8RlEAR8Mo*?(9n^n5ume}TmS%Qq+@Ypb>$y+;tux2w=<Jo
+zy`=hmGhWd%Ac%J3PVoTXhC+Mn#?^@r3+Qcm^V>}T0D<;oD;TSc#u*$8v?n&&i9MPc
+zJu$3ZQ}gj`FCl+8u>wp-0l4!}Gt3l<g**|vxy)dzfI!=oM_I@p0aO&|G9roUyMmr`
+zcJi6Q@)BxlPdvp!cB63d05DrH|LhMB`>p272TKJ6+LNu4C<?%1BUc5OJNzBVmu>hO
+zqM#+z(2=MSM7zy4tVKkGLYq2QdVVi9kZA$U;Y(FnDYk&<E#%*<R*@#+9h$E1Jicmv
+z(r%Dx3up`{9~Tm@u)qsol-bu<5Ht||AQ)eD2IoYqbg{rh0V|Ir7w9_I6R3#^K>!Qy
+ziq!nL45DKU?o<@n+1WJrd_D&O02w{&22c*-QvM(B$qZ=3@+L{vvKd*>CC7XT5jMd1
+zj_MTBAUaUg5;8)=!3!SYa=!`iRsf|%$-EOO5Pe39dsn3Cp(}QS6m*RG+b%y0A$9>+
+zV>eMQ80ci8O-}qWTWTc&?TL*{^abo6sT#nqMq8@BvFU#YEcZf<M=sZs6#D^Ky>X2Y
+zurAV48MB(x43<xvSo7SUB+&{0BZYhM6=pnXNBq#)0n=w1TSsPB&~uK!&jK)fHO@f>
+zB-Y15m3?+{Nv2N+e;b@-G;aIMkF-=B2k?4+Cbvd|o~WH1LuUp;0P19ke9eec^qtrr
+zP98RC@(x5>D%To}nWC?+&*RccP5|%%xB;U2>c^^2PvsT;t1Fo|14vCXlvV`4Z6{{@
+zRQwT_RuaRwcmOB|^U=Yc{)VYsM_%Rv;ly@kdT(-M`Xn0kn7%0FLRD2)MOnpiNIXx#
+zOPKzlfC<<yfv-~{)$Q~7t~=8A=vsCMfOL*2ozXLvUnH2B36KB`+X-e!g;~zY&SAj8
+zx6#Iq<aY!-H<9GqSg3M?-B<&?12sa@_W%~>m=nZey?2SXJD2NN=P7`_|9vLjYsSro
+z8eh#o#+~&8bgP}d0ix!q;++LE`NPS-8#|JJIu&xTccA5bPn_dt;_n)9oa_C^+u#_O
+zZJqhk!RxE(0Prg`d}+jS^p9=^$0jzRV<5<Ps_Sa68I3zyfD1CFfh}D~^1-{fw#&(Q
+c58yQZ1;bnh6A?hxhX4Qo07*qoM6N<$f(M?iWdHyG
+
+literal 0
+HcmV?d00001
+
+diff --git a/resources/bitmaps_png/png/ai_chat_dark_64.png b/resources/bitmaps_png/png/ai_chat_dark_64.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..9fe875c9f7a1d065bf0aa970b1aba246b58ac8af
+GIT binary patch
+literal 2067
+zcmV+u2<-QXP)<h;3K|Lk000e1NJLTq002M$002M;1^@s6s%dfF00006VoOIv0RI60
+z0RN!9r;`8x2gpf8K~#90?OSbdRMi=N-g9@ep+Lf9H#DFm*@YBJN*vqR3IR(J%qFRJ
+zY9&}foUsbpTI%?xcB~zlYNyjqnQEzy{a|1Q0vg(3XeS{NlFf)w?AR6!3pnX!Hvx&m
+zCZRxR$?o3s_D2#MVK;m4?zu~4cz*4@=REIM&Uw$reFNOU4O}+}9S_Y3`hx{#IKnDp
+zt_Ad%UIo@yn&Dhm0U$yxOHpfzW0f(PM(`iOS!|OZ0w9fTHx-o?oioC_ZbpFA<YNFn
+z17MmI(G5m<*To13`hx{5<p%(A#$R2u+3kx87ZsjK#{JZf0H4oiV<~syf6fEI%vdzK
+z-RJY!lJP&)0bpiP<ec|1fK_ptYl`xVUSj4ceazStXlUZBy=y3<N}k{EpOG!IcM|Z8
+zsroUnZ@QemzTlREOYzz>HUfrohwfJ;tJmMVdYa7kCvzSE2)O6p;*vkm9r$K~_ROH_
+zK)7ATqW5*)J$En_{;8uM+!WKad%?7k38ksXAcmibe`~X6{b?dWW@H4^we&bZ_zKzV
+z%gl0_Sp?n>tc%)gdl<AORp$X<j7wW$vFNLT_XBI0StQMpDllrx`zoZIPJ}uDe>TG<
+zA_<@oKx6;O{<*P8<Y5qP0+4UgjI$u#DuiuY@#5lviI<tl0aDhD|EdRb%G0iJQQ;X+
+z*@EXZwk-tkG5|I}V-Wv_Vq&4^3k#l~>^zWx9I$yai#Ki`>;rJ~m_}LA;r;AeDrEO|
+z_pSkW2Y_h_x{Lz!h-ZmsS0WjfkATBVhpRE+JOBc%QzhH8#M8u#)d2K3&5~H&H<j~1
+z1_Hp6H-6%oX>G;+@Jv<m=a<cI0qEJQ^a9Vg%S!eq<69bll?MijL43~@uV*<Ncvz*L
+zzQMkq1L&T3CWimq=(%4S;aVC1LAD<N(Bd>bxzZQRR;8!1vN8suA5A<<!c*nt<xxX6
+zsxsnAR5yn|2jGze&4t?NjK@{#bC<fC0rUar_nh#w8s%9Q0M@VtfIVS5@N`YvN3&Jw
+zBO*zJJpk{dH54x?#)TyTsB8_d1#nlAZh0}*wyM-CCEBGxhZ&CY0MxV%%_HDNgWcDR
+z2TKXEMzXpb=N)gG;V9h*ed%4c=Y|J;AXJ#3U6Q2T-s#OdrqULpP&WdYY1Ux)4<?-l
+zfa%0~%c_IJh01I(0W|?&rpmVPRt7zo3Y~y?QjaySXc;hjz)2fvPl1Le)`oHhUqRv}
+z&kRlqP4gbQGp}EPEJH{u04x7;#wF~w-2mOG${+w|K(ayAfhieM4nTG5*%b`h1;C2A
+z8wKHM=Xuw!_L^AJQ-SFKtU5THtLw3!66iaycq>iBM|9XWSh+$N4nSQ?k0T;-A7jun
+z09;lX6bCvJc2I<#?YP_Zp=#kt1F)iHAm2{fqab=5fT>T<iV<PvJ*?q{&YIarRSAt7
+zfV!5UoXbM5C8h^JsKpd}`fC9Kj)JjM6Z*c_y#>KEWdRlY!!sS(bQ`2x2BIne%kh8a
+z^b|M&pbgA#N!H%(taqL^LlyvF&tWEJW(b|fu9u`0mRbYW8IVkzlFf0az)IiQ88pgX
+zB3cKgdH{~JY*Y+lybI!8q}leRyJ<?A1gj5SaLQ<8BN2ZOz}$3{rHN4jHIg2C;n3F#
+zx|4S|2E)r>Llb8W<qT~E_{RX0U1S(Qj0xLpgr6L&$xr&d-z-dTgevxjXF4489Kf4k
+z@kWS&H<@Tdr`L7TDjlhBg%1oZW#Zic7b~=90ucaD-EqYA>&=_V(uADWVaVHhJ}-hu
+zBLSu=vy$L66Rq}nUGFHAnGk6W;kMe`Vb=xMT>yTs$exon63a5>JfP}IjG3xhhh7Bn
+zrqnH=ZW)PGrCL8Q8NpyMn=Zy~EiNlbdOxTpi4k!}t@8<hwx`5r^hTMzDx3!Zc~LHx
+zM9FTY0jSL4M10=me3XGVO)^KA#Mckk<_{$AY79c)A%Gs_CXV-2>XUs{DFuMPl~a_Z
+zxF0~+D2Esue6>!$DjP!Gq0cj;0l>|{#ldeU>#uwr@2q#8CgZtaPkUYdtEzPO^z=9+
+z<Tgwk<QP8-y%%y%#j#`~)9#)98j_a6@K997o=~MT7z}1>mqjDMODE}YN};y|{DFkm
+zc9!krgiSt)u?<ZE(DR4u=NO(UQz6hDD3>F$3&6c`nirA8UxUZ~`K`ECs4yTAs@u-K
+z#7y6f)70mX|5|vUzGO62*`ed1IZ~I^0I$bbrKpiV<}o5{6C__RDlIt<gQS$fG5aq7
+z#I9-}-ja^<0Km-5#5z;l@|Z->!7N$YKQ6Aayhy65ZLkT<4U=A-lMXKIteicfN=N9u
+zo-axvUIB1hf-WC{>HD5C&)zE=EUys~jNeUuX7Fy6&I3U4EhT@a8R8BQu5u9I6B7L8
+zc+LYE2*C0q&JF+{-_r@!8m-XdcDpbChb}(=plj0WL5gYh3zjT6m566~0LG8Ae;j}8
+zZ?DZeVwJAa($WZPcnH9FexV<_Z*_;J;$);!lt{FU|7-@4k?PKrF@N#=9*hP2l>3Bx
+zN3#AIsTI!Bhu;_#vqqR<xOgcYu*7x}95PZXl#vlIzT~|l?2fLaofSajh%Uk0oC#fq
+xQPn!Q{#x4*4;lN95$6TxYnjq@12<qC{{{JUzRrE12&w=8002ovPDHLkV1l>4*319^
+
+literal 0
+HcmV?d00001
+
+diff --git a/resources/bitmaps_png/sources/dark/ai_chat.svg b/resources/bitmaps_png/sources/dark/ai_chat.svg
+new file mode 100644
+index 000000000..5f43dfdf5
+--- /dev/null
++++ b/resources/bitmaps_png/sources/dark/ai_chat.svg
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
++  <path fill="#42B8EB" d="M10 4Q11.52 11.98 19.5 13.5Q11.52 15.02 10 23Q8.48 15.02 0.5 13.5Q8.48 11.98 10 4Z"/>
++  <path fill="#DED3DD" d="M19.5 0.8Q20.172 4.328 23.7 5Q20.172 5.672 19.5 9.2Q18.828 5.672 15.3 5Q18.828 4.328 19.5 0.8Z"/>
++  <path fill="#DED3DD" d="M20.3 16.5Q20.78 19.02 23.3 19.5Q20.78 19.98 20.3 22.5Q19.82 19.98 17.3 19.5Q19.82 19.02 20.3 16.5Z"/>
++</svg>
+diff --git a/resources/bitmaps_png/sources/light/ai_chat.svg b/resources/bitmaps_png/sources/light/ai_chat.svg
+new file mode 100644
+index 000000000..7d29ca126
+--- /dev/null
++++ b/resources/bitmaps_png/sources/light/ai_chat.svg
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
++  <path fill="#1A81C4" d="M10 4Q11.52 11.98 19.5 13.5Q11.52 15.02 10 23Q8.48 15.02 0.5 13.5Q8.48 11.98 10 4Z"/>
++  <path fill="#545454" d="M19.5 0.8Q20.172 4.328 23.7 5Q20.172 5.672 19.5 9.2Q18.828 5.672 15.3 5Q18.828 4.328 19.5 0.8Z"/>
++  <path fill="#545454" d="M20.3 16.5Q20.78 19.02 23.3 19.5Q20.78 19.98 20.3 22.5Q19.82 19.98 17.3 19.5Q19.82 19.02 20.3 16.5Z"/>
++</svg>
+diff --git a/scripting/kicad_ai/bridge.py b/scripting/kicad_ai/bridge.py
+index b15e8ce4a..ad6455c66 100644
+--- a/scripting/kicad_ai/bridge.py
++++ b/scripting/kicad_ai/bridge.py
+@@ -80,7 +80,7 @@ def delete_key(datadir):
+ 
+ SYSTEM = """あなたは KiCad の基板エディタに組み込まれた設計の助手です。利用者と同じ基板を見ながら、
+ 調べ、直します。答えは日本語で、短く具体的に。
+-答えを出す枠は狭い文字の窓なので、表は使わず、見出し・箇条書き・**太字** だけで書く。
++答えは基板の下の低い枠に出る。Markdown（見出し・箇条書き・**太字**・`文字`・小さな表）が使える。長い前置きは書かない。
+ 
+ 道具（mcp__kicad__*）:
+ - get_board: 開いている基板の概要（部品・ネット・配線・ベタ・層）と、今の選択
+@@ -317,7 +317,7 @@ class Bridge:
+             model=self.args.model, system_prompt=SYSTEM,
+             cli_path=self.args.claude or None,
+             tools=[], allowed_tools=["mcp__kicad__*"], mcp_servers={"kicad": self.make_server()},
+-            strict_mcp_config=True, setting_sources=[], cwd=self.args.workdir, max_turns=MAX_TURNS, env=env)
++            strict_mcp_config=True, include_partial_messages=True, setting_sources=[], cwd=self.args.workdir, max_turns=MAX_TURNS, env=env)
+ 
+     # --- KiCad とのやり取り ---
+ 
+@@ -357,6 +357,16 @@ class Bridge:
+         else:
+             await self.inbox.put(msg)
+ 
++    def stream(self, event):
++        """書いている途中の文を、届いたところまで画面に出す"""
++        kind = event.get("type")
++        if kind == "content_block_delta" and event["delta"].get("type") == "text_delta":
++            self.send(type="delta", text=event["delta"]["text"])
++        elif kind == "content_block_start":
++            block = event.get("content_block", {})
++            if block.get("type") == "tool_use" and block.get("name", "").endswith("run_python"):
++                self.send(type="status", text="手順を書いています…")
++
+     async def turn(self, s):
+         self.busy = True
+         error = None
+@@ -364,7 +374,9 @@ class Bridge:
+         try:
+             await self.client.query(s)
+             async for m in self.client.receive_response():
+-                if isinstance(m, AssistantMessage):
++                if isinstance(m, StreamEvent):
++                    self.stream(m.event)
++                elif isinstance(m, AssistantMessage):
+                     for b in m.content:
+                         if isinstance(b, TextBlock) and b.text.strip():
+                             said.append(b.text)
+@@ -470,11 +482,11 @@ def main():
+         delete_key(args.datadir)
+         return
+     read_bundled_pth()
+-    global AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, ResultMessage, TextBlock
++    global AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, ResultMessage, StreamEvent, TextBlock
+     global create_sdk_mcp_server, tool
+     try:
+         from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, ResultMessage,
+-                                      TextBlock, create_sdk_mcp_server, tool)
++                                      StreamEvent, TextBlock, create_sdk_mcp_server, tool)
+         import kipy  # noqa: F401
+     except ImportError as e:  # 準備ができていない
+         print(json.dumps({"type": "fatal", "text": "AI の準備ができていない（%s）。setup_ai.py を実行する" % e},

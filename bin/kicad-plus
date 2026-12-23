@@ -21,6 +21,9 @@ kicad-plus: 改良した KiCad の道具をまとめた入口
   古い版のファイルも読めるが、書き直すと土台の版の形式になる。KiCad 8 の形式のまま使うなら 8.0.9 版で
   (pcb update-from-schematic は古い形式の基板を書く前に止まる。KICAD_PLUS_BUILD_8 に 8.0.9 版の build があればそれで書く)
 
+画面で開く:
+  kicad-plus <設計.kicad_pro|基板.kicad_pcb|回路図.kicad_sch>
+
 よく使う:
   kicad-plus new <名前> [--width 60 --height 45] [--layers 2]
                                                 新しい設計(プロジェクト・回路図・基板)を作る。大きさを渡せば外形も
@@ -228,6 +231,11 @@ two_boards() {  # fabdiff・renderdiff の引数の確かめ: 命令の名前 �
   done
 }
 
+case "${1:-}" in   # ファイルをそのまま渡されたら、画面で開く
+  *.kicad_pro) exec kicad-plus-gui "$@" ;;
+  *.kicad_pcb) exec pcbnew-plus "$@" ;;
+  *.kicad_sch) exec eeschema-plus "$@" ;;
+esac
 cmd=${1:-help}; shift || true
 # --json を付けた命令が、JSON を書く前に終わったとき（基板が無い・読めない・引数の誤りなど）も、標準出力を JSON にする:
 # {"ok": false, "exit_code": 2, "error": "…"}。呼ぶ側が空の出力で困らないように。標準エラーの文はそのまま

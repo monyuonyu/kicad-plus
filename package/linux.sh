@@ -93,6 +93,12 @@ if [ -n "$src" ] && [ -d "$src/scripting" ]; then
   find "$dst/build/scripting" \( -name CMakeLists.txt -o -name __pycache__ \) -prune -exec rm -rf {} +
 fi
 
+# 拡張機能の一覧の決まり（schemas）。ビルドでは別の手順で写すので、抜けていてもここで揃える（無いと、プロジェクトの窓を開くたびに誤りが出る）
+if [ -n "$src" ] && [ -d "$src/kicad/pcm/schemas" ]; then
+  mkdir -p "$dst/build/schemas" && cp "$src"/kicad/pcm/schemas/*.json "$dst/build/schemas/"
+fi
+ls "$dst"/build/schemas/pcm.v*.schema.json > /dev/null || { echo "schemas が無い（ninja schema_build_copy）" >&2; exit 1; }
+
 # ---- 記号の表を落とす（Release でも付いている。小さくなるだけで動きは同じ）
 if command -v strip >/dev/null; then
   find "$dst/build" -type f | while read -r f; do if is_elf "$f"; then strip --strip-unneeded "$f"; fi; done

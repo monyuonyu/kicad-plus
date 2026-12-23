@@ -117,7 +117,7 @@ jobs:
           ninja -C "$HOME/src/build-${{ matrix.version }}" -j4 kicad-cli pcbnew_kiface eeschema_kiface cvpcb_kiface \
             kicad_route kicad_gerber pcbnew/_pcbnew.so s3d_plugin_vrml s3d_plugin_oce s3d_plugin_idf \
             kicad pcbnew eeschema gerbview gerbview_kiface pl_editor pl_editor_kiface pcb_calculator pcb_calculator_kiface \
-            bitmap2component resources/images.tar.gz i18n kicad_ai_build_copy ${{ matrix.extra_targets }}
+            bitmap2component resources/images.tar.gz i18n kicad_ai_build_copy schema_build_copy ${{ matrix.extra_targets }}
 
       - name: Regression test
         run: |

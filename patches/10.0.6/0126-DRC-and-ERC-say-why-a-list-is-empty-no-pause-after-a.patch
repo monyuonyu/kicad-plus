@@ -1,0 +1,464 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Wed, 23 Dec 2026 14:32:16 +0900
+Subject: [PATCH] DRC and ERC: say why a list is empty, no pause after a run,
+ ERC shows errors and warnings from the start
+
+An empty list says whether the check has not been run, found nothing, or found things that are all
+filtered out. The half second of sleep after each run is gone. The boxes "Errors" and "Warnings" of
+the ERC were not ticked for a new user, which hid all that was found. The project manager's
+descriptions are not in italics, and a layer's kind is not cut in the board setup.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ common/CMakeLists.txt                  |  1 +
+ common/widgets/empty_list_text.cpp     | 44 +++++++++++++++++++
+ eeschema/dialogs/dialog_erc.cpp        |  6 ++-
+ eeschema/dialogs/dialog_erc.h          |  2 +
+ eeschema/dialogs/dialog_erc_base.cpp   |  2 +
+ eeschema/dialogs/dialog_erc_base.fbp   |  4 +-
+ eeschema/sch_pin.cpp                   |  2 +-
+ include/widgets/empty_list_text.h      | 46 ++++++++++++++++++++
+ kicad/dialogs/panel_kicad_launcher.cpp |  4 +-
+ pcbnew/dialogs/dialog_drc.cpp          | 17 +++++++-
+ pcbnew/dialogs/dialog_drc.h            |  4 ++
+ pcbnew/dialogs/panel_setup_layers.cpp  |  2 +-
+ translation/pofiles/ja.po              | 59 ++++++++++++++++++++------
+ 13 files changed, 173 insertions(+), 20 deletions(-)
+ create mode 100644 common/widgets/empty_list_text.cpp
+ create mode 100644 include/widgets/empty_list_text.h
+
+diff --git a/common/CMakeLists.txt b/common/CMakeLists.txt
+index dedb63207..b8ecc677f 100644
+--- a/common/CMakeLists.txt
++++ b/common/CMakeLists.txt
+@@ -606,6 +606,7 @@ set( COMMON_WIDGET_SRCS
+     widgets/color_swatch.cpp
+     widgets/design_block_pane.cpp
+     widgets/filter_combobox.cpp
++    widgets/empty_list_text.cpp
+     widgets/font_choice.cpp
+     widgets/footprint_choice.cpp
+     widgets/footprint_diff_widget.cpp
+diff --git a/common/widgets/empty_list_text.cpp b/common/widgets/empty_list_text.cpp
+new file mode 100644
+index 000000000..ad5e2f041
+--- /dev/null
++++ b/common/widgets/empty_list_text.cpp
+@@ -0,0 +1,44 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <widgets/empty_list_text.h>
++
++#include <wx/dataview.h>
++#include <wx/sizer.h>
++#include <wx/stattext.h>
++
++
++void EMPTY_LIST_TEXT::Update( wxDataViewCtrl* aList, const wxString& aText )
++{
++    wxCHECK( aList && aList->GetModel() && aList->GetContainingSizer(), /* void */ );
++
++    if( !m_label )
++    {
++        m_label = new wxStaticText( aList->GetParent(), wxID_ANY, wxEmptyString );
++        aList->GetContainingSizer()->Add( m_label, 1, wxALL | wxEXPAND, 20 );
++    }
++
++    wxDataViewItemArray lines;
++    aList->GetModel()->GetChildren( wxDataViewItem( nullptr ), lines );
++
++    m_label->SetLabel( aText );
++    m_label->Show( lines.IsEmpty() );
++    aList->Show( !lines.IsEmpty() );
++    aList->GetParent()->Layout();
++}
+diff --git a/eeschema/dialogs/dialog_erc.cpp b/eeschema/dialogs/dialog_erc.cpp
+index 6150f678a..c30ce887e 100644
+--- a/eeschema/dialogs/dialog_erc.cpp
++++ b/eeschema/dialogs/dialog_erc.cpp
+@@ -386,6 +386,11 @@ void DIALOG_ERC::updateDisplayedCounts()
+ 
+     m_notebook->SetPageText( 1, msg );
+ 
++    m_markersEmptyText.Update( m_markerDataView,
++                               numMarkers ? _( "There are results, but none of the kinds chosen below." )
++                               : m_ercRun ? _( "No violations." )
++                                          : _( "Press \"Run ERC\" to check the schematic. What is found is listed here." ) );
++
+     if( !m_ercRun && numErrors == 0 )
+         numErrors = -1;
+ 
+@@ -574,7 +579,6 @@ void DIALOG_ERC::OnRunERCClick( wxCommandEvent& event )
+         // wxWidgets has a tendency to keep both buttons highlighted without the following:
+         m_sdbSizer1OK->Enable( false );
+ 
+-        wxMilliSleep( 500 );
+         m_runningResultsBook->ChangeSelection( 1 );
+         KIPLATFORM::UI::ForceFocus( m_notebook );
+ 
+diff --git a/eeschema/dialogs/dialog_erc.h b/eeschema/dialogs/dialog_erc.h
+index 64c699235..ffb7d3caf 100644
+--- a/eeschema/dialogs/dialog_erc.h
++++ b/eeschema/dialogs/dialog_erc.h
+@@ -26,6 +26,7 @@
+ 
+ #include <wx/htmllbox.h>
+ 
++#include <widgets/empty_list_text.h>
+ #include <dialog_erc_base.h>
+ #include <widgets/progress_reporter_base.h>
+ 
+@@ -115,6 +116,7 @@ private:
+ 
+     bool               m_running;
+     bool               m_ercRun;
++    EMPTY_LIST_TEXT    m_markersEmptyText;
+ 
+     const SCH_MARKER*  m_centerMarkerOnIdle;
+ 
+diff --git a/eeschema/dialogs/dialog_erc_base.cpp b/eeschema/dialogs/dialog_erc_base.cpp
+index 29b9f416e..617f0545c 100644
+--- a/eeschema/dialogs/dialog_erc_base.cpp
++++ b/eeschema/dialogs/dialog_erc_base.cpp
+@@ -150,12 +150,14 @@ DIALOG_ERC_BASE::DIALOG_ERC_BASE( wxWindow* parent, wxWindowID id, const wxStrin
+ 	bSeveritySizer->Add( 35, 0, 0, wxEXPAND, 5 );
+ 
+ 	m_showErrors = new wxCheckBox( this, wxID_ANY, _("Errors"), wxDefaultPosition, wxDefaultSize, 0 );
++	m_showErrors->SetValue(true);
+ 	bSeveritySizer->Add( m_showErrors, 0, wxALIGN_CENTER_VERTICAL|wxRIGHT|wxLEFT, 5 );
+ 
+ 	m_errorsBadge = new NUMBER_BADGE( this, wxID_ANY, wxDefaultPosition, wxDefaultSize, 0 );
+ 	bSeveritySizer->Add( m_errorsBadge, 0, wxALIGN_CENTER_VERTICAL|wxRIGHT, 25 );
+ 
+ 	m_showWarnings = new wxCheckBox( this, wxID_ANY, _("Warnings"), wxDefaultPosition, wxDefaultSize, 0 );
++	m_showWarnings->SetValue(true);
+ 	bSeveritySizer->Add( m_showWarnings, 0, wxALIGN_CENTER_VERTICAL|wxRIGHT|wxLEFT, 5 );
+ 
+ 	m_warningsBadge = new NUMBER_BADGE( this, wxID_ANY, wxDefaultPosition, wxDefaultSize, 0 );
+diff --git a/eeschema/dialogs/dialog_erc_base.fbp b/eeschema/dialogs/dialog_erc_base.fbp
+index 20c07f1da..1161ea694 100644
+--- a/eeschema/dialogs/dialog_erc_base.fbp
++++ b/eeschema/dialogs/dialog_erc_base.fbp
+@@ -1216,7 +1216,7 @@
+                         <property name="caption"></property>
+                         <property name="caption_visible">1</property>
+                         <property name="center_pane">0</property>
+-                        <property name="checked">0</property>
++                        <property name="checked">1</property>
+                         <property name="close_button">1</property>
+                         <property name="context_help"></property>
+                         <property name="context_menu">1</property>
+@@ -1345,7 +1345,7 @@
+                         <property name="caption"></property>
+                         <property name="caption_visible">1</property>
+                         <property name="center_pane">0</property>
+-                        <property name="checked">0</property>
++                        <property name="checked">1</property>
+                         <property name="close_button">1</property>
+                         <property name="context_help"></property>
+                         <property name="context_menu">1</property>
+diff --git a/eeschema/sch_pin.cpp b/eeschema/sch_pin.cpp
+index 88a73e53e..865fc3848 100644
+--- a/eeschema/sch_pin.cpp
++++ b/eeschema/sch_pin.cpp
+@@ -1717,7 +1717,7 @@ wxString SCH_PIN::GetItemDescription( UNITS_PROVIDER* aUnitsProvider, bool aFull
+ 
+         const SCH_SYMBOL* symbol = static_cast<const SCH_SYMBOL*>( GetParentSymbol() );
+ 
+-        return wxString::Format( "Symbol %s %s",
++        return wxString::Format( _( "Symbol %s %s" ),
+                                  UnescapeString( symbol->GetField( FIELD_T::REFERENCE )->GetText() ),
+                                  itemDesc );
+     }
+diff --git a/include/widgets/empty_list_text.h b/include/widgets/empty_list_text.h
+new file mode 100644
+index 000000000..e374b4892
+--- /dev/null
++++ b/include/widgets/empty_list_text.h
+@@ -0,0 +1,46 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef EMPTY_LIST_TEXT_H
++#define EMPTY_LIST_TEXT_H
++
++#include <wx/string.h>
++
++class wxDataViewCtrl;
++class wxStaticText;
++
++/**
++ * A few words shown in the place of a list that has nothing in it, so that an empty list can be
++ * told from one that has not been filled yet or whose lines are all filtered out.
++ *
++ * The list must be in a sizer.
++ */
++class EMPTY_LIST_TEXT
++{
++public:
++    /**
++     * Show the list if it has lines, and \a aText in its place if not.
++     */
++    void Update( wxDataViewCtrl* aList, const wxString& aText );
++
++private:
++    wxStaticText* m_label = nullptr;      ///< Owned by the parent window of the list
++};
++
++#endif // EMPTY_LIST_TEXT_H
+diff --git a/kicad/dialogs/panel_kicad_launcher.cpp b/kicad/dialogs/panel_kicad_launcher.cpp
+index 164b99be6..47cba4c63 100644
+--- a/kicad/dialogs/panel_kicad_launcher.cpp
++++ b/kicad/dialogs/panel_kicad_launcher.cpp
+@@ -98,8 +98,10 @@ void PANEL_KICAD_LAUNCHER::CreateLaunchers()
+ #endif
+     titleFont.SetWeight( wxFONTWEIGHT_BOLD );
+ 
++    // (not italic: scripts without an italic, such as Japanese, are only slanted and hard to read)
+     wxFont helpFont = wxSystemSettings::GetFont( wxSYS_DEFAULT_GUI_FONT );
+-    helpFont.SetStyle( wxFONTSTYLE_ITALIC );
++
++    m_scrolledWindow->SetBackgroundColour( wxSystemSettings::GetColour( wxSYS_COLOUR_WINDOW ) );
+ 
+     auto addLauncher =
+             [&]( const TOOL_ACTION& aAction, BITMAPS aBitmaps, const wxString& aHelpText, bool enabled = true )
+diff --git a/pcbnew/dialogs/dialog_drc.cpp b/pcbnew/dialogs/dialog_drc.cpp
+index e2f7610ed..a0f864086 100644
+--- a/pcbnew/dialogs/dialog_drc.cpp
++++ b/pcbnew/dialogs/dialog_drc.cpp
+@@ -511,7 +511,6 @@ void DIALOG_DRC::OnRunDRCClick( wxCommandEvent& aEvent )
+         // wxWidgets has a tendency to keep both buttons highlighted without the following:
+         m_sdbSizerOK->Enable( false );
+ 
+-        wxMilliSleep( 500 );
+         m_runningResultsBook->ChangeSelection( 1 );
+         KIPLATFORM::UI::ForceFocus( m_Notebook );
+ 
+@@ -1560,6 +1559,22 @@ void DIALOG_DRC::updateDisplayedCounts()
+ 
+     m_Notebook->SetPageText( 3, msg );
+ 
++    // Say why a list is empty
++
++    const wxString notRun = _( "Press \"Run DRC\" to check the board. What is found is listed here." );
++    const wxString filtered = _( "There are results, but none of the kinds chosen below." );
++
++    m_markersEmptyText.Update( m_markerDataView, numMarkers ? filtered
++                                                 : m_drcRun ? _( "No violations." )
++                                                            : notRun );
++    m_unconnectedEmptyText.Update( m_unconnectedDataView, numUnconnected ? filtered
++                                                          : m_drcRun     ? _( "Everything is connected." )
++                                                                         : notRun );
++    m_footprintsEmptyText.Update( m_footprintsDataView,
++                                  numFootprints         ? filtered
++                                  : m_footprintTestsRun ? _( "The board agrees with the schematic." )
++                                                        : _( "The board has not been compared with the schematic." ) );
++
+     // Update badges:
+ 
+     if( !m_drcRun && numErrors == 0 )
+diff --git a/pcbnew/dialogs/dialog_drc.h b/pcbnew/dialogs/dialog_drc.h
+index e93d0ad55..1c5957a2e 100644
+--- a/pcbnew/dialogs/dialog_drc.h
++++ b/pcbnew/dialogs/dialog_drc.h
+@@ -32,6 +32,7 @@
+ #include <rc_item.h>
+ #include <pcb_marker.h>
+ #include <board.h>
++#include <widgets/empty_list_text.h>
+ #include <dialog_drc_base.h>
+ #include <widgets/progress_reporter_base.h>
+ 
+@@ -121,6 +122,9 @@ private:
+     bool               m_running;
+     bool               m_drcRun;
+     bool               m_footprintTestsRun;
++    EMPTY_LIST_TEXT    m_markersEmptyText;
++    EMPTY_LIST_TEXT    m_unconnectedEmptyText;
++    EMPTY_LIST_TEXT    m_footprintsEmptyText;
+ 
+     bool               m_report_all_track_errors;
+     bool               m_crossprobe;
+diff --git a/pcbnew/dialogs/panel_setup_layers.cpp b/pcbnew/dialogs/panel_setup_layers.cpp
+index 00958a4cc..be1ea81ce 100644
+--- a/pcbnew/dialogs/panel_setup_layers.cpp
++++ b/pcbnew/dialogs/panel_setup_layers.cpp
+@@ -143,7 +143,7 @@ void PANEL_SETUP_LAYERS::initialize_front_tech_layers()
+             new wxStaticText( m_LayersListPanel, wxID_ANY, _( "Off-board, testing" ),
+                               wxDefaultPosition, wxDefaultSize, 0 );
+     m_CrtYdFrontStaticText->Wrap( -1 );
+-    m_CrtYdFrontStaticText->SetMinSize( wxSize( 150, -1 ) );
++    m_CrtYdFrontStaticText->SetMinSize( wxDefaultSize );
+ 
+     m_LayersSizer->Add( m_CrtYdFrontStaticText, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT | wxLEFT, 5 );
+ 
+diff --git a/translation/pofiles/ja.po b/translation/pofiles/ja.po
+index 61d2f3ba0..780869710 100644
+--- a/translation/pofiles/ja.po
++++ b/translation/pofiles/ja.po
+@@ -3746,7 +3746,7 @@ msgstr "配線のエラーをすべてレポート"
+ #: common/dialogs/dialog_rc_job_base.cpp:80 kicad/cli/command_pcb_drc.cpp:62
+ #: pcbnew/dialogs/dialog_drc_base.cpp:49
+ msgid "Test for parity between PCB and schematic"
+-msgstr "基板と回路図の等価性をテスト"
++msgstr "基板と回路図の違いを調べる"
+ 
+ #: common/dialogs/dialog_rc_job_base.cpp:86
+ #: pcbnew/dialogs/dialog_drc_base.cpp:45
+@@ -23177,19 +23177,19 @@ msgstr ""
+ "        <td><br></td>\n"
+ "    </tr>\n"
+ "    <tr>\n"
+-"        <td>&nbsp;<br><samp>${ROW}</samp> (in tables)</td>\n"
++"        <td>&nbsp;<br><samp>${ROW}</samp> （表の中）</td>\n"
+ "        <td></td>\n"
+-"        <td>&nbsp;<br><samp>0, 1, 2...</samp> (0-based)</td>\n"
++"        <td>&nbsp;<br><samp>0, 1, 2...</samp> （0 から）</td>\n"
+ "    </tr>\n"
+ "    <tr>\n"
+-"        <td>&nbsp;<br><samp>${COL}</samp> (in tables)</td>\n"
++"        <td>&nbsp;<br><samp>${COL}</samp> （表の中）</td>\n"
+ "        <td></td>\n"
+-"        <td>&nbsp;<br><samp>0, 1, 2...</samp> (0-based)</td>\n"
++"        <td>&nbsp;<br><samp>0, 1, 2...</samp> （0 から）</td>\n"
+ "    </tr>\n"
+ "    <tr>\n"
+-"        <td>&nbsp;<br><samp>${ADDR}</samp> (in tables)</td>\n"
++"        <td>&nbsp;<br><samp>${ADDR}</samp> （表の中）</td>\n"
+ "        <td></td>\n"
+-"        <td>&nbsp;<br><samp>A0, B1, C2...</samp> (0-based)</td>\n"
++"        <td>&nbsp;<br><samp>A0, B1, C2...</samp> （0 から）</td>\n"
+ "    </tr>\n"
+ "    <tr>\n"
+ "        <td><br></td>\n"
+@@ -37463,7 +37463,7 @@ msgid ""
+ "You may wish to run DRC with 'Test for parity between PCB and schematic' "
+ "checked."
+ msgstr ""
+-"'基板と回路図の等価性をテスト' を選択した状態で DRC を実行することもできま"
++"'基板と回路図の違いを調べる' を選択した状態で DRC を実行することもできま"
+ "す。"
+ 
+ #: pcbnew/dialogs/dialog_board_reannotate.cpp:414
+@@ -38850,7 +38850,7 @@ msgstr "未配線アイテム (%s)"
+ #: pcbnew/dialogs/dialog_drc_base.cpp:150
+ #, c-format
+ msgid "Schematic Parity (%s)"
+-msgstr "回路図の等価性 (%s)"
++msgstr "回路図との違い (%s)"
+ 
+ #: pcbnew/dialogs/dialog_drc_base.h:110 pcbnew/tools/pcb_actions.cpp:463
+ msgid "Design Rules Checker"
+@@ -47529,7 +47529,7 @@ msgstr "製造のための設計"
+ 
+ #: pcbnew/drc/drc_item.cpp:45
+ msgid "Schematic Parity"
+-msgstr "回路図の等価性"
++msgstr "回路図との違い"
+ 
+ #: pcbnew/drc/drc_item.cpp:46
+ msgid "Signal Integrity"
+@@ -48707,7 +48707,7 @@ msgstr "回路図のピン %s のパッドが見つかりません"
+ 
+ #: pcbnew/drc/drc_test_provider_schematic_parity.cpp:368
+ msgid "Checking PCB to schematic parity..."
+-msgstr "基板と回路図の等価性を確認中..."
++msgstr "基板と回路図の違いを確認中..."
+ 
+ #: pcbnew/drc/drc_test_provider_silk_clearance.cpp:92
+ msgid "Checking silkscreen for overlapping items..."
+@@ -55090,7 +55090,7 @@ msgstr "svg ファイルの作成中にエラーが発生しました"
+ 
+ #: pcbnew/pcbnew_jobs_handler.cpp:2353 pcbnew/tools/drc_tool.cpp:170
+ msgid "Schematic parity tests require a fully annotated schematic."
+-msgstr "回路図の等価性テストには回路図の完全なアノテーションが必要です。"
++msgstr "回路図との違いを調べるには、回路図のすべての部品に番号が付いている必要があります。"
+ 
+ #: pcbnew/pcbnew_jobs_handler.cpp:2374 pcbnew/pcbnew_jobs_handler.cpp:2407
+ msgid "Failed to fetch schematic netlist for parity tests.\n"
+@@ -55108,7 +55108,7 @@ msgstr "%d 個の未配線アイテムを検出しました\n"
+ #: pcbnew/pcbnew_jobs_handler.cpp:2465
+ #, c-format
+ msgid "Found %d schematic parity issues\n"
+-msgstr "%d 個の回路図の等価性の問題が見つかりました\n"
++msgstr "回路図との違いが %d 個見つかりました\n"
+ 
+ #: pcbnew/pcbnew_jobs_handler.cpp:2481
+ #, c-format
+@@ -61021,6 +61021,39 @@ msgstr "次へ(&N) >"
+ msgid "&Finish"
+ msgstr "完了(&F)"
+ 
++#: pcbnew/dialogs/dialog_drc.cpp
++msgid "Press \"Run DRC\" to check the board. What is found is listed here."
++msgstr "「DRC を実行」を押すと基板を調べ、見つかった物をここに並べます。"
++
++#: pcbnew/dialogs/dialog_drc.cpp
++msgid "No violations."
++msgstr "違反はありません。"
++
++#: pcbnew/dialogs/dialog_drc.cpp
++msgid "Everything is connected."
++msgstr "未配線はありません。"
++
++#: pcbnew/dialogs/dialog_drc.cpp
++msgid "The board has not been compared with the schematic."
++msgstr "回路図との見比べは、まだしていません。"
++
++#: eeschema/dialogs/dialog_erc.cpp
++msgid "Press \"Run ERC\" to check the schematic. What is found is listed here."
++msgstr "「ERC を実行」を押すと回路図を調べ、見つかった物をここに並べます。"
++
++#: pcbnew/dialogs/dialog_drc.cpp
++msgid "The board agrees with the schematic."
++msgstr "基板は回路図と合っています。"
++
++#: pcbnew/dialogs/dialog_drc.cpp
++msgid "There are results, but none of the kinds chosen below."
++msgstr "結果はありますが、下の「表示」で選んだ種類の物はありません。"
++
++#: eeschema/sch_pin.cpp
++#, c-format
++msgid "Symbol %s %s"
++msgstr "シンボル %s の%s"
++
+ #~ msgid "Library not found in library table"
+ #~ msgstr "ライブラリ テーブルにライブラリが見つかりません"
+ 
+-- 
+2.43.0
+

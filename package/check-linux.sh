@@ -24,6 +24,7 @@ for f in kicad/kicad-cli pcbnew/pcbnew eeschema/eeschema kicad/kicad pcbnew/_pcb
          resources/images.tar.gz translation/ja/kicad.mo; do
   chk "$f" "test -s '$b/$f'"
 done
+chk "拡張機能の一覧の決まり（schemas/pcm）" "ls '$b'/schemas/pcm.v*.schema.json"
 has_ai=0
 [ -f "$b/scripting/kicad_ai/bridge.py" ] && has_ai=1
 if [ $has_ai = 1 ]; then
@@ -85,6 +86,8 @@ if command -v xvfb-run > /dev/null; then
         "$1" > "$2" 2>&1 & p=$!
         sleep 35
         [ -n "$3" ] && import -window root "$3"
+        # 誤りの窓が出ていないか（動き続けていても、開くたびに誤りが出ることがある）
+        if command -v xwininfo > /dev/null && xwininfo -root -tree | grep -E "\"[^\"]*(Error|エラー)\"" >> "$2"; then echo "誤りの窓が出ている" >> "$2"; kill $p; exit 1; fi
         kill -0 $p 2>/dev/null || { wait $p; echo "落ちた: 終了コード $?" >> "$2"; exit 1; }
         kill $p; exit 0' _ "$app" "$t/$app.log" "$shot"
     rc=$?

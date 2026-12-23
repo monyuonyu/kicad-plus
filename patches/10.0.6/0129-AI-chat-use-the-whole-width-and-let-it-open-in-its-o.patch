@@ -1,4 +1,4 @@
-From 2edd9e0b0a2832ea5526716e51409999f8e66fc1 Mon Sep 17 00:00:00 2001
+From ed2e74aa029726d2aeececedf433c75269d6ca14 Mon Sep 17 00:00:00 2001
 From: shota <monyuonyu@gmail.com>
 Date: Wed, 23 Dec 2026 19:59:19 +0900
 Subject: [PATCH] AI chat: use the whole width, and let it open in its own
@@ -30,7 +30,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  12 files changed, 365 insertions(+), 70 deletions(-)
 
 diff --git a/common/widgets/ai_chat_view.cpp b/common/widgets/ai_chat_view.cpp
-index 6895a059d..6f7cda8d4 100644
+index 6895a059d..624f72671 100644
 --- a/common/widgets/ai_chat_view.cpp
 +++ b/common/widgets/ai_chat_view.cpp
 @@ -72,7 +72,7 @@ AI_CHAT_COLOURS::AI_CHAT_COLOURS()
@@ -183,7 +183,7 @@ index 6895a059d..6f7cda8d4 100644
          stroke( { { -5, -2 }, { 0, 3 }, { 5, -2 } } );
          break;
  
-+    case SIGN::OUT:   // a window, and the way out of it
++    case SIGN::POP_OUT:   // a window, and the way out of it
 +        stroke( { { -1, -5 }, { -5, -5 }, { -5, 5 }, { 5, 5 }, { 5, 1 } } );
 +        stroke( { { 1.5, -5.5 }, { 5.5, -5.5 }, { 5.5, -1.5 } } );
 +        stroke( { { 5.5, -5.5 }, { 0, 0 } } );
@@ -238,7 +238,7 @@ index 6895a059d..6f7cda8d4 100644
  {
      wxString text = m_text->GetValue().Trim().Trim( false );
 diff --git a/common/widgets/panel_ai_chat.cpp b/common/widgets/panel_ai_chat.cpp
-index a7aec078f..3291b3d90 100644
+index a7aec078f..e042a8526 100644
 --- a/common/widgets/panel_ai_chat.cpp
 +++ b/common/widgets/panel_ai_chat.cpp
 @@ -34,13 +34,14 @@
@@ -300,7 +300,7 @@ index a7aec078f..3291b3d90 100644
                                         [this]() { applyHeight(); } );
  
 +    using SIGN = AI_CHAT_BUTTON::SIGN;
-+    m_move = new AI_CHAT_BUTTON( m_composer, SIGN::OUT, J( "別の窓に出す" ), [this]() { setInWindow( !InWindow() ); } );
++    m_move = new AI_CHAT_BUTTON( m_composer, SIGN::POP_OUT, J( "別の窓に出す" ), [this]() { setInWindow( !InWindow() ); } );
 +    m_composer->SetTools(
 +            { new AI_CHAT_BUTTON( m_composer, SIGN::NEW, J( "新しい会話" ), [this]() { newTalk(); } ),
 +              new AI_CHAT_BUTTON( m_composer, SIGN::MORE, J( "設定" ), [this]() { showMenu(); } ),
@@ -551,7 +551,7 @@ index a7aec078f..3291b3d90 100644
 +        Reparent( m_frame );
 +        window->Destroy();
 +        AddPane();
-+        m_move->SetSign( AI_CHAT_BUTTON::SIGN::OUT, J( "別の窓に出す" ) );
++        m_move->SetSign( AI_CHAT_BUTTON::SIGN::POP_OUT, J( "別の窓に出す" ) );
 +    }
 +
 +    m_open = false;
@@ -726,7 +726,7 @@ index f3baf6840..51569248b 100644
      updateSelectionFilterVisbility();
  
 diff --git a/include/widgets/ai_chat_view.h b/include/widgets/ai_chat_view.h
-index a8800ca80..1f8a9b33d 100644
+index a8800ca80..473d0bc7d 100644
 --- a/include/widgets/ai_chat_view.h
 +++ b/include/widgets/ai_chat_view.h
 @@ -87,6 +87,10 @@ public:
@@ -755,7 +755,7 @@ index a8800ca80..1f8a9b33d 100644
  {
  public:
 -    enum class SIGN { SEND, STOP, NEW, MORE, FOLD, CLOSE, SPARK };
-+    enum class SIGN { SEND, STOP, NEW, MORE, FOLD, CLOSE, SPARK, OUT, BACK };
++    enum class SIGN { SEND, STOP, NEW, MORE, FOLD, CLOSE, SPARK, POP_OUT, BACK };
  
      AI_CHAT_BUTTON( wxWindow* aParent, SIGN aSign, const wxString& aTip, std::function<void()> aPressed );
  

@@ -1,4 +1,4 @@
-From 489e0038e501f7e3508cb61489d7c37902acc63a Mon Sep 17 00:00:00 2001
+From e579ec5711f858f546488291656faa67628a0997 Mon Sep 17 00:00:00 2001
 From: shota <monyuonyu@gmail.com>
 Date: Thu, 24 Dec 2026 16:11:51 +0900
 Subject: [PATCH] Follow the files: show at once what another program writes
@@ -327,7 +327,7 @@ index 000000000..f0a1f4211
 +}
 diff --git a/common/file_follower.cpp b/common/file_follower.cpp
 new file mode 100644
-index 000000000..0ffd574b2
+index 000000000..15aa275a5
 --- /dev/null
 +++ b/common/file_follower.cpp
 @@ -0,0 +1,175 @@
@@ -466,7 +466,7 @@ index 000000000..0ffd574b2
 +}
 +
 +
-+void FILE_FOLLOWER::tell( const DIFFERENCE& aDifference )
++void FILE_FOLLOWER::tell( const FILE_DIFFERENCE& aDifference )
 +{
 +    wxString counts;
 +
@@ -598,7 +598,7 @@ index 000000000..5f8f634af
 +}
 diff --git a/common/sexpr_file_parts.cpp b/common/sexpr_file_parts.cpp
 new file mode 100644
-index 000000000..207b34d25
+index 000000000..948d48cb8
 --- /dev/null
 +++ b/common/sexpr_file_parts.cpp
 @@ -0,0 +1,222 @@
@@ -784,10 +784,10 @@ index 000000000..207b34d25
 +}
 +
 +
-+SEXPR_FILE_PARTS::DIFFERENCE SEXPR_FILE_PARTS::Compare( const PRINTS& aBefore,
-+                                                        const PRINTS& aAfter )
++SEXPR_FILE_PARTS::FILE_DIFFERENCE SEXPR_FILE_PARTS::Compare( const PRINTS& aBefore,
++                                                             const PRINTS& aAfter )
 +{
-+    DIFFERENCE difference;
++    FILE_DIFFERENCE difference;
 +
 +    for( const auto& [id, hash] : aAfter.items )
 +    {
@@ -979,7 +979,7 @@ index 65943b518..c67fac886 100644
  #ifdef KICAD_IPC_API
 diff --git a/eeschema/schematic_follower.cpp b/eeschema/schematic_follower.cpp
 new file mode 100644
-index 000000000..3fe93d2cd
+index 000000000..304783849
 --- /dev/null
 +++ b/eeschema/schematic_follower.cpp
 @@ -0,0 +1,242 @@
@@ -1110,7 +1110,7 @@ index 000000000..3fe93d2cd
 +
 +void SCHEMATIC_FOLLOWER::takeOver()
 +{
-+    DIFFERENCE all;
++    FILE_DIFFERENCE all;
 +
 +    for( const wxString& name : files() )
 +    {
@@ -1124,7 +1124,7 @@ index 000000000..3fe93d2cd
 +        if( known == m_prints.end() )
 +            continue;
 +
-+        DIFFERENCE one = SEXPR_FILE_PARTS::Compare( known->second, parts.Prints() );
++        FILE_DIFFERENCE one = SEXPR_FILE_PARTS::Compare( known->second, parts.Prints() );
 +
 +        all.added.merge( one.added );
 +        all.changed.merge( one.changed );
@@ -1408,7 +1408,7 @@ index 000000000..c3186a859
 +#endif // CHANGE_SHOW_H
 diff --git a/include/file_follower.h b/include/file_follower.h
 new file mode 100644
-index 000000000..56644fb9e
+index 000000000..12c6db838
 --- /dev/null
 +++ b/include/file_follower.h
 @@ -0,0 +1,105 @@
@@ -1477,7 +1477,7 @@ index 000000000..56644fb9e
 +    bool MayOverwrite();
 +
 +protected:
-+    using DIFFERENCE = SEXPR_FILE_PARTS::DIFFERENCE;
++    using FILE_DIFFERENCE = SEXPR_FILE_PARTS::FILE_DIFFERENCE;
 +
 +    /// @return the full names of the files of the document
 +    virtual std::vector<wxString> files() const = 0;
@@ -1491,7 +1491,7 @@ index 000000000..56644fb9e
 +    /// Load the files again, with the view as it is
 +    virtual void reload() = 0;
 +
-+    void tell( const DIFFERENCE& aDifference );
++    void tell( const FILE_DIFFERENCE& aDifference );
 +
 +    static std::string contentOf( const wxString& aFile );
 +
@@ -1611,7 +1611,7 @@ index 9eb1ceb5b..3147cdbf3 100644
       * Open a project or set of files given by @a aFileList.
 diff --git a/include/sexpr_file_parts.h b/include/sexpr_file_parts.h
 new file mode 100644
-index 000000000..856395541
+index 000000000..c3971650c
 --- /dev/null
 +++ b/include/sexpr_file_parts.h
 @@ -0,0 +1,106 @@
@@ -1666,7 +1666,7 @@ index 000000000..856395541
 +    };
 +
 +    /// The ids of the items that differ between two versions
-+    struct DIFFERENCE
++    struct FILE_DIFFERENCE
 +    {
 +        std::set<std::string> added;
 +        std::set<std::string> removed;
@@ -1694,7 +1694,7 @@ index 000000000..856395541
 +
 +    const PRINTS& Prints() const { return m_prints; }
 +
-+    static DIFFERENCE Compare( const PRINTS& aBefore, const PRINTS& aAfter );
++    static FILE_DIFFERENCE Compare( const PRINTS& aBefore, const PRINTS& aAfter );
 +
 +    /**
 +     * The text of a file that has only the given items.  Groups are left out, for their members
@@ -1735,7 +1735,7 @@ index b0591d9fd..ac7e1cf13 100644
      build_BOM_from_board.cpp
 diff --git a/pcbnew/board_follower.cpp b/pcbnew/board_follower.cpp
 new file mode 100644
-index 000000000..0bf7f21ab
+index 000000000..7680b5cb5
 --- /dev/null
 +++ b/pcbnew/board_follower.cpp
 @@ -0,0 +1,373 @@
@@ -1988,7 +1988,7 @@ index 000000000..0bf7f21ab
 +        return;
 +    }
 +
-+    const DIFFERENCE difference = SEXPR_FILE_PARTS::Compare( *m_prints, parts.Prints() );
++    const FILE_DIFFERENCE difference = SEXPR_FILE_PARTS::Compare( *m_prints, parts.Prints() );
 +
 +    if( !difference.Empty() && !exchange( parts, difference ) )
 +    {
@@ -2004,7 +2004,7 @@ index 000000000..0bf7f21ab
 +}
 +
 +
-+bool BOARD_FOLLOWER::exchange( const SEXPR_FILE_PARTS& aParts, const DIFFERENCE& aDifference )
++bool BOARD_FOLLOWER::exchange( const SEXPR_FILE_PARTS& aParts, const FILE_DIFFERENCE& aDifference )
 +{
 +    BOARD*                         board = m_pcbFrame.GetBoard();
 +    std::vector<BOARD_ITEM*>       outgoing;
@@ -2114,7 +2114,7 @@ index 000000000..0bf7f21ab
 +}
 diff --git a/pcbnew/board_follower.h b/pcbnew/board_follower.h
 new file mode 100644
-index 000000000..9a7e65cf3
+index 000000000..77c212e52
 --- /dev/null
 +++ b/pcbnew/board_follower.h
 @@ -0,0 +1,68 @@
@@ -2176,7 +2176,7 @@ index 000000000..9a7e65cf3
 +     *
 +     * @return false if this cannot be done item by item.
 +     */
-+    bool exchange( const SEXPR_FILE_PARTS& aParts, const DIFFERENCE& aDifference );
++    bool exchange( const SEXPR_FILE_PARTS& aParts, const FILE_DIFFERENCE& aDifference );
 +
 +    static CHANGE_SHOW::LOOK lookOf( const BOARD_ITEM& aItem );
 +

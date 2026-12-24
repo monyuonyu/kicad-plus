@@ -93,6 +93,15 @@ exit code 1 when something needs checking (so the next decision can be made from
 Net names (`--net` and the like) match with or without the root-sheet `/` (`GND` finds `/GND`, and the tool says which net it used). The 10.0.6 version runs without a display (DISPLAY).
 For details see [docs/guide.md](docs/guide.md), for the tools [tools/README.md](tools/README.md), and for circuit simulation [tools/ksim/README.md](tools/ksim/README.md).
 
+## Changes by other programs show up while the file is open (10.0.6 version)
+
+When a script, a kicad-plus tool or an AI writes to a board or schematic that is open in the editor, the change appears there at once.
+Parts that moved glide to their new place, new items glow, and removed items fade. There is nothing to set up.
+
+- A change to a board is undone with one Undo. The view stays where it is.
+- If you have unsaved changes, nothing is loaded; the bar at the top offers to discard yours and load the file.
+- Saving over the change of another program asks first.
+
 ## AI chat in the PCB editor (10.0.6 version)
 
 A line to ask the AI is always there below the board. You can ask it to look things up or make changes in the open board.

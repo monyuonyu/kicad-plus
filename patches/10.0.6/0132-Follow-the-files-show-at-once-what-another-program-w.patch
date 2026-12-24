@@ -1,0 +1,2400 @@
+From 489e0038e501f7e3508cb61489d7c37902acc63a Mon Sep 17 00:00:00 2001
+From: shota <monyuonyu@gmail.com>
+Date: Thu, 24 Dec 2026 16:11:51 +0900
+Subject: [PATCH] Follow the files: show at once what another program writes
+ into an open board or schematic
+
+A script, the headless tools or an AI often change a file that is open in
+the editor. The editor did not notice, and saving there discarded the
+change without a word.
+
+- The file is looked at twice a second. Once it is written completely, the
+  items that differ are exchanged as one step that can be undone. Settings
+  and groups load the file again, with the view as it is.
+- What moved glides to its new place, what is new glows and what is gone
+  fades, one after the other. A click ends it.
+- With changes of the user that are not saved nothing is loaded; an info
+  bar offers to discard them. A file of an older version counts as
+  modified from the start, but not as changed by the user.
+- Saving over the change of another program asks first.
+- Copper keeps the net the file gives it, also while a moved pad lies on it.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ common/CMakeLists.txt           |   4 +
+ common/change_show.cpp          | 245 +++++++++++++++++++++
+ common/file_follower.cpp        | 175 +++++++++++++++
+ common/followed_files.cpp       |  84 +++++++
+ common/sexpr_file_parts.cpp     | 222 +++++++++++++++++++
+ eeschema/CMakeLists.txt         |   1 +
+ eeschema/files-io.cpp           |  19 +-
+ eeschema/sch_edit_frame.cpp     |   9 +
+ eeschema/sch_edit_frame.h       |   3 +
+ eeschema/schematic_follower.cpp | 242 +++++++++++++++++++++
+ eeschema/schematic_follower.h   |  64 ++++++
+ include/change_show.h           | 105 +++++++++
+ include/file_follower.h         | 105 +++++++++
+ include/followed_files.h        |  74 +++++++
+ include/kiway_player.h          |   1 +
+ include/sexpr_file_parts.h      | 106 +++++++++
+ pcbnew/CMakeLists.txt           |   1 +
+ pcbnew/board_follower.cpp       | 373 ++++++++++++++++++++++++++++++++
+ pcbnew/board_follower.h         |  68 ++++++
+ pcbnew/files.cpp                |  25 ++-
+ pcbnew/initpcb.cpp              |   4 +
+ pcbnew/pcb_edit_frame.cpp       |   8 +
+ pcbnew/pcb_edit_frame.h         |   3 +
+ translation/pofiles/ja.po       |  40 ++++
+ 24 files changed, 1977 insertions(+), 4 deletions(-)
+ create mode 100644 common/change_show.cpp
+ create mode 100644 common/file_follower.cpp
+ create mode 100644 common/followed_files.cpp
+ create mode 100644 common/sexpr_file_parts.cpp
+ create mode 100644 eeschema/schematic_follower.cpp
+ create mode 100644 eeschema/schematic_follower.h
+ create mode 100644 include/change_show.h
+ create mode 100644 include/file_follower.h
+ create mode 100644 include/followed_files.h
+ create mode 100644 include/sexpr_file_parts.h
+ create mode 100644 pcbnew/board_follower.cpp
+ create mode 100644 pcbnew/board_follower.h
+
+diff --git a/common/CMakeLists.txt b/common/CMakeLists.txt
+index 9f03514c8..50b1f104f 100644
+--- a/common/CMakeLists.txt
++++ b/common/CMakeLists.txt
+@@ -797,6 +797,10 @@ set( COMMON_SRCS
+     reference_image.cpp
+     render_settings.cpp
+     status_popup.cpp
++    change_show.cpp
++    file_follower.cpp
++    followed_files.cpp
++    sexpr_file_parts.cpp
+     stroke_params.cpp
+     template_fieldnames.cpp
+     textentry_tricks.cpp
+diff --git a/common/change_show.cpp b/common/change_show.cpp
+new file mode 100644
+index 000000000..f0a1f4211
+--- /dev/null
++++ b/common/change_show.cpp
+@@ -0,0 +1,245 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <change_show.h>
++
++#include <algorithm>
++#include <map>
++
++#include <wx/utils.h>
++
++#include <class_draw_panel_gal.h>
++#include <eda_draw_frame.h>
++#include <gal/color4d.h>
++#include <view/view.h>
++#include <view/view_overlay.h>
++
++
++// Times in milliseconds
++static constexpr int FRAME_TIME = 30;
++static constexpr int GLIDE_TIME = 500;
++static constexpr int GLOW_TIME = 900;
++static constexpr int STEP_TIME = 220;       ///< From one appearance to the next
++static constexpr int ALL_STEPS_TIME = 4000; ///< The most that all the steps may take
++
++static const KIGFX::COLOR4D GLOW_COLOR( 0.35, 0.85, 1.0, 1.0 );
++static const KIGFX::COLOR4D GONE_COLOR( 1.0, 0.4, 0.35, 1.0 );
++
++
++CHANGE_SHOW::CHANGE_SHOW( EDA_DRAW_FRAME& aFrame, HIDER aHider ) :
++        m_frame( aFrame ),
++        m_hider( std::move( aHider ) ),
++        m_timer( this )
++{
++    Bind( wxEVT_TIMER, &CHANGE_SHOW::onTimer, this );
++}
++
++
++CHANGE_SHOW::~CHANGE_SHOW()
++{
++    m_timer.Stop();
++}
++
++
++void CHANGE_SHOW::Play( const std::vector<LOOK>& aBefore, const std::vector<LOOK>& aAfter )
++{
++    Finish();
++
++    std::map<KIID, const LOOK*> before;
++    std::map<int, ACT>          steps;
++    std::vector<ACT>            appearances;
++
++    for( const LOOK& look : aBefore )
++        before[look.id] = &look;
++
++    for( const LOOK& look : aAfter )
++    {
++        const auto was = before.find( look.id );
++
++        if( was != before.end() )
++        {
++            ACT act;
++
++            act.outline = look.outline;
++            act.from = was->second->position - look.position;
++            act.appears = { look.id };
++            m_acts.push_back( std::move( act ) );
++            before.erase( was );
++        }
++        else if( look.step != 0 && !look.isPart )
++        {
++            ACT& act = steps[look.step];
++
++            act.outline.Append( look.outline );
++            act.appears.push_back( look.id );
++        }
++        else
++        {
++            ACT act;
++
++            act.outline = look.outline;
++            act.appears = { look.id };
++
++            // The parts come before what is drawn around them
++            appearances.insert( look.isPart ? appearances.begin() : appearances.end(),
++                                std::move( act ) );
++        }
++    }
++
++    for( const auto& [id, look] : before )
++    {
++        ACT act;
++
++        act.outline = look->outline;
++        act.goes = true;
++        m_acts.push_back( std::move( act ) );
++    }
++
++    for( auto& [step, act] : steps )
++        appearances.push_back( std::move( act ) );
++
++    const int first = m_acts.empty() ? 0 : GLIDE_TIME;
++    const int count = static_cast<int>( appearances.size() );
++
++    for( int i = 0; i < count; ++i )
++    {
++        appearances[i].start = first + ( count * STEP_TIME <= ALL_STEPS_TIME
++                                                 ? i * STEP_TIME
++                                                 : static_cast<int>( int64_t( i ) * ALL_STEPS_TIME / count ) );
++        m_acts.push_back( std::move( appearances[i] ) );
++    }
++
++    if( m_acts.empty() )
++        return;
++
++    for( const ACT& act : m_acts )
++    {
++        if( act.start > 0 || act.from != VECTOR2I() )
++        {
++            for( const KIID& id : act.appears )
++                setHidden( id, true );
++        }
++    }
++
++    m_overlay = m_frame.GetCanvas()->GetView()->MakeOverlay();
++    m_watch.Start();
++    draw( 0 );
++    m_timer.Start( FRAME_TIME );
++}
++
++
++void CHANGE_SHOW::Finish()
++{
++    m_timer.Stop();
++    m_acts.clear();
++
++    for( const KIID& id : std::set<KIID>( m_hidden ) )
++        setHidden( id, false );
++
++    if( m_overlay )
++    {
++        m_frame.GetCanvas()->GetView()->Remove( m_overlay.get() );
++        m_overlay.reset();
++        m_frame.GetCanvas()->Refresh();
++    }
++}
++
++
++void CHANGE_SHOW::onTimer( wxTimerEvent& aEvent )
++{
++    const wxMouseState mouse = wxGetMouseState();
++    const int          time = static_cast<int>( m_watch.Time() );
++
++    const bool over = std::all_of( m_acts.begin(), m_acts.end(),
++                                   [&]( const ACT& aAct )
++                                   {
++                                       return time > aAct.start + GLIDE_TIME + GLOW_TIME;
++                                   } );
++
++    if( over || mouse.LeftIsDown() || mouse.MiddleIsDown() || mouse.RightIsDown() )
++        Finish();
++    else
++        draw( time );
++}
++
++
++void CHANGE_SHOW::draw( int aTime )
++{
++    KIGFX::VIEW* view = m_frame.GetCanvas()->GetView();
++
++    m_overlay->Clear();
++    m_overlay->SetIsFill( true );
++    m_overlay->SetIsStroke( true );
++    m_overlay->SetLineWidth( view->ToWorld( 1.5 ) );
++
++    for( const ACT& act : m_acts )
++    {
++        if( aTime >= act.start )
++            drawAct( act, aTime - act.start );
++    }
++
++    view->Update( m_overlay.get() );
++    m_frame.GetCanvas()->Refresh();
++}
++
++
++void CHANGE_SHOW::drawAct( const ACT& aAct, int aTime )
++{
++    const bool   glides = aAct.from != VECTOR2I();
++    const double way = glides ? std::min( 1.0, double( aTime ) / GLIDE_TIME ) : 1.0;
++    const double eased = way * way * ( 3.0 - 2.0 * way );
++    const double glow = 1.0 - double( aTime - ( glides ? GLIDE_TIME : 0 ) ) / GLOW_TIME;
++
++    if( way >= 1.0 )
++    {
++        for( const KIID& id : aAct.appears )
++            setHidden( id, false );
++    }
++
++    if( glow <= 0.0 )
++        return;
++
++    const KIGFX::COLOR4D& color = aAct.goes ? GONE_COLOR : GLOW_COLOR;
++    const double          strength = std::min( 1.0, glow );
++
++    m_overlay->SetFillColor( color.WithAlpha( 0.45 * strength ) );
++    m_overlay->SetStrokeColor( color.WithAlpha( strength ) );
++
++    if( way < 1.0 )
++    {
++        SHAPE_POLY_SET outline = aAct.outline;
++
++        outline.Move( VECTOR2I( KiROUND( aAct.from.x * ( 1.0 - eased ) ),
++                                KiROUND( aAct.from.y * ( 1.0 - eased ) ) ) );
++        m_overlay->Polygon( outline );
++    }
++    else
++    {
++        m_overlay->Polygon( aAct.outline );
++    }
++}
++
++
++void CHANGE_SHOW::setHidden( const KIID& aId, bool aHide )
++{
++    if( aHide ? !m_hidden.insert( aId ).second : m_hidden.erase( aId ) == 0 )
++        return;
++
++    m_hider( aId, aHide );
++}
+diff --git a/common/file_follower.cpp b/common/file_follower.cpp
+new file mode 100644
+index 000000000..0ffd574b2
+--- /dev/null
++++ b/common/file_follower.cpp
+@@ -0,0 +1,175 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <file_follower.h>
++
++#include <fstream>
++#include <iterator>
++
++#include <wx/hyperlink.h>
++#include <wx/utils.h>
++
++#include <class_draw_panel_gal.h>
++#include <kidialog.h>
++#include <eda_draw_frame.h>
++#include <status_popup.h>
++#include <widgets/wx_infobar.h>
++
++
++static constexpr int LOOK_INTERVAL = 400;       ///< In milliseconds
++static constexpr int MESSAGE_TIME = 6000;
++
++
++FILE_FOLLOWER::FILE_FOLLOWER( EDA_DRAW_FRAME& aFrame, CHANGE_SHOW::HIDER aHider ) :
++        m_frame( aFrame ),
++        m_show( aFrame, std::move( aHider ) ),
++        m_timer( this )
++{
++    Bind( wxEVT_TIMER, &FILE_FOLLOWER::onTimer, this );
++}
++
++
++FILE_FOLLOWER::~FILE_FOLLOWER()
++{
++    m_timer.Stop();
++}
++
++
++void FILE_FOLLOWER::Remember()
++{
++    m_show.Finish();
++    m_files.Remember( files() );
++    m_modifiedByLoading = m_frame.IsContentModified();
++    m_changedByUser = false;
++    m_timer.Start( LOOK_INTERVAL );
++}
++
++
++void FILE_FOLLOWER::Forget()
++{
++    m_timer.Stop();
++    m_show.Finish();
++    m_files.Forget();
++}
++
++
++bool FILE_FOLLOWER::MayOverwrite()
++{
++    if( !m_files.Changed() )
++        return true;
++
++    KIDIALOG dlg( &m_frame,
++                  _( "Another program has changed this file since it was loaded. Saving now discards "
++                     "the changes made by the other program." ),
++                  _( "Save Warning" ), wxOK | wxCANCEL | wxCANCEL_DEFAULT | wxICON_WARNING );
++
++    dlg.SetOKLabel( _( "Overwrite" ) );
++
++    return dlg.ShowModal() == wxID_OK;
++}
++
++
++bool FILE_FOLLOWER::isBusy() const
++{
++    // A disabled window has a dialog open on it, which may hold on to items of the document, just as a
++    // tool does that is moving or drawing something.
++    return !m_frame.IsEnabled() || !m_frame.ToolStackIsEmpty() || wxGetMouseState().LeftIsDown();
++}
++
++
++bool FILE_FOLLOWER::hasUserChanges() const
++{
++    return m_frame.IsContentModified() && ( m_changedByUser || !m_modifiedByLoading );
++}
++
++
++void FILE_FOLLOWER::onTimer( wxTimerEvent& aEvent )
++{
++    if( !isReady() || isBusy() || !m_files.ChangedAndSettled() )
++        return;
++
++    if( hasUserChanges() )
++        askWhichToKeep();
++    else
++        takeOver();
++}
++
++
++void FILE_FOLLOWER::askWhichToKeep()
++{
++    WX_INFOBAR*      infoBar = m_frame.GetInfoBar();
++    wxHyperlinkCtrl* load = new wxHyperlinkCtrl( infoBar, wxID_ANY, _( "Discard mine and load the file" ),
++                                                 wxEmptyString );
++
++    load->Bind( wxEVT_COMMAND_HYPERLINK,
++                [this]( wxHyperlinkEvent& )
++                {
++                    // The link goes away with the info bar
++                    CallAfter( [this]() { reload(); } );
++                } );
++
++    infoBar->RemoveAllButtons();
++    infoBar->AddButton( load );
++    infoBar->AddCloseButton();
++    infoBar->ShowMessage( _( "Another program has changed this file. It was not loaded, for you have "
++                             "changes that are not saved." ),
++                          wxICON_WARNING );
++}
++
++
++void FILE_FOLLOWER::tell( const DIFFERENCE& aDifference )
++{
++    wxString counts;
++
++    auto add =
++            [&]( const wxString& aFormat, size_t aCount )
++            {
++                if( aCount == 0 )
++                    return;
++
++                if( !counts.IsEmpty() )
++                    counts += _( ", " );
++
++                counts += wxString::Format( aFormat, aCount );
++            };
++
++    add( _( "%zu added" ), aDifference.added.size() );
++    add( _( "%zu changed" ), aDifference.changed.size() );
++    add( _( "%zu removed" ), aDifference.removed.size() );
++
++    m_message = std::make_unique<STATUS_TEXT_POPUP>( &m_frame );
++    m_message->SetText( wxString::Format( _( "Changed by another program: %s" ), counts ) );
++
++    const wxPoint corner = m_frame.GetCanvas()->ClientToScreen( wxPoint( 20, 20 ) );
++
++    m_message->Move( corner );
++    m_message->PopupFor( MESSAGE_TIME );
++}
++
++
++std::string FILE_FOLLOWER::contentOf( const wxString& aFile )
++{
++#ifdef __WINDOWS__
++    std::ifstream stream( aFile.wc_str(), std::ios::binary );
++#else
++    std::ifstream stream( aFile.fn_str(), std::ios::binary );
++#endif
++
++    return std::string( std::istreambuf_iterator<char>( stream ), {} );
++}
+diff --git a/common/followed_files.cpp b/common/followed_files.cpp
+new file mode 100644
+index 000000000..5f8f634af
+--- /dev/null
++++ b/common/followed_files.cpp
+@@ -0,0 +1,84 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <followed_files.h>
++
++#include <wx/filename.h>
++#include <wx/log.h>
++
++
++std::optional<FOLLOWED_FILES::STAMP> FOLLOWED_FILES::stampOf( const wxString& aFile )
++{
++    wxLogNull  silence;
++    wxFileName fn( aFile );
++
++    if( !fn.FileExists() )
++        return std::nullopt;
++
++    const wxDateTime  time = fn.GetModificationTime();
++    const wxULongLong size = fn.GetSize();
++
++    if( !time.IsValid() || size == wxInvalidSize )
++        return std::nullopt;
++
++    return STAMP( time.GetValue().GetValue(), static_cast<long long>( size.GetValue() ) );
++}
++
++
++FOLLOWED_FILES::STAMPS FOLLOWED_FILES::now() const
++{
++    STAMPS stamps;
++
++    for( const auto& [file, known] : m_known )
++        stamps[file] = stampOf( file ).value_or( known );
++
++    return stamps;
++}
++
++
++void FOLLOWED_FILES::Remember( const std::vector<wxString>& aFiles )
++{
++    Forget();
++
++    for( const wxString& file : aFiles )
++    {
++        if( const std::optional<STAMP> stamp = stampOf( file ) )
++            m_known[file] = *stamp;
++    }
++}
++
++
++bool FOLLOWED_FILES::Changed() const
++{
++    return now() != m_known;
++}
++
++
++bool FOLLOWED_FILES::ChangedAndSettled()
++{
++    STAMPS stamps = now();
++
++    const bool settled = stamps != m_known && stamps == m_seen && stamps != m_told;
++
++    if( settled )
++        m_told = stamps;
++
++    m_seen = std::move( stamps );
++    return settled;
++}
+diff --git a/common/sexpr_file_parts.cpp b/common/sexpr_file_parts.cpp
+new file mode 100644
+index 000000000..207b34d25
+--- /dev/null
++++ b/common/sexpr_file_parts.cpp
+@@ -0,0 +1,222 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <sexpr_file_parts.h>
++
++#include <algorithm>
++#include <array>
++
++
++static constexpr uint64_t FNV_START = 14695981039346656037ULL;
++
++
++static void addToHash( uint64_t& aHash, std::string_view aText )
++{
++    for( const char c : aText )
++        aHash = ( aHash ^ static_cast<unsigned char>( c ) ) * 1099511628211ULL;
++}
++
++
++static bool oneOf( std::string_view aName, const auto& aNames )
++{
++    return std::find( aNames.begin(), aNames.end(), aName ) != aNames.end();
++}
++
++
++/// These may differ between two files that hold the same
++static constexpr std::array UNIMPORTANT_PARTS = {
++    std::string_view( "version" ), std::string_view( "generator" ),
++    std::string_view( "generator_version" ), std::string_view( "host" ), std::string_view( "net" )
++};
++
++
++static std::string_view unquoted( std::string_view aWord )
++{
++    return aWord.size() >= 2 && aWord.front() == '"' ? aWord.substr( 1, aWord.size() - 2 ) : aWord;
++}
++
++
++namespace
++{
++/// The words of an s-expression one after the other
++class WORDS
++{
++public:
++    explicit WORDS( std::string_view aText ) : m_text( aText ) {}
++
++    /// The next parenthesis, quoted string (with its quotes) or bare word; empty at the end
++    std::string_view Next()
++    {
++        while( m_pos < m_text.size() && isSpace( m_text[m_pos] ) )
++            ++m_pos;
++
++        m_start = m_pos;
++
++        if( m_pos == m_text.size() )
++            return {};
++
++        const char first = m_text[m_pos++];
++
++        if( first == '"' )
++        {
++            while( m_pos < m_text.size() && m_text[m_pos] != '"' )
++                m_pos += m_text[m_pos] == '\\' ? 2 : 1;
++
++            m_pos = std::min( m_pos + 1, m_text.size() );
++        }
++        else if( first != '(' && first != ')' )
++        {
++            while( m_pos < m_text.size() && !isSpace( m_text[m_pos] ) && m_text[m_pos] != '('
++                   && m_text[m_pos] != ')' )
++            {
++                ++m_pos;
++            }
++        }
++
++        return m_text.substr( m_start, m_pos - m_start );
++    }
++
++    size_t Start() const { return m_start; }
++    size_t End() const { return m_pos; }
++
++private:
++    static bool isSpace( char aChar )
++    {
++        return aChar == ' ' || aChar == '\n' || aChar == '\t' || aChar == '\r';
++    }
++
++    std::string_view m_text;
++    size_t           m_start = 0;
++    size_t           m_pos = 0;
++};
++} // namespace
++
++
++SEXPR_FILE_PARTS::SEXPR_FILE_PARTS( std::string aText, std::string aRoot ) :
++        m_text( std::move( aText ) ),
++        m_root( std::move( aRoot ) ),
++        m_comparable( true ),
++        m_whole( takeApart() )
++{
++}
++
++
++bool SEXPR_FILE_PARTS::takeApart()
++{
++    WORDS words( m_text );
++
++    if( words.Next() != "(" || words.Next() != m_root )
++        return false;
++
++    m_prints.frame = FNV_START;
++
++    for( ;; )
++    {
++        std::string_view word = words.Next();
++
++        if( word == ")" )
++            return true;
++
++        if( word != "(" )
++            return false;           // cut off, or something else
++
++        const size_t           start = words.Start();
++        const std::string_view name = words.Next();
++        std::string_view       before;
++        uint64_t               hash = FNV_START;
++        PART                   part;
++
++        addToHash( hash, name );
++
++        // Up to the closing parenthesis.  The id is a direct child: (uuid "...")
++        for( int depth = 1; depth > 0; before = word )
++        {
++            word = words.Next();
++
++            if( word.empty() )
++                return false;
++
++            addToHash( hash, word );
++            addToHash( hash, " " );
++
++            if( word == "(" )
++                ++depth;
++            else if( word == ")" )
++                --depth;
++            else if( depth == 2 && part.id.empty() && ( before == "uuid" || before == "tstamp" ) )
++                part.id = unquoted( word );
++        }
++
++        part.text = std::string_view( m_text ).substr( start, words.End() - start );
++
++        part.isGroup = name == "group" || name == "generated";
++
++        if( part.isGroup )
++            part.id.clear();
++
++        if( !part.id.empty() )
++            m_comparable &= m_prints.items.emplace( part.id, hash ).second;
++        else if( !oneOf( name, UNIMPORTANT_PARTS ) )
++            addToHash( m_prints.frame, std::to_string( hash ) );
++
++        m_parts.push_back( std::move( part ) );
++    }
++}
++
++
++SEXPR_FILE_PARTS::DIFFERENCE SEXPR_FILE_PARTS::Compare( const PRINTS& aBefore,
++                                                        const PRINTS& aAfter )
++{
++    DIFFERENCE difference;
++
++    for( const auto& [id, hash] : aAfter.items )
++    {
++        const auto before = aBefore.items.find( id );
++
++        if( before == aBefore.items.end() )
++            difference.added.insert( id );
++        else if( before->second != hash )
++            difference.changed.insert( id );
++    }
++
++    for( const auto& [id, hash] : aBefore.items )
++    {
++        if( !aAfter.items.contains( id ) )
++            difference.removed.insert( id );
++    }
++
++    return difference;
++}
++
++
++std::string SEXPR_FILE_PARTS::TextWith( const std::set<std::string>& aIds ) const
++{
++    std::string text = "(" + m_root + "\n";
++
++    for( const PART& part : m_parts )
++    {
++        if( part.isGroup || ( !part.id.empty() && !aIds.contains( part.id ) ) )
++            continue;
++
++        text.append( part.text );
++        text.append( "\n" );
++    }
++
++    return text + ")\n";
++}
+diff --git a/eeschema/CMakeLists.txt b/eeschema/CMakeLists.txt
+index 3c4b25f14..576b292fa 100644
+--- a/eeschema/CMakeLists.txt
++++ b/eeschema/CMakeLists.txt
+@@ -398,6 +398,7 @@ set( EESCHEMA_SRCS
+     sch_bus_entry.cpp
+     sch_collectors.cpp
+     sch_ai_chat.cpp
++    schematic_follower.cpp
+     sch_commit.cpp
+     sch_connection.cpp
+     sch_draw_panel.cpp
+diff --git a/eeschema/files-io.cpp b/eeschema/files-io.cpp
+index 23b17b961..bb51afd3a 100644
+--- a/eeschema/files-io.cpp
++++ b/eeschema/files-io.cpp
+@@ -40,6 +40,7 @@
+ #include <libraries/symbol_library_adapter.h>
+ #include <local_history.h>
+ #include <sch_symbol.h>
++#include <schematic_follower.h>
+ #include <set>
+ #include <lockfile.h>
+ #include <pgm_base.h>
+@@ -164,6 +165,8 @@ bool SCH_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
+     wxCommandEvent e( EDA_EVT_SCHEMATIC_CHANGING );
+     ProcessEventLocally( e );
+ 
++    m_follower->Forget();
++
+     // unload current project file before loading new
+     {
+         ClearUndoRedoList();
+@@ -181,6 +184,10 @@ bool SCH_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
+     WX_PROGRESS_REPORTER progressReporter( this, is_new ? _( "Create Schematic" )
+                                                         : _( "Load Schematic" ), 1,
+                                            PR_CAN_ABORT );
++
++    if( aCtl & KICTL_IN_BACKGROUND )
++        progressReporter.Hide();
++
+     WX_STRING_REPORTER loadReporter;
+     LOAD_INFO_REPORTER_SCOPE loadReporterScope( &loadReporter );
+ 
+@@ -417,7 +424,8 @@ bool SCH_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
+         // This fixes a focus issue after the progress reporter is done on GTK.  It shouldn't
+         // cause any issues on macOS and Windows.  If it does, it will have to be conditionally
+         // compiled.
+-        Raise();
++        if( !( aCtl & KICTL_IN_BACKGROUND ) )
++            Raise();
+ 
+         if( failedLoad )
+         {
+@@ -867,6 +875,9 @@ bool SCH_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
+ 
+     m_remoteSymbolPane->BindWebViewLoaded();
+ 
++    if( !is_new && schFileType == SCH_IO_MGR::SCH_KICAD )
++        m_follower->Remember();
++
+     return true;
+ }
+ 
+@@ -1345,6 +1356,9 @@ bool SCH_EDIT_FRAME::SaveProject( bool aSaveAs )
+             return false;
+     }
+ 
++    if( !aSaveAs && !m_follower->MayOverwrite() )
++        return false;
++
+     screens.BuildClientSheetPathList();
+ 
+     std::vector<wxString> savedSheetPaths;
+@@ -1504,6 +1518,9 @@ bool SCH_EDIT_FRAME::SaveProject( bool aSaveAs )
+         m_infoBar->ShowMessageFor( backupMsg.Trim(), 10000, wxICON_WARNING );
+     }
+ 
++    if( success )
++        m_follower->Remember();
++
+     return success;
+ }
+ 
+diff --git a/eeschema/sch_edit_frame.cpp b/eeschema/sch_edit_frame.cpp
+index 51569248b..08de88347 100644
+--- a/eeschema/sch_edit_frame.cpp
++++ b/eeschema/sch_edit_frame.cpp
+@@ -34,6 +34,7 @@
+ #include <dialogs/dialog_symbol_fields_table.h>
+ #include <widgets/sch_design_block_pane.h>
+ #include <widgets/panel_remote_symbol.h>
++#include <schematic_follower.h>
+ #include <sch_ai_chat.h>
+ #include <wx/srchctrl.h>
+ #include <mail_type.h>
+@@ -236,6 +237,7 @@ SCH_EDIT_FRAME::SCH_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
+     m_searchPane = new SCH_SEARCH_PANE( this );
+     m_propertiesPanel = new SCH_PROPERTIES_PANEL( this, this );
+     m_remoteSymbolPane = new PANEL_REMOTE_SYMBOL( this );
++    m_follower = std::make_unique<SCHEMATIC_FOLLOWER>( *this );
+     m_aiChatPanel = new PANEL_AI_CHAT( this, m_auimgr, SchematicAISubject( this ) );
+ 
+     m_propertiesPanel->SetSplitterProportion( eeconfig()->m_AuiPanels.properties_splitter );
+@@ -599,6 +601,8 @@ void SCH_EDIT_FRAME::OnCrossProbeFlashTimer( wxTimerEvent& aEvent )
+ 
+ SCH_EDIT_FRAME::~SCH_EDIT_FRAME()
+ {
++    m_follower.reset();
++
+     // Ensure that teardowns without doCloseWindow are fully unregistered
+     if( m_schematic )
+         Kiway().LocalHistory().UnregisterSaver( m_schematic );
+@@ -1237,6 +1241,8 @@ bool SCH_EDIT_FRAME::canCloseWindow( wxCloseEvent& aEvent )
+ 
+ void SCH_EDIT_FRAME::doCloseWindow()
+ {
++    m_follower->Forget();
++
+     // Unregister the autosave saver before any cleanup that might invalidate m_schematic
+     if( m_schematic )
+         Kiway().LocalHistory().UnregisterSaver( m_schematic );
+@@ -1350,6 +1356,9 @@ void SCH_EDIT_FRAME::OnModify()
+ {
+     EDA_BASE_FRAME::OnModify();
+ 
++    if( m_follower )
++        m_follower->NoteUserChange();
++
+     if( GetScreen() )
+     {
+         GetScreen()->SetContentModified();
+diff --git a/eeschema/sch_edit_frame.h b/eeschema/sch_edit_frame.h
+index 65943b518..c67fac886 100644
+--- a/eeschema/sch_edit_frame.h
++++ b/eeschema/sch_edit_frame.h
+@@ -60,6 +60,7 @@ class SCHEMATIC;
+ class SCH_COMMIT;
+ class SCH_DESIGN_BLOCK_PANE;
+ class PANEL_AI_CHAT;
++class SCHEMATIC_FOLLOWER;
+ class PANEL_REMOTE_SYMBOL;
+ class DIALOG_BOOK_REPORTER;
+ class DIALOG_ERC;
+@@ -1103,6 +1104,8 @@ private:
+     PANEL_REMOTE_SYMBOL*        m_remoteSymbolPane;
+     PANEL_AI_CHAT*              m_aiChatPanel;
+ 
++    std::unique_ptr<SCHEMATIC_FOLLOWER> m_follower;     ///< Takes over what other programs write
++
+     wxChoice*                   m_currentVariantCtrl;
+ 
+ #ifdef KICAD_IPC_API
+diff --git a/eeschema/schematic_follower.cpp b/eeschema/schematic_follower.cpp
+new file mode 100644
+index 000000000..3fe93d2cd
+--- /dev/null
++++ b/eeschema/schematic_follower.cpp
+@@ -0,0 +1,242 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "schematic_follower.h"
++
++#include <chrono>
++
++#include <kiway_player.h>
++#include <sch_draw_panel.h>
++#include <sch_edit_frame.h>
++#include <sch_item.h>
++#include <sch_screen.h>
++#include <sch_sheet_path.h>
++#include <schematic.h>
++#include <tool/tool_manager.h>
++#include <tools/sch_actions.h>
++#include <view/view.h>
++
++
++static constexpr const char* FILE_ROOT = "kicad_sch";
++
++
++static SCH_ITEM* itemOnScreen( SCH_EDIT_FRAME& aFrame, const KIID& aId )
++{
++    if( SCH_SCREEN* screen = aFrame.GetScreen() )
++    {
++        for( SCH_ITEM* item : screen->Items() )
++        {
++            if( item->m_Uuid == aId )
++                return item;
++        }
++    }
++
++    return nullptr;
++}
++
++
++SCHEMATIC_FOLLOWER::SCHEMATIC_FOLLOWER( SCH_EDIT_FRAME& aFrame ) :
++        FILE_FOLLOWER( aFrame,
++                       [&aFrame]( const KIID& aId, bool aHide )
++                       {
++                           if( SCH_ITEM* item = itemOnScreen( aFrame, aId ) )
++                               aFrame.GetCanvas()->GetView()->Hide( item, aHide );
++                       } ),
++        m_schFrame( aFrame )
++{
++}
++
++
++std::vector<wxString> SCHEMATIC_FOLLOWER::files() const
++{
++    std::set<wxString> names;       // a sheet can be used more than once
++    SCH_SCREENS        screens( m_schFrame.Schematic().Root() );
++
++    for( SCH_SCREEN* screen = screens.GetFirst(); screen; screen = screens.GetNext() )
++    {
++        if( !screen->GetFileName().IsEmpty() )
++            names.insert( m_schFrame.Prj().AbsolutePath( screen->GetFileName() ) );
++    }
++
++    return { names.begin(), names.end() };
++}
++
++
++void SCHEMATIC_FOLLOWER::Remember()
++{
++    FILE_FOLLOWER::Remember();
++
++    m_prints.clear();
++    m_learning = std::async( std::launch::async,
++                             [names = files()]()
++                             {
++                                 PRINTS prints;
++
++                                 for( const wxString& name : names )
++                                     prints[name] = SEXPR_FILE_PARTS( contentOf( name ), FILE_ROOT ).Prints();
++
++                                 return prints;
++                             } );
++}
++
++
++void SCHEMATIC_FOLLOWER::Forget()
++{
++    FILE_FOLLOWER::Forget();
++    m_prints.clear();
++}
++
++
++bool SCHEMATIC_FOLLOWER::isReady()
++{
++    using namespace std::chrono_literals;
++
++    if( !m_learning.valid() )
++        return true;
++
++    if( m_learning.wait_for( 0s ) != std::future_status::ready )
++        return false;
++
++    m_prints = m_learning.get();
++
++    // What was read may already be the next version
++    if( m_files.Changed() )
++        m_prints.clear();
++
++    return true;
++}
++
++
++void SCHEMATIC_FOLLOWER::takeOver()
++{
++    DIFFERENCE all;
++
++    for( const wxString& name : files() )
++    {
++        const SEXPR_FILE_PARTS parts( contentOf( name ), FILE_ROOT );
++
++        if( !parts.IsWhole() )
++            return;             // looked at again when more has been written
++
++        const auto known = m_prints.find( name );
++
++        if( known == m_prints.end() )
++            continue;
++
++        DIFFERENCE one = SEXPR_FILE_PARTS::Compare( known->second, parts.Prints() );
++
++        all.added.merge( one.added );
++        all.changed.merge( one.changed );
++        all.removed.merge( one.removed );
++    }
++
++    std::set<std::string> outgoing = all.removed;
++    std::set<std::string> incoming = all.added;
++
++    outgoing.insert( all.changed.begin(), all.changed.end() );
++    incoming.insert( all.changed.begin(), all.changed.end() );
++
++    const std::vector<CHANGE_SHOW::LOOK> before = looksOf( outgoing );
++
++    reload();
++
++    if( all.Empty() )
++        return;
++
++    m_show.Play( before, looksOf( incoming ) );
++    tell( all );
++}
++
++
++std::vector<CHANGE_SHOW::LOOK> SCHEMATIC_FOLLOWER::looksOf( const std::set<std::string>& aIds ) const
++{
++    std::vector<CHANGE_SHOW::LOOK> looks;
++    std::set<KIID>                 ids;
++
++    for( const std::string& id : aIds )
++        ids.insert( KIID( id ) );
++
++    for( SCH_ITEM* item : m_schFrame.GetScreen()->Items() )
++    {
++        if( !ids.contains( item->m_Uuid ) )
++            continue;
++
++        BOX2I             box = item->GetBoundingBox();
++        CHANGE_SHOW::LOOK look;
++
++        // A wire has no width to speak of
++        box.Inflate( schIUScale.MilsToIU( 10 ) );
++
++        look.id = item->m_Uuid;
++        look.position = item->GetPosition();
++        look.isPart = item->Type() == SCH_SYMBOL_T || item->Type() == SCH_SHEET_T;
++        look.outline.NewOutline();
++        look.outline.Append( box.GetLeft(), box.GetTop() );
++        look.outline.Append( box.GetRight(), box.GetTop() );
++        look.outline.Append( box.GetRight(), box.GetBottom() );
++        look.outline.Append( box.GetLeft(), box.GetBottom() );
++        looks.push_back( std::move( look ) );
++    }
++
++    return looks;
++}
++
++
++void SCHEMATIC_FOLLOWER::reload()
++{
++    TOOL_MANAGER*   tools = m_schFrame.GetToolManager();
++    KIGFX::VIEW*    view = m_schFrame.GetCanvas()->GetView();
++    const KIID_PATH shown = m_schFrame.GetCurrentSheet().Path();
++    const double    scale = view->GetScale();
++    const VECTOR2D  center = view->GetCenter();
++    const wxString  file = m_schFrame.Prj().AbsolutePath( m_schFrame.Schematic().GetFileName() );
++
++    auto show =
++            [&]( SCH_SHEET_PATH aSheet )
++            {
++                if( aSheet.Path() != m_schFrame.GetCurrentSheet().Path() )
++                    tools->RunAction<SCH_SHEET_PATH*>( SCH_ACTIONS::changeSheet, &aSheet );
++            };
++
++    // The sheets are loaded from the root on, as when the user reverts to the file
++    show( m_schFrame.Schematic().Hierarchy().at( 0 ) );
++
++    SCH_SCREENS screens( m_schFrame.Schematic().Root() );
++
++    for( SCH_SCREEN* screen = screens.GetFirst(); screen; screen = screens.GetNext() )
++        screen->SetContentModified( false );        // no question about saving
++
++    m_schFrame.ReleaseFile();
++
++    if( !m_schFrame.OpenProjectFiles( { file }, KICTL_REVERT | KICTL_IN_BACKGROUND ) )
++        return;
++
++    for( const SCH_SHEET_PATH& sheet : m_schFrame.Schematic().Hierarchy() )
++    {
++        if( sheet.Path() == shown )
++        {
++            show( sheet );
++            view->SetScale( scale );
++            view->SetCenter( center );
++            break;
++        }
++    }
++
++    m_schFrame.GetCanvas()->Refresh();
++}
+diff --git a/eeschema/schematic_follower.h b/eeschema/schematic_follower.h
+new file mode 100644
+index 000000000..1c2b9eac4
+--- /dev/null
++++ b/eeschema/schematic_follower.h
+@@ -0,0 +1,64 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef SCHEMATIC_FOLLOWER_H
++#define SCHEMATIC_FOLLOWER_H
++
++#include <future>
++#include <map>
++#include <set>
++#include <string>
++
++#include <file_follower.h>
++
++class SCH_EDIT_FRAME;
++
++
++/**
++ * Takes over what another program writes to the sheets of the schematic.
++ *
++ * The schematic is loaded again, for the sheets, symbols and nets depend on each other.  The sheet
++ * on screen and the view stay, and what has changed on that sheet is shown.
++ */
++class SCHEMATIC_FOLLOWER : public FILE_FOLLOWER
++{
++public:
++    explicit SCHEMATIC_FOLLOWER( SCH_EDIT_FRAME& aFrame );
++
++    void Remember() override;
++    void Forget() override;
++
++private:
++    /// By the name of the file
++    using PRINTS = std::map<wxString, SEXPR_FILE_PARTS::PRINTS>;
++
++    std::vector<wxString> files() const override;
++    bool isReady() override;
++    void takeOver() override;
++    void reload() override;
++
++    /// How the items look that are on the sheet on screen
++    std::vector<CHANGE_SHOW::LOOK> looksOf( const std::set<std::string>& aIds ) const;
++
++    SCH_EDIT_FRAME&     m_schFrame;
++    std::future<PRINTS> m_learning;
++    PRINTS              m_prints;       ///< Of the schematic on screen
++};
++
++#endif // SCHEMATIC_FOLLOWER_H
+diff --git a/include/change_show.h b/include/change_show.h
+new file mode 100644
+index 000000000..c3186a859
+--- /dev/null
++++ b/include/change_show.h
+@@ -0,0 +1,105 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef CHANGE_SHOW_H
++#define CHANGE_SHOW_H
++
++#include <functional>
++#include <memory>
++#include <set>
++#include <vector>
++
++#include <wx/event.h>
++#include <wx/stopwatch.h>
++#include <wx/timer.h>
++
++#include <geometry/shape_poly_set.h>
++#include <kiid.h>
++#include <math/vector2d.h>
++
++class EDA_DRAW_FRAME;
++
++namespace KIGFX
++{
++class COLOR4D;
++class VIEW_OVERLAY;
++}
++
++
++/**
++ * Shows on a board or schematic how it came to be what it is now.
++ *
++ * What was moved glides to its new place, what was removed fades, and what is new appears one step
++ * after the other.  The document itself has its final state from the start; only the drawing is held
++ * back.  A click ends the show at once.
++ */
++class CHANGE_SHOW : public wxEvtHandler
++{
++public:
++    /// How an item looked, or looks
++    struct LOOK
++    {
++        KIID           id;
++        SHAPE_POLY_SET outline;
++        VECTOR2I       position;
++        int            step = 0;        ///< New items of the same step appear together, if not 0
++        bool           isPart = false;  ///< The parts appear before everything else
++    };
++
++    /// Draw an item, with all that belongs to it, or leave it out.  It may not be there any more.
++    using HIDER = std::function<void( const KIID& aId, bool aHide )>;
++
++    CHANGE_SHOW( EDA_DRAW_FRAME& aFrame, HIDER aHider );
++    ~CHANGE_SHOW() override;
++
++    /**
++     * @param aBefore are the items that were removed or replaced.
++     * @param aAfter are the items that are there in their stead.
++     */
++    void Play( const std::vector<LOOK>& aBefore, const std::vector<LOOK>& aAfter );
++
++    /// Everything is drawn as it is
++    void Finish();
++
++private:
++    /// Something that glides, appears or goes, from a time on
++    struct ACT
++    {
++        SHAPE_POLY_SET outline;
++        VECTOR2I       from;            ///< Offset from the place of the outline at the start
++        int            start = 0;       ///< In milliseconds
++        bool           goes = false;
++        std::vector<KIID> appears;      ///< Drawn once the act begins (or its glide is over)
++    };
++
++    void onTimer( wxTimerEvent& aEvent );
++    void draw( int aTime );
++    void drawAct( const ACT& aAct, int aTime );
++    void setHidden( const KIID& aId, bool aHide );
++
++    EDA_DRAW_FRAME&                      m_frame;
++    HIDER                                m_hider;
++    wxTimer                              m_timer;
++    wxStopWatch                          m_watch;
++    std::shared_ptr<KIGFX::VIEW_OVERLAY> m_overlay;
++    std::vector<ACT>                     m_acts;
++    std::set<KIID>                       m_hidden;
++};
++
++#endif // CHANGE_SHOW_H
+diff --git a/include/file_follower.h b/include/file_follower.h
+new file mode 100644
+index 000000000..56644fb9e
+--- /dev/null
++++ b/include/file_follower.h
+@@ -0,0 +1,105 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef FILE_FOLLOWER_H
++#define FILE_FOLLOWER_H
++
++#include <memory>
++#include <string>
++#include <vector>
++
++#include <wx/event.h>
++#include <wx/timer.h>
++
++#include <change_show.h>
++#include <followed_files.h>
++#include <sexpr_file_parts.h>
++
++class EDA_DRAW_FRAME;
++class STATUS_TEXT_POPUP;
++
++
++/**
++ * Keeps what an editor shows the same as its files when another program writes them.
++ *
++ * A document with changes that are not saved is never touched: the user is asked instead.
++ */
++class FILE_FOLLOWER : public wxEvtHandler
++{
++public:
++    FILE_FOLLOWER( EDA_DRAW_FRAME& aFrame, CHANGE_SHOW::HIDER aHider );
++    ~FILE_FOLLOWER() override;
++
++    /// What is on screen is now what is in the files: it was loaded or saved
++    virtual void Remember();
++
++    /// What is on screen is about to be replaced or closed
++    virtual void Forget();
++
++    /// The user has changed the document.  Loading an old file marks it as modified as well.
++    void NoteUserChange() { m_changedByUser = true; }
++
++    /**
++     * Ask before saving over what another program has written.
++     *
++     * @return false if the file is to be left as it is.
++     */
++    bool MayOverwrite();
++
++protected:
++    using DIFFERENCE = SEXPR_FILE_PARTS::DIFFERENCE;
++
++    /// @return the full names of the files of the document
++    virtual std::vector<wxString> files() const = 0;
++
++    /// @return false while the files cannot be compared yet
++    virtual bool isReady() { return true; }
++
++    /// Called when the files have changed and nothing on screen would be lost
++    virtual void takeOver() = 0;
++
++    /// Load the files again, with the view as it is
++    virtual void reload() = 0;
++
++    void tell( const DIFFERENCE& aDifference );
++
++    static std::string contentOf( const wxString& aFile );
++
++    EDA_DRAW_FRAME& m_frame;
++    FOLLOWED_FILES  m_files;
++    CHANGE_SHOW     m_show;
++
++private:
++    void onTimer( wxTimerEvent& aEvent );
++
++    /// @return true while the user is in the middle of something
++    bool isBusy() const;
++
++    /// @return true if loading the files again would lose work of the user
++    bool hasUserChanges() const;
++
++    void askWhichToKeep();
++
++    wxTimer                            m_timer;
++    bool                               m_modifiedByLoading = false;
++    bool                               m_changedByUser = false;
++    std::unique_ptr<STATUS_TEXT_POPUP> m_message;
++};
++
++#endif // FILE_FOLLOWER_H
+diff --git a/include/followed_files.h b/include/followed_files.h
+new file mode 100644
+index 000000000..fc7d9989d
+--- /dev/null
++++ b/include/followed_files.h
+@@ -0,0 +1,74 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef FOLLOWED_FILES_H
++#define FOLLOWED_FILES_H
++
++#include <map>
++#include <optional>
++#include <utility>
++#include <vector>
++
++#include <wx/string.h>
++
++
++/**
++ * The files an editor has open, watched for being written by another program.
++ *
++ * The files are looked at by their time and size.  Unlike a notification of the system this works
++ * on network drives, and for programs that write a new file and rename it over the old one.
++ */
++class FOLLOWED_FILES
++{
++public:
++    /**
++     * Take the files as they are now for the ones that are open.  Called after each load and save.
++     */
++    void Remember( const std::vector<wxString>& aFiles );
++
++    void Forget() { m_known.clear(); m_seen.clear(); m_told.clear(); }
++
++    /**
++     * @return true if a file is not the one that was loaded or saved.
++     */
++    bool Changed() const;
++
++    /**
++     * @return true once for each change, when the files are the same as at the last call, so that a
++     *         file that is being written is left alone.  To be called at intervals.
++     */
++    bool ChangedAndSettled();
++
++private:
++    /// Time in milliseconds and size
++    using STAMP = std::pair<long long, long long>;
++    using STAMPS = std::map<wxString, STAMP>;
++
++    static std::optional<STAMP> stampOf( const wxString& aFile );
++
++    /// The stamps of the known files now.  A file that is missing (it may be about to be renamed
++    /// into place) counts as not changed.
++    STAMPS now() const;
++
++    STAMPS m_known;
++    STAMPS m_seen;     ///< At the last call of ChangedAndSettled()
++    STAMPS m_told;     ///< The change that was last answered with true
++};
++
++#endif // FOLLOWED_FILES_H
+diff --git a/include/kiway_player.h b/include/kiway_player.h
+index 9eb1ceb5b..3147cdbf3 100644
+--- a/include/kiway_player.h
++++ b/include/kiway_player.h
+@@ -76,6 +76,7 @@ public:
+ #define KICTL_CREATE            (1<<2)   ///< caller thinks requested project files may not exist.
+ #define KICTL_IMPORT_LIB        (1<<3)   ///< import all footprints into a project library.
+ #define KICTL_REVERT            (1<<4)   ///< reverting to a previously-saved (KiCad) file.
++#define KICTL_IN_BACKGROUND     (1<<5)   ///< not asked for by the user: leave the focus where it is.
+ 
+     /**
+      * Open a project or set of files given by @a aFileList.
+diff --git a/include/sexpr_file_parts.h b/include/sexpr_file_parts.h
+new file mode 100644
+index 000000000..856395541
+--- /dev/null
++++ b/include/sexpr_file_parts.h
+@@ -0,0 +1,106 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef SEXPR_FILE_PARTS_H
++#define SEXPR_FILE_PARTS_H
++
++#include <cstdint>
++#include <map>
++#include <set>
++#include <string>
++#include <string_view>
++#include <vector>
++
++
++/**
++ * The text of a board or schematic file, taken apart into its items without loading it.
++ *
++ * Two versions of a file can so be compared in a fraction of the time it takes to load one of
++ * them, and only the items that differ have to be read.
++ */
++class SEXPR_FILE_PARTS
++{
++public:
++    /// What is left of a file to compare a later version with
++    struct PRINTS
++    {
++        /// By the id of the item
++        std::map<std::string, uint64_t> items;
++
++        /// Everything that has no id of its own: page, layers, setup...  And the groups, which
++        /// cannot be exchanged without their members.
++        uint64_t frame = 0;
++    };
++
++    /// The ids of the items that differ between two versions
++    struct DIFFERENCE
++    {
++        std::set<std::string> added;
++        std::set<std::string> removed;
++        std::set<std::string> changed;
++
++        bool Empty() const { return added.empty() && removed.empty() && changed.empty(); }
++        size_t Count() const { return added.size() + removed.size() + changed.size(); }
++    };
++
++    /**
++     * @param aText is the content of a file.
++     * @param aRoot is the word the file begins with, such as "kicad_pcb".
++     */
++    SEXPR_FILE_PARTS( std::string aText, std::string aRoot );
++
++    // The parts are views into the text
++    SEXPR_FILE_PARTS( const SEXPR_FILE_PARTS& ) = delete;
++    SEXPR_FILE_PARTS& operator=( const SEXPR_FILE_PARTS& ) = delete;
++
++    /// @return false if the text is of another kind, or is cut off (it may still be being written)
++    bool IsWhole() const { return m_whole; }
++
++    /// @return false if there are items that cannot be told apart, for they have the same id
++    bool IsComparable() const { return m_whole && m_comparable; }
++
++    const PRINTS& Prints() const { return m_prints; }
++
++    static DIFFERENCE Compare( const PRINTS& aBefore, const PRINTS& aAfter );
++
++    /**
++     * The text of a file that has only the given items.  Groups are left out, for their members
++     * may be missing.
++     */
++    std::string TextWith( const std::set<std::string>& aIds ) const;
++
++private:
++    struct PART
++    {
++        std::string_view text;
++        std::string      id;         ///< Empty for what is not an item
++        bool             isGroup = false;
++    };
++
++    bool takeApart();
++
++    std::string       m_text;
++    std::string       m_root;
++    std::vector<PART> m_parts;
++    PRINTS            m_prints;
++    bool              m_comparable;
++    bool              m_whole;
++};
++
++#endif // SEXPR_FILE_PARTS_H
+diff --git a/pcbnew/CMakeLists.txt b/pcbnew/CMakeLists.txt
+index b0591d9fd..ac7e1cf13 100644
+--- a/pcbnew/CMakeLists.txt
++++ b/pcbnew/CMakeLists.txt
+@@ -390,6 +390,7 @@ set( PCBNEW_CLASS_SRCS
+     array_pad_number_provider.cpp
+     board_statistics.cpp
+     board_statistics_report.cpp
++    board_follower.cpp
+     board_tables/board_characteristics_table.cpp
+     board_tables/board_stackup_table.cpp
+     build_BOM_from_board.cpp
+diff --git a/pcbnew/board_follower.cpp b/pcbnew/board_follower.cpp
+new file mode 100644
+index 000000000..0bf7f21ab
+--- /dev/null
++++ b/pcbnew/board_follower.cpp
+@@ -0,0 +1,373 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "board_follower.h"
++
++#include <chrono>
++#include <memory>
++
++#include <wx/log.h>
++
++#include <board.h>
++#include <board_commit.h>
++#include <component_classes/component_class.h>
++#include <component_classes/component_class_manager.h>
++#include <footprint.h>
++#include <ki_exception.h>
++#include <kiway_player.h>
++#include <pcb_draw_panel_gal.h>
++#include <pcb_edit_frame.h>
++#include <pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.h>
++#include <pcb_point.h>
++#include <pcb_track.h>
++#include <richio.h>
++#include <tool/tool_manager.h>
++#include <tools/pcb_selection_tool.h>
++#include <view/view.h>
++#include <zone.h>
++
++
++static constexpr const char* FILE_ROOT = "kicad_pcb";
++
++
++static std::vector<BOARD_ITEM*> itemsOf( const BOARD& aBoard )
++{
++    std::vector<BOARD_ITEM*> items;
++
++    items.insert( items.end(), aBoard.Footprints().begin(), aBoard.Footprints().end() );
++    items.insert( items.end(), aBoard.Tracks().begin(), aBoard.Tracks().end() );
++    items.insert( items.end(), aBoard.Zones().begin(), aBoard.Zones().end() );
++    items.insert( items.end(), aBoard.Drawings().begin(), aBoard.Drawings().end() );
++    items.insert( items.end(), aBoard.Points().begin(), aBoard.Points().end() );
++
++    return items;
++}
++
++
++/// The component classes of a footprint belong to its board
++static void moveComponentClasses( FOOTPRINT& aFootprint, BOARD& aTo )
++{
++    std::unordered_set<wxString> names;
++
++    if( const COMPONENT_CLASS* all = aFootprint.GetStaticComponentClass() )
++    {
++        for( const COMPONENT_CLASS* one : all->GetConstituentClasses() )
++            names.insert( one->GetName() );
++    }
++
++    aFootprint.SetStaticComponentClass( aTo.GetComponentClassManager().GetNoneComponentClass() );
++    aFootprint.ResolveComponentClassNames( &aTo, names );
++}
++
++
++static SHAPE_POLY_SET outlineOf( const BOARD_ITEM& aItem )
++{
++    SHAPE_POLY_SET outline;
++
++    if( aItem.Type() == PCB_FOOTPRINT_T )
++        return static_cast<const FOOTPRINT&>( aItem ).GetBoundingHull();
++
++    if( aItem.Type() == PCB_ZONE_T )
++        return *static_cast<const ZONE&>( aItem ).Outline();
++
++    if( aItem.Type() == PCB_TRACE_T || aItem.Type() == PCB_ARC_T || aItem.Type() == PCB_VIA_T )
++    {
++        aItem.TransformShapeToPolygon( outline, aItem.GetLayer(), 0, aItem.GetMaxError(), ERROR_OUTSIDE );
++        return outline;
++    }
++
++    const BOX2I box = aItem.GetBoundingBox();
++
++    outline.NewOutline();
++    outline.Append( box.GetLeft(), box.GetTop() );
++    outline.Append( box.GetRight(), box.GetTop() );
++    outline.Append( box.GetRight(), box.GetBottom() );
++    outline.Append( box.GetLeft(), box.GetBottom() );
++    return outline;
++}
++
++
++/// Remembers the nets of copper and gives them back
++class NETS_AS_WRITTEN
++{
++public:
++    explicit NETS_AS_WRITTEN( const std::vector<BOARD_ITEM*>& aItems )
++    {
++        for( BOARD_ITEM* item : aItems )
++        {
++            if( item->Type() == PCB_FOOTPRINT_T )       // pads keep their nets
++                continue;
++
++            if( BOARD_CONNECTED_ITEM* copper = dynamic_cast<BOARD_CONNECTED_ITEM*>( item ) )
++                m_nets.emplace_back( copper, copper->GetNetCode() );
++        }
++    }
++
++    void Restore( KIGFX::VIEW& aView ) const
++    {
++        for( const auto& [copper, net] : m_nets )
++        {
++            if( copper->GetNetCode() == net )
++                continue;
++
++            copper->SetNetCode( net );
++            aView.Update( copper );
++        }
++    }
++
++private:
++    std::vector<std::pair<BOARD_CONNECTED_ITEM*, int>> m_nets;
++};
++
++
++CHANGE_SHOW::LOOK BOARD_FOLLOWER::lookOf( const BOARD_ITEM& aItem )
++{
++    CHANGE_SHOW::LOOK look;
++
++    look.id = aItem.m_Uuid;
++    look.outline = outlineOf( aItem );
++    look.position = aItem.GetPosition();
++    look.isPart = aItem.Type() == PCB_FOOTPRINT_T;
++
++    // The copper of a net appears together
++    if( const BOARD_CONNECTED_ITEM* copper = dynamic_cast<const BOARD_CONNECTED_ITEM*>( &aItem ) )
++        look.step = copper->GetNetCode();
++
++    return look;
++}
++
++
++BOARD_FOLLOWER::BOARD_FOLLOWER( PCB_EDIT_FRAME& aFrame ) :
++        FILE_FOLLOWER( aFrame,
++                       [&aFrame]( const KIID& aId, bool aHide )
++                       {
++                           BOARD_ITEM* item = aFrame.GetBoard()->ResolveItem( aId, true );
++
++                           if( !item )
++                               return;
++
++                           KIGFX::VIEW* view = aFrame.GetCanvas()->GetView();
++
++                           view->Hide( item, aHide );
++                           item->RunOnChildren(
++                                   [&]( BOARD_ITEM* aChild )
++                                   {
++                                       view->Hide( aChild, aHide );
++                                   },
++                                   RECURSE_MODE::RECURSE );
++                       } ),
++        m_pcbFrame( aFrame )
++{
++}
++
++
++std::vector<wxString> BOARD_FOLLOWER::files() const
++{
++    return { m_pcbFrame.Prj().AbsolutePath( m_pcbFrame.GetBoard()->GetFileName() ) };
++}
++
++
++void BOARD_FOLLOWER::Remember()
++{
++    FILE_FOLLOWER::Remember();
++
++    m_prints.reset();
++    m_learning = std::async( std::launch::async,
++                             [file = files().front()]() -> std::optional<PRINTS>
++                             {
++                                 const SEXPR_FILE_PARTS parts( contentOf( file ), FILE_ROOT );
++
++                                 if( !parts.IsComparable() )
++                                     return std::nullopt;
++
++                                 return parts.Prints();
++                             } );
++}
++
++
++void BOARD_FOLLOWER::Forget()
++{
++    FILE_FOLLOWER::Forget();
++    m_prints.reset();
++}
++
++
++bool BOARD_FOLLOWER::isReady()
++{
++    using namespace std::chrono_literals;
++
++    if( !m_learning.valid() )
++        return true;
++
++    if( m_learning.wait_for( 0s ) != std::future_status::ready )
++        return false;
++
++    m_prints = m_learning.get();
++
++    // What was read may already be the next version
++    if( m_files.Changed() )
++        m_prints.reset();
++
++    return true;
++}
++
++
++void BOARD_FOLLOWER::takeOver()
++{
++    // Whatever is written from here on is the next change
++    const wxString file = files().front();
++    FOLLOWED_FILES asRead;
++
++    asRead.Remember( { file } );
++
++    const SEXPR_FILE_PARTS parts( contentOf( file ), FILE_ROOT );
++
++    if( !parts.IsWhole() )
++        return;                 // looked at again when more has been written
++
++    if( !m_prints || !parts.IsComparable() || parts.Prints().frame != m_prints->frame )
++    {
++        reload();
++        return;
++    }
++
++    const DIFFERENCE difference = SEXPR_FILE_PARTS::Compare( *m_prints, parts.Prints() );
++
++    if( !difference.Empty() && !exchange( parts, difference ) )
++    {
++        reload();
++        return;
++    }
++
++    m_files = asRead;
++    m_prints = parts.Prints();
++
++    if( !difference.Empty() )
++        tell( difference );
++}
++
++
++bool BOARD_FOLLOWER::exchange( const SEXPR_FILE_PARTS& aParts, const DIFFERENCE& aDifference )
++{
++    BOARD*                         board = m_pcbFrame.GetBoard();
++    std::vector<BOARD_ITEM*>       outgoing;
++    std::vector<CHANGE_SHOW::LOOK> before;
++    std::vector<CHANGE_SHOW::LOOK> after;
++
++    for( const std::set<std::string>* ids : { &aDifference.changed, &aDifference.removed } )
++    {
++        for( const std::string& id : *ids )
++        {
++            BOARD_ITEM* item = board->ResolveItem( KIID( id ), true );
++
++            // A group is written with the ids of its members and would lose them
++            if( !item || item->GetParentGroup() )
++                return false;
++
++            outgoing.push_back( item );
++            before.push_back( lookOf( *item ) );
++        }
++    }
++
++    std::set<std::string> incoming = aDifference.added;
++    incoming.insert( aDifference.changed.begin(), aDifference.changed.end() );
++
++    std::unique_ptr<BOARD> source;
++
++    try
++    {
++        STRING_LINE_READER reader( aParts.TextWith( incoming ), files().front() );
++        PCB_IO_KICAD_SEXPR io;
++
++        source.reset( io.DoLoad( reader, nullptr, nullptr, nullptr, 0 ) );
++    }
++    catch( const IO_ERROR& error )
++    {
++        wxLogDebug( wxT( "Could not read the changed items: %s" ), error.What() );
++        return false;
++    }
++
++    m_show.Finish();
++    source->MapNets( board );
++
++    PCB_SELECTION_TOOL* selection = m_pcbFrame.GetToolManager()->GetTool<PCB_SELECTION_TOOL>();
++    std::set<KIID>      selected;
++    BOARD_COMMIT        commit( &m_pcbFrame );
++
++    for( BOARD_ITEM* item : outgoing )
++    {
++        if( item->IsSelected() )
++            selected.insert( item->m_Uuid );
++
++        commit.Remove( item );
++    }
++
++    std::vector<BOARD_ITEM*> items = itemsOf( *source );
++    const NETS_AS_WRITTEN    present( itemsOf( *board ) );
++    const NETS_AS_WRITTEN    arriving( items );
++
++    for( BOARD_ITEM* item : items )
++    {
++        source->Remove( item );
++        item->SetParent( board );
++
++        if( item->Type() == PCB_FOOTPRINT_T )
++            moveComponentClasses( *static_cast<FOOTPRINT*>( item ), *board );
++
++        commit.Add( item );
++    }
++
++    // The zones come filled as the file has them.  The board is the same as the file afterwards.
++    commit.Push( _( "Changes by Another Program" ), SKIP_TEARDROPS | ZONE_FILL_OP | SKIP_SET_DIRTY );
++
++    // Copper takes the net of a pad that has come to lie on it, but the file is what counts: the next
++    // change may be the tracks that belong to the new place of the pad.
++    present.Restore( *m_pcbFrame.GetCanvas()->GetView() );
++    arriving.Restore( *m_pcbFrame.GetCanvas()->GetView() );
++
++    for( BOARD_ITEM* item : items )
++    {
++        after.push_back( lookOf( *item ) );
++
++        if( selected.contains( item->m_Uuid ) )
++            selection->AddItemToSel( item, true );
++    }
++
++    m_show.Play( before, after );
++    return true;
++}
++
++
++void BOARD_FOLLOWER::reload()
++{
++    KIGFX::VIEW*   view = m_pcbFrame.GetCanvas()->GetView();
++    const double   scale = view->GetScale();
++    const VECTOR2D center = view->GetCenter();
++    const wxString file = files().front();
++
++    m_pcbFrame.GetScreen()->SetContentModified( false );       // no question about saving
++    m_pcbFrame.ReleaseFile();
++
++    if( m_pcbFrame.OpenProjectFiles( { file }, KICTL_REVERT | KICTL_IN_BACKGROUND ) )
++    {
++        view->SetScale( scale );
++        view->SetCenter( center );
++        m_pcbFrame.GetCanvas()->Refresh();
++    }
++}
+diff --git a/pcbnew/board_follower.h b/pcbnew/board_follower.h
+new file mode 100644
+index 000000000..9a7e65cf3
+--- /dev/null
++++ b/pcbnew/board_follower.h
+@@ -0,0 +1,68 @@
++/*
++ * This program source code file is part of KiCad, a free EDA CAD application.
++ *
++ * Copyright The KiCad Developers, see AUTHORS.txt for contributors.
++ *
++ * This program is free software: you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation, either version 3 of the License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef BOARD_FOLLOWER_H
++#define BOARD_FOLLOWER_H
++
++#include <future>
++#include <optional>
++
++#include <file_follower.h>
++
++class BOARD_ITEM;
++class PCB_EDIT_FRAME;
++
++
++/**
++ * Takes over what another program writes to the file of the board.
++ *
++ * Only the items that differ are read and exchanged, as one step that can be undone, so the view,
++ * the selection and the undo history stay.
++ */
++class BOARD_FOLLOWER : public FILE_FOLLOWER
++{
++public:
++    explicit BOARD_FOLLOWER( PCB_EDIT_FRAME& aFrame );
++
++    void Remember() override;
++    void Forget() override;
++
++private:
++    using PRINTS = SEXPR_FILE_PARTS::PRINTS;
++
++    std::vector<wxString> files() const override;
++    bool isReady() override;
++    void takeOver() override;
++    void reload() override;
++
++    /**
++     * Exchange the items that differ.
++     *
++     * @return false if this cannot be done item by item.
++     */
++    bool exchange( const SEXPR_FILE_PARTS& aParts, const DIFFERENCE& aDifference );
++
++    static CHANGE_SHOW::LOOK lookOf( const BOARD_ITEM& aItem );
++
++    PCB_EDIT_FRAME&                    m_pcbFrame;
++    std::future<std::optional<PRINTS>> m_learning;
++    std::optional<PRINTS>              m_prints;        ///< Of the board on screen
++};
++
++#endif // BOARD_FOLLOWER_H
+diff --git a/pcbnew/files.cpp b/pcbnew/files.cpp
+index 5d08cc571..b70274d6a 100644
+--- a/pcbnew/files.cpp
++++ b/pcbnew/files.cpp
+@@ -79,6 +79,7 @@
+ #include <tools/board_editor_control.h>
+ #include <tools/zone_filler_tool.h>
+ #include <board_commit.h>
++#include <board_follower.h>
+ #include <reporter.h>
+ #include <zone_filler.h>
+ #include <widgets/filedlg_import_non_kicad.h>
+@@ -562,6 +563,10 @@ bool PCB_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
+ 
+     WX_PROGRESS_REPORTER progressReporter( this, is_new ? _( "Create PCB" ) : _( "Load PCB" ), 1,
+                                            PR_CAN_ABORT );
++
++    if( aCtl & KICTL_IN_BACKGROUND )
++        progressReporter.Hide();
++
+     WX_STRING_REPORTER loadReporter;
+     LOAD_INFO_REPORTER_SCOPE loadReporterScope( &loadReporter );
+ 
+@@ -772,7 +777,8 @@ bool PCB_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
+         // This fixes a focus issue after the progress reporter is done on GTK.  It shouldn't
+         // cause any issues on macOS and Windows.  If it does, it will have to be conditionally
+         // compiled.
+-        Raise();
++        if( !( aCtl & KICTL_IN_BACKGROUND ) )
++            Raise();
+ 
+         // Skip (possibly expensive) connectivity build here; we build it below after load
+         progressReporter.AddPhases( 1 );
+@@ -947,8 +953,11 @@ bool PCB_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
+          * Linux specific
+          * This is more a workaround than a fix.
+          */
+-        SetFocus();
+-        GetCanvas()->SetFocus();
++        if( !( aCtl & KICTL_IN_BACKGROUND ) )
++        {
++            SetFocus();
++            GetCanvas()->SetFocus();
++        }
+     }
+ 
+     if( !setProject )
+@@ -963,6 +972,9 @@ bool PCB_EDIT_FRAME::OpenProjectFiles( const std::vector<wxString>& aFileSet, in
+     if( KISTATUSBAR* statusBar = dynamic_cast<KISTATUSBAR*>( GetStatusBar() ) )
+         statusBar->AddWarningMessages( "load", loadReporter.GetMessages() );
+ 
++    if( !is_new && !converted )
++        m_follower->Remember();
++
+     return true;
+ }
+ 
+@@ -979,6 +991,12 @@ bool PCB_EDIT_FRAME::SavePcbFile( const wxString& aFileName, bool addToHistory,
+     // Write through symlinks, don't replace them
+     WX_FILENAME::ResolvePossibleSymlinks( pcbFileName );
+ 
++    if( pcbFileName == wxFileName( Prj().AbsolutePath( GetBoard()->GetFileName() ) )
++        && !m_follower->MayOverwrite() )
++    {
++        return false;
++    }
++
+     if( !IsWritable( pcbFileName ) )
+     {
+         wxString msg = wxString::Format( _( "Insufficient permissions to write file '%s'." ),
+@@ -1102,6 +1120,7 @@ bool PCB_EDIT_FRAME::SavePcbFile( const wxString& aFileName, bool addToHistory,
+ 
+     m_autoSavePending = false;
+     m_autoSaveRequired = false;
++    m_follower->Remember();
+     return true;
+ }
+ 
+diff --git a/pcbnew/initpcb.cpp b/pcbnew/initpcb.cpp
+index 6e768c1da..5fc3f4be7 100644
+--- a/pcbnew/initpcb.cpp
++++ b/pcbnew/initpcb.cpp
+@@ -25,6 +25,7 @@
+ #include <confirm.h>
+ #include <lset.h>
+ #include <pcb_edit_frame.h>
++#include <board_follower.h>
+ #include <project.h>
+ #include <tool/tool_manager.h>
+ #include <project/net_settings.h>
+@@ -53,6 +54,9 @@ bool PCB_EDIT_FRAME::Clear_Pcb( bool doAskAboutUnsavedChanges, bool aFinal )
+         }
+     }
+ 
++    if( m_follower )            // not there any more while the frame is destroyed
++        m_follower->Forget();
++
+     // Release the lock file, if exists
+     ReleaseFile();
+ 
+diff --git a/pcbnew/pcb_edit_frame.cpp b/pcbnew/pcb_edit_frame.cpp
+index 8be8f7a03..8e7c19be3 100644
+--- a/pcbnew/pcb_edit_frame.cpp
++++ b/pcbnew/pcb_edit_frame.cpp
+@@ -34,6 +34,7 @@
+ #include <wx/wupdlock.h>
+ 
+ #include <advanced_config.h>
++#include <board_follower.h>
+ #include <connectivity/connectivity_data.h>
+ #include <kiface_base.h>
+ #include <kiway.h>
+@@ -249,6 +250,7 @@ PCB_EDIT_FRAME::PCB_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
+     m_ShowSearch = false;
+     m_ShowNetInspector = false;
+     m_aiChatPanel = nullptr;
++    m_follower = std::make_unique<BOARD_FOLLOWER>( *this );
+     // Ensure timer has an owner before binding so it generates events.
+     m_crossProbeFlashTimer.SetOwner( this );
+     Bind( wxEVT_TIMER, &PCB_EDIT_FRAME::OnCrossProbeFlashTimer, this, m_crossProbeFlashTimer.GetId() );
+@@ -803,6 +805,8 @@ void PCB_EDIT_FRAME::OnCrossProbeFlashTimer( wxTimerEvent& aEvent )
+ 
+ PCB_EDIT_FRAME::~PCB_EDIT_FRAME()
+ {
++    m_follower.reset();
++
+     // Always ensure that we are unregistered even in a close without graceful doCloseWindow()
+     if( GetBoard() )
+         Kiway().LocalHistory().UnregisterSaver( GetBoard() );
+@@ -2126,6 +2130,10 @@ void PCB_EDIT_FRAME::SetLastPath( LAST_PATH_TYPE aType, const wxString& aLastPat
+ void PCB_EDIT_FRAME::OnModify()
+ {
+     PCB_BASE_FRAME::OnModify();
++
++    if( m_follower )
++        m_follower->NoteUserChange();
++
+     Kiway().LocalHistory().NoteFileChange( GetBoard()->GetFileName() );
+     m_ZoneFillsDirty = true;
+ 
+diff --git a/pcbnew/pcb_edit_frame.h b/pcbnew/pcb_edit_frame.h
+index a0a1b29a7..af6780384 100644
+--- a/pcbnew/pcb_edit_frame.h
++++ b/pcbnew/pcb_edit_frame.h
+@@ -52,6 +52,7 @@ class SELECTION;
+ class PCB_MARKER;
+ class BOARD_ITEM;
+ class NETLIST;
++class BOARD_FOLLOWER;
+ class PANEL_AI_CHAT;
+ class REPORTER;
+ struct PARSE_ERROR;
+@@ -872,6 +873,8 @@ public:
+     bool      m_ShowNetInspector;
+     PANEL_AI_CHAT* m_aiChatPanel;
+ 
++    std::unique_ptr<BOARD_FOLLOWER> m_follower;     // Takes over what other programs write
++
+     bool      m_ZoneFillsDirty;          // Board has been modified since last zone fill.
+ 
+     bool      m_ProbingSchToPcb;         // Recursion guard when synchronizing selection from schematic
+diff --git a/translation/pofiles/ja.po b/translation/pofiles/ja.po
+index 90a0f3c17..86aa8f3ad 100644
+--- a/translation/pofiles/ja.po
++++ b/translation/pofiles/ja.po
+@@ -87792,3 +87792,43 @@ msgstr "新しく作る"
+ #: pcbnew/footprint_edit_frame.cpp
+ msgid "Make one from its dimensions"
+ msgstr "寸法を入れて作る"
++
++#: pcbnew/board_follower.cpp
++msgid "Changes by Another Program"
++msgstr "ほかのプログラムの変更"
++
++#: common/file_follower.cpp
++msgid "Discard mine and load the file"
++msgstr "自分の変更を捨てて読み込む"
++
++#: common/file_follower.cpp
++msgid "Another program has changed this file. It was not loaded, for you have changes that are not saved."
++msgstr "ほかのプログラムがこのファイルを書き換えました。保存していない変更があるので、読み込んでいません。"
++
++#: common/file_follower.cpp
++#, c-format
++msgid "%zu added"
++msgstr "追加 %zu"
++
++#: common/file_follower.cpp
++#, c-format
++msgid "%zu changed"
++msgstr "変更 %zu"
++
++#: common/file_follower.cpp
++#, c-format
++msgid "%zu removed"
++msgstr "削除 %zu"
++
++#: common/file_follower.cpp
++msgid ", "
++msgstr "、"
++
++#: common/file_follower.cpp
++#, c-format
++msgid "Changed by another program: %s"
++msgstr "ほかのプログラムの変更を取り込みました（%s）"
++
++#: common/file_follower.cpp
++msgid "Another program has changed this file since it was loaded. Saving now discards the changes made by the other program."
++msgstr "このファイルは、開いたあとにほかのプログラムが書き換えました。このまま保存すると、その変更は消えます。"
+-- 
+2.43.0
+

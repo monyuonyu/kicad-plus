@@ -95,25 +95,65 @@ def moved(path, kind, by):
     path.write_text(s[:k.start(1)] + f"{float(k.group(1)) + by:g}" + s[k.end(1):], encoding="utf-8", newline="\n")
 
 
-# 1. 初めての起動: 始めの案内
-if conf.exists():
-    shutil.rmtree(conf)
-p = start("kicad.exe", settle=12)
-shot("1-始めの案内")
+def button(h, *names):
+    """窓の中の、その名前のボタンを押す"""
+    hit = []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+    def each(c, _):
+        t = ctypes.create_unicode_buffer(200)
+        u.GetWindowTextW(c, t, 200)
+        if t.value.replace("&", "").split("(")[0].strip(" ><") in names and u.IsWindowEnabled(c) and u.IsWindowVisible(c):
+            hit.append((c, t.value))
+        return True
+
+    u.EnumChildWindows(h, each, 0)
+    if hit:
+        u.PostMessageW(hit[0][0], 0xF5, 0, 0)
+    return hit[0][1] if hit else ""
+
+
+def guide(name, p):
+    """始めの案内を、初めての人と同じように「次へ」で最後まで進める"""
+    pressed = []
+    for n in range(1, 9):
+        w = [x for x in windows(p.pid) if re.search("Setup|セットアップ|設定|始め|はじめ", x[1])]
+        if not w:
+            break
+        shot(f"1-{name}-{n}")
+        t = button(w[0][0], "Next", "Finish", "次へ", "完了", "終了")
+        pressed.append(t)
+        if not t:
+            break
+        time.sleep(2.5)
+    time.sleep(10)
+    left = [t for _, t, _ in windows(p.pid)]
+    say(f"{name}: 案内を終えて、本体の窓が出る", bool(pressed) and all(pressed) and len(pressed) < 8 and bool(left), " → ".join(pressed) + " ⇒ " + " / ".join(left))
+    shot(f"1-{name}-終わり")
+
+
+# 1. 初めての起動: 始めの案内（英語の Windows）。続けて、言葉だけ日本語にして、もう一度
+for old in conf.parent.glob("*"):
+    shutil.rmtree(old, ignore_errors=True)
+p = start("kicad.exe", settle=6)
+guide("案内（英語）", p)
 alive("初めての起動", p)
 stop(p)
-
-# 2. 2 回目からの設定（日本語。OpenGL の無い機械なので、描き方は Cairo）
+print("    設定:", [str(f.relative_to(conf.parent)) for f in conf.parent.rglob("*") if f.is_file()], flush=True)
+common = conf / "kicad_common.json"
+j = json.loads(common.read_text(encoding="utf-8")) if common.exists() else {}
+j.setdefault("graphics", {})["canvas_type"] = 2  # OpenGL の無い機械なので、描き方は Cairo
+j.setdefault("system", {})["language"] = "日本語"
 conf.mkdir(parents=True, exist_ok=True)
-(conf / "kicad_common.json").write_text(json.dumps({
-    "graphics": {"canvas_type": 2}, "system": {"language": "日本語"},
-    "do_not_show_again": {"data_collection_prompt": True, "update_check_prompt": True, "env_var_overwrite_warning": True},
-}, ensure_ascii=False), encoding="utf-8")
-for t in ("sym-lib-table", "fp-lib-table", "design-block-lib-table"):
-    f = next(root.rglob(f"template/{t}"), None)
-    if f:
-        shutil.copy(f, conf / t)
+common.write_text(json.dumps({"graphics": j["graphics"], "system": {"language": "日本語"}}, ensure_ascii=False), encoding="utf-8")
+for f in conf.glob("*-lib-table"):
+    f.unlink()
+p = start("kicad.exe", settle=6)
+guide("案内（日本語）", p)
+alive("日本語の起動", p)
+stop(p)
 
+# 2. プロジェクトの画面と、2 つのエディター
 p = start("kicad.exe", work / "usbled.kicad_pro", settle=12)
 front(p)
 shot("2-プロジェクト")

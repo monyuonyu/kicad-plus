@@ -1,0 +1,39 @@
+# 公開した Windows 版を、使い捨ての Windows で開いて、画面を確かめる
+#   gh workflow run windows-gui.yml -f tag=v10.0.6-plus.28
+name: Windows GUI check
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "確かめるリリースのタグ"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  gui:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "${{ inputs.tag }}" -p '*windows-x86_64.zip' -p '*windows-x86_64.zip.sha256' -D dl
+          cd dl && sha256sum -c ./*.sha256 && 7z x -y -okicad ./*.zip > /dev/null && ls kicad
+      - name: Open the windows
+        shell: pwsh
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          python -m pip install -q pillow
+          python tools/gui/windows_gui.py dl/kicad test/usbled shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-gui
+          path: shots

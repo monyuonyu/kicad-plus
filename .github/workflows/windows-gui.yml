@@ -6,10 +6,16 @@ on:
     inputs:
       tag:
         description: "確かめるリリースのタグ"
-        required: true
+        required: false
+        default: ""
+      run_id:
+        description: "公開の前に、windows.yml の実行番号の物を確かめる（タグの代わり）"
+        required: false
+        default: ""
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   gui:
@@ -24,6 +30,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [ -n "${{ inputs.run_id }}" ]; then
+            gh run download "${{ inputs.run_id }}" -D dl && find dl -name '*windows-x86_64.zip' -exec 7z x -y -okicad {} \; > /dev/null
+            [ -d kicad ] || { mkdir kicad && cp -r dl/*/* kicad/; }
+            mkdir -p dl && mv kicad dl/kicad; ls dl/kicad; exit 0
+          fi
           gh release download "${{ inputs.tag }}" -p '*windows-x86_64.zip' -p '*windows-x86_64.zip.sha256' -D dl
           cd dl && sha256sum -c ./*.sha256 && 7z x -y -okicad ./*.zip > /dev/null && ls kicad
       - name: Open the windows

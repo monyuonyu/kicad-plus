@@ -42,6 +42,7 @@ jobs:
             mingw-w64-ucrt-x86_64-python mingw-w64-ucrt-x86_64-opencascade mingw-w64-ucrt-x86_64-openssl
             mingw-w64-ucrt-x86_64-zlib mingw-w64-ucrt-x86_64-zstd
             mingw-w64-ucrt-x86_64-kicad-symbols mingw-w64-ucrt-x86_64-kicad-footprints
+            mingw-w64-ucrt-x86_64-kicad-templates mingw-w64-ucrt-x86_64-gettext-tools
 
       - name: Get KiCad and apply the patches
         run: |
@@ -91,7 +92,7 @@ jobs:
             -DDEFAULT_INSTALL_PATH="$STAGE" \
             -DwxWidgets_CONFIG_EXECUTABLE="$MINGW_PREFIX/bin/wx-config-3.2" \
             -DOCC_INCLUDE_DIR="$MINGW_PREFIX/include/opencascade" \
-            -DKICAD_SCRIPTING_WXPYTHON=OFF -DKICAD_BUILD_I18N=OFF -DKICAD_BUILD_QA_TESTS=OFF \
+            -DKICAD_SCRIPTING_WXPYTHON=OFF -DKICAD_BUILD_I18N=ON -DKICAD_BUILD_QA_TESTS=OFF \
             -DPYTHON_EXECUTABLE="$MINGW_PREFIX/bin/python.exe" \
             -DPYTHON_ROOT_DIR="$MINGW_PREFIX" -DNGSPICE_ROOT_DIR="$MINGW_PREFIX" \
             -DPYTHON_LIBRARY="$MINGW_PREFIX/lib/libpython$pyver.dll.a" \
@@ -142,7 +143,14 @@ jobs:
           mkdir -p $STAGE/lib && cp -r "$MINGW_PREFIX/lib/python$pyver" $STAGE/lib/ && rm -rf $STAGE/lib/python$pyver/test
           # 部品ライブラリ（シンボルとフットプリント。3D モデルは大きいので入れない）
           mkdir -p $STAGE/share/kicad
-          cp -r "$MINGW_PREFIX/share/kicad/symbols" "$MINGW_PREFIX/share/kicad/footprints" $STAGE/share/kicad/ 2>/dev/null || true
+          cp -r "$MINGW_PREFIX/share/kicad/symbols" "$MINGW_PREFIX/share/kicad/footprints" $STAGE/share/kicad/
+          # ライブラリの表（sym-lib-table・fp-lib-table）と図枠のひな形。表が無いと、部品が 1 つも一覧に出ない
+          mkdir -p $STAGE/share/kicad/template
+          cp -rn "$MINGW_PREFIX/share/kicad/template/." $STAGE/share/kicad/template/
+          # 欠けたまま配らない（plus.28 まで、訳と表の無い版を出していた）
+          for f in internat/ja/kicad.mo template/sym-lib-table template/fp-lib-table symbols/Device.kicad_sym footprints/Resistor_SMD.pretty; do
+            [ -e "$STAGE/share/kicad/$f" ] || [ -e "$STAGE/share/kicad/${f/Device.kicad_sym/Device.kicad_symdir}" ] || { echo "::error::share/kicad/$f が無い"; exit 1; }
+          done
           du -sh "$STAGE"
 
       # 基板エディタの AI チャット用の Python を同梱する（インストールしてすぐ、ダウンロードなしで使える）。

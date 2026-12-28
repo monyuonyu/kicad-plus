@@ -151,6 +151,8 @@ for f in conf.glob("*-lib-table"):
 p = start("kicad.exe", settle=6)
 guide("案内（日本語）", p)
 alive("日本語の起動", p)
+table = conf / "sym-lib-table"
+say("内蔵のライブラリの表を使っている", table.exists() and "TEMPLATE_DIR" in table.read_text(encoding="utf-8"), table.read_text(encoding="utf-8")[:200] if table.exists() else "表が無い")
 stop(p)
 
 # 2. プロジェクトの画面と、2 つのエディター
@@ -171,6 +173,7 @@ for name, key in (("シンボルエディター", 0x4C), ("フットプリント
     shot(f"3-{name}")
     alive(name, p)
     say(f"{name}: 開いた", bool(new), new[0][1] if new else "")
+    say(f"{name}: 題名が日本語", bool(new) and bool(re.search("[ぁ-んァ-ヶ一-龠]", new[0][1])))
     for h, _, _ in new:
         u.PostMessageW(h, 0x10, 0, 0)
     time.sleep(2)
